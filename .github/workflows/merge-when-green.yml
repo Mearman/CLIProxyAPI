@@ -30,4 +30,4 @@ jobs:
         with:
           ssh-key: ${{ secrets.DEPLOY_KEY }}
           merge-method: fast-forward
-          required-check: Required checks
+          required-check: Required Checks
