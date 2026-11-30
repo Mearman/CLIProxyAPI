@@ -1,0 +1,67 @@
+name: Sync upstream
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      # The deploy key pushes the branch, so CI runs on it; a push made with the workflow token starts no workflow.
+      - uses: actions/checkout@v4
+        with:
+          ref: claude-pool
+          fetch-depth: 0
+          ssh-key: ${{ secrets.DEPLOY_KEY }}
+      - name: Add the upstream remote
+        run: git remote add upstream https://github.com/router-for-me/CLIProxyAPI.git
+      - name: Merge upstream into a branch of the trunk
+        id: sync
+        run: |
+          git config user.name "claude-pool sync"
+          git config user.email "noreply@users.noreply.github.com"
+          set +e
+          bash .claude-pool/sync-upstream.sh 2>&1 | tee sync.log
+          status="${PIPESTATUS[0]}"
+          set -e
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          sed -n 's/^BRANCH=//p' sync.log | tail -1 | sed 's/^/branch=/' >> "$GITHUB_OUTPUT"
+          [ "$status" = 0 ] || [ "$status" = 2 ]
+      - name: Open the pull request
+        if: steps.sync.outputs.branch != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ steps.sync.outputs.branch }}
+        run: |
+          gh label create automerge --color 0E8A16 --description "Merged by merge-when-green once CI passes" --force
+          if [ -z "$(gh pr list --head "$BRANCH" --state open --json number --jq '.[].number')" ]; then
+            gh pr create --base claude-pool --head "$BRANCH" --label automerge \
+              --title "chore: merge upstream at ${BRANCH#sync/upstream-}" \
+              --body "Merges router-for-me/CLIProxyAPI main into the trunk without the paths in .claude-pool/dropped-paths. It merges itself once CI is green."
+          fi
+      - name: Report a merge conflict
+        if: steps.sync.outputs.status == '2'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Upstream merge conflicts"
+          fence="$(printf '\140\140\140')"
+          body="$(printf 'The scheduled sync could not merge upstream main into claude-pool. Run output:\n\n%s\n%s\n%s\n' "$fence" "$(cat sync.log)" "$fence")"
+          existing="$(gh issue list --state open --search "$title in:title" --json number --jq '.[0].number')"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi
+          exit 1

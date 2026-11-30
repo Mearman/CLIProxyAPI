@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches-ignore:
+      - main
+      - dev
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Refresh models catalog
+        run: bash .github/scripts/refresh-model-catalogs.sh
+      - name: Formatting
+        run: test -z "$(gofmt -l .)"
+      - name: Build
+        run: go build -o /dev/null ./cmd/server
+      - name: Cross-build for Solaris
+        env:
+          GOOS: solaris
+          GOARCH: amd64
+          CGO_ENABLED: 0
+        run: go build -o /dev/null ./cmd/server
+      - name: Test
+        run: go test ./...
+
+  sync-script:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the upstream sync script
+        run: |
+          shellcheck -x .claude-pool/sync-upstream.sh tests/sync-upstream.test.sh
+          bash tests/sync-upstream.test.sh
+
+  # One check that passes only when every job above did, for the merge workflow to wait on.
+  required:
+    name: Required checks
+    if: always()
+    needs: [test, sync-script]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            [ "$result" = success ] || { echo "A required job finished as $result."; exit 1; }
+          done
