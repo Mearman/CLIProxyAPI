@@ -1,17 +1,54 @@
 name: Release
 
-# A tag such as v8.1.8-agent-pool.1 (the upstream version plus this fork's patch level) builds the binaries the agent-pool
-# Ansible role installs and publishes them with their checksums.
+# Every green push to claude-pool is released as the upstream version it is built on plus this fork's patch level, for
+# example v8.1.8-agent-pool.1, so the agent-pool Ansible role always has binaries and checksums for the tip. The patch
+# level is the highest existing one for that upstream version plus one; a commit that already carries a release tag is
+# skipped, so a re-run never publishes twice.
 on:
-  push:
-    tags:
-      - "v*-agent-pool.*"
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [claude-pool]
+  workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
+  version:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.next.outputs.tag }}
+      sha: ${{ steps.next.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || 'claude-pool' }}
+          fetch-depth: 0
+      - name: Fetch tags
+        run: git fetch --tags --force origin
+      - name: Next release tag
+        id: next
+        run: |
+          sha="$(git rev-parse HEAD)"
+          existing="$(git tag --points-at "$sha" --list 'v*-agent-pool.*')"
+          if [ -n "$existing" ]; then
+            echo "$sha already released as $existing"
+            exit 0
+          fi
+          upstream="$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-agent-pool.*' "$sha")"
+          last="$(git tag --list "${upstream}-agent-pool.*" | sed "s/^${upstream}-agent-pool\\.//" | sort -n | tail -1)"
+          echo "tag=${upstream}-agent-pool.$(( ${last:-0} + 1 ))" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: version
+    if: needs.version.outputs.tag != ''
     runs-on: ubuntu-latest
     strategy:
       fail-fast: true
@@ -31,6 +68,8 @@ jobs:
             asset_arch: amd64
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.sha }}
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
@@ -40,13 +79,13 @@ jobs:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: "0"
-          VERSION: ${{ github.ref_name }}
+          VERSION: ${{ needs.version.outputs.tag }}
         run: |
           version="${VERSION#v}"
           archive="CLIProxyAPI_${version}_${GOOS}_${{ matrix.asset_arch }}.tar.gz"
           mkdir -p dist/stage
           go build -buildvcs=false -trimpath \
-            -ldflags="-s -w -X main.Version=${version} -X main.Commit=${GITHUB_SHA} -X main.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            -ldflags="-s -w -X main.Version=${version} -X main.Commit=${{ needs.version.outputs.sha }} -X main.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             -o dist/stage/cli-proxy-api ./cmd/server
           cp LICENSE config.example.yaml dist/stage/
           tar -C dist/stage -czf "dist/${archive}" .
@@ -57,7 +96,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: build
+    needs: [version, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8
@@ -70,7 +109,8 @@ jobs:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.version.outputs.tag }}
+          SHA: ${{ needs.version.outputs.sha }}
         run: |
           gh release create "$TAG" dist/*.tar.gz dist/checksums.txt --repo "$GITHUB_REPOSITORY" \
-            --title "$TAG" --generate-notes --verify-tag
+            --title "$TAG" --target "$SHA" --generate-notes
