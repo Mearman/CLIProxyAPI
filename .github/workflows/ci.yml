@@ -18,13 +18,11 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
-      - name: Refresh models catalog
-        run: bash .github/scripts/refresh-model-catalogs.sh
       - name: Formatting
         run: test -z "$(gofmt -l .)"
       - name: Build
@@ -41,7 +39,7 @@ jobs:
   sync-script:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Test the upstream sync script
         run: |
           shellcheck -x .claude-pool/sync-upstream.sh tests/sync-upstream.test.sh
