@@ -42,7 +42,9 @@ jobs:
       - name: Test
         env:
           CLIPROXY_TEST_POSTGRES: "1"
-        run: go test ./...
+        # Packages run one at a time: several upstream tests assert on timing and allocation, which fail intermittently
+        # when other packages compete for the runner's CPUs.
+        run: go test -p 1 ./...
 
   # One check that passes only when every job above did, for the merge workflow to wait on.
   required:
