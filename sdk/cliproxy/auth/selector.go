@@ -1080,7 +1080,7 @@ func (s *RoundRobinSelector) Pick(ctx context.Context, provider, model string, o
 	if err != nil {
 		return nil, err
 	}
-	available = preferCodexWebsocketAuths(ctx, provider, available)
+	available = collapseAccountGroups(preferCodexWebsocketAuths(ctx, provider, available))
 	key := provider + ":" + canonicalModelLookupKey(model)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1245,7 +1245,7 @@ func (s *FillFirstSelector) Pick(ctx context.Context, provider, model string, op
 	if err != nil {
 		return nil, err
 	}
-	available = preferCodexWebsocketAuths(ctx, provider, available)
+	available = collapseAccountGroups(preferCodexWebsocketAuths(ctx, provider, available))
 	return available[0], nil
 }
 
