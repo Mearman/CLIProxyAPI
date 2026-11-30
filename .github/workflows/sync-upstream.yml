@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # The deploy key pushes the branch, so CI runs on it; a push made with the workflow token starts no workflow.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: claude-pool
           fetch-depth: 0
