@@ -39,7 +39,7 @@ func DoClaudeLogin(cfg *config.Config, options *LoginOptions) {
 		Prompt:       promptFn,
 	}
 
-	_, savedPath, err := manager.Login(context.Background(), "claude", cfg, authOpts)
+	record, savedPath, err := manager.Login(context.Background(), "claude", cfg, authOpts)
 	if err != nil {
 		if authErr, ok := errors.AsType[*claude.AuthenticationError](err); ok {
 			log.Error(claude.GetUserFriendlyMessage(authErr))
@@ -53,7 +53,11 @@ func DoClaudeLogin(cfg *config.Config, options *LoginOptions) {
 	}
 
 	if savedPath != "" {
-		fmt.Printf("Authentication saved to %s\n", savedPath)
+		if claude.IsAdditionalLogin(record) {
+			fmt.Printf("Authentication saved to %s as an additional login; the account's earlier login is kept\n", savedPath)
+		} else {
+			fmt.Printf("Authentication saved to %s\n", savedPath)
+		}
 	}
 
 	fmt.Println("Claude authentication successful!")
