@@ -28,7 +28,7 @@ jobs:
         with:
           trunk: claude-pool
           upstream-url: https://github.com/router-for-me/CLIProxyAPI.git
-          upstream-branch: dev
+          upstream-branch: main
           mirror-branches: main dev
           mirror-tags: "1"
           dropped-paths-file: .claude-pool/dropped-paths
