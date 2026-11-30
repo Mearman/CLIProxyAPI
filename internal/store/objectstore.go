@@ -56,6 +56,8 @@ type ObjectTokenStore struct {
 	refreshProbeMu    sync.Mutex
 	refreshProbeReady bool
 	refreshClaims     sync.Map
+	// mirror records what the store holds for each spooled credential; guarded by mu.
+	mirror authMirror
 }
 
 // NewObjectTokenStore initializes an object storage backed token store.
@@ -315,6 +317,9 @@ func (s *ObjectTokenStore) Delete(ctx context.Context, id string) error {
 	if err = s.deleteAuthObject(ctx, path); err != nil {
 		return err
 	}
+	if rel, errRel := filepath.Rel(s.authDir, path); errRel == nil {
+		s.mirror.forget(filepath.ToSlash(rel))
+	}
 	return nil
 }
 
@@ -450,6 +455,9 @@ func (s *ObjectTokenStore) syncAuthFromBucket(ctx context.Context) error {
 	if err := os.MkdirAll(s.authDir, 0o700); err != nil {
 		return fmt.Errorf("object store: create auth directory: %w", err)
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.mirror.reset()
 
 	prefix := s.prefixedKey(objectStoreAuthPrefix + "/")
 	objectCh := s.client.ListObjects(ctx, s.cfg.Bucket, minio.ListObjectsOptions{
@@ -460,21 +468,10 @@ func (s *ObjectTokenStore) syncAuthFromBucket(ctx context.Context) error {
 		if object.Err != nil {
 			return fmt.Errorf("object store: list auth objects: %w", object.Err)
 		}
-		rel := strings.TrimPrefix(object.Key, prefix)
-		if rel == "" || strings.HasSuffix(rel, "/") {
+		rel, local, ok := s.authKeyPath(object.Key)
+		if !ok {
 			continue
 		}
-		relPath := filepath.FromSlash(rel)
-		if filepath.IsAbs(relPath) {
-			log.WithField("key", object.Key).Warn("object store: skip auth outside mirror")
-			continue
-		}
-		cleanRel := filepath.Clean(relPath)
-		if cleanRel == "." || cleanRel == ".." || strings.HasPrefix(cleanRel, ".."+string(os.PathSeparator)) {
-			log.WithField("key", object.Key).Warn("object store: skip auth outside mirror")
-			continue
-		}
-		local := filepath.Join(s.authDir, cleanRel)
 		if err := os.MkdirAll(filepath.Dir(local), 0o700); err != nil {
 			return fmt.Errorf("object store: prepare auth subdir: %w", err)
 		}
@@ -490,8 +487,33 @@ func (s *ObjectTokenStore) syncAuthFromBucket(ctx context.Context) error {
 		if errWrite := os.WriteFile(local, data, 0o600); errWrite != nil {
 			return fmt.Errorf("object store: write auth %s: %w", local, errWrite)
 		}
+		s.mirror.record(rel, data, normalizeObjectETag(object.ETag))
 	}
 	return nil
+}
+
+// authKeyPath maps a stored auth object key to its credential ID and spool path. ok is false for keys that are not credentials or that would resolve outside the spool.
+func (s *ObjectTokenStore) authKeyPath(key string) (rel, path string, ok bool) {
+	rel = strings.TrimPrefix(key, s.prefixedKey(objectStoreAuthPrefix+"/"))
+	if rel == "" || rel == key || strings.HasSuffix(rel, "/") {
+		return "", "", false
+	}
+	path, errPath := s.authRelPath(rel)
+	if errPath != nil {
+		log.WithField("key", key).Warn("object store: skip auth outside mirror")
+		return "", "", false
+	}
+	return filepath.ToSlash(filepath.Clean(filepath.FromSlash(rel))), path, true
+}
+
+// authRelPath resolves a credential ID to its spool path inside the auth directory.
+func (s *ObjectTokenStore) authRelPath(rel string) (string, error) {
+	relPath := filepath.FromSlash(rel)
+	cleanRel := filepath.Clean(relPath)
+	if filepath.IsAbs(relPath) || cleanRel == "." || cleanRel == ".." || strings.HasPrefix(cleanRel, ".."+string(os.PathSeparator)) {
+		return "", fmt.Errorf("object store: auth %s resolves outside the mirror", rel)
+	}
+	return filepath.Join(s.authDir, cleanRel), nil
 }
 
 func (s *ObjectTokenStore) uploadAuth(ctx context.Context, path string) error {
@@ -502,21 +524,36 @@ func (s *ObjectTokenStore) uploadAuth(ctx context.Context, path string) error {
 	if err != nil {
 		return fmt.Errorf("object store: resolve auth relative path: %w", err)
 	}
+	rel = filepath.ToSlash(rel)
 	data, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return s.deleteAuthObject(ctx, path)
-		}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("object store: read auth file: %w", err)
 	}
 	if len(data) == 0 {
-		return s.deleteAuthObject(ctx, path)
+		if _, known := s.mirror.baseline(rel); !known {
+			// The store never held this file as far as this instance knows, or a sync pass removed it because the store no longer does. Deleting now could remove a credential another instance has since added.
+			return nil
+		}
+		if errDelete := s.deleteAuthObject(ctx, path); errDelete != nil {
+			return errDelete
+		}
+		s.mirror.forget(rel)
+		return nil
 	}
-	key := objectStoreAuthPrefix + "/" + filepath.ToSlash(rel)
+	if s.mirror.unchanged(rel, data) {
+		// The store already holds these bytes, for example a file a sync pass just wrote. Uploading them again could replace a newer credential.
+		return nil
+	}
+	key := objectStoreAuthPrefix + "/" + rel
 	if _, expected := cliproxyauth.PersistExpectedRefreshToken(ctx); expected {
-		return s.putAuthIfUnrotated(ctx, key, path, data)
+		return s.putAuthIfUnrotated(ctx, key, rel, path, data)
 	}
-	return s.putObject(ctx, key, data, "application/json")
+	etag, errPut := s.putObject(ctx, key, data, "application/json")
+	if errPut != nil {
+		return errPut
+	}
+	s.mirror.record(rel, data, etag)
+	return nil
 }
 
 // putAuthIfUnrotated uploads the credential only while the object still holds
@@ -525,7 +562,7 @@ func (s *ObjectTokenStore) uploadAuth(ctx context.Context, path string) error {
 // and the write fails with 412 instead of being replaced. A backend that ignores
 // If-Match falls back to last-writer-wins for that window. When the write is
 // skipped, the local mirror is restored from the stored object.
-func (s *ObjectTokenStore) putAuthIfUnrotated(ctx context.Context, key, path string, data []byte) (err error) {
+func (s *ObjectTokenStore) putAuthIfUnrotated(ctx context.Context, key, rel, path string, data []byte) (err error) {
 	fullKey := s.prefixedKey(key)
 	current, errRead := s.readAuthVersion(ctx, fullKey)
 	if errRead != nil {
@@ -537,7 +574,7 @@ func (s *ObjectTokenStore) putAuthIfUnrotated(ctx context.Context, key, path str
 		headers.Set("If-None-Match", "*")
 	} else {
 		if cliproxyauth.IsStaleRefreshWrite(ctx, current.data) {
-			return s.restoreStaleAuthMirror(path, current.data)
+			return s.restoreStaleAuthMirror(rel, path, current)
 		}
 		headers.Set("If-Match", current.etag)
 	}
@@ -553,18 +590,20 @@ func (s *ObjectTokenStore) putAuthIfUnrotated(ctx context.Context, key, path str
 		if errLatest != nil || latest == nil {
 			return errors.Join(cliproxyauth.ErrStaleCredentialWrite, errLatest)
 		}
-		return s.restoreStaleAuthMirror(path, latest.data)
+		return s.restoreStaleAuthMirror(rel, path, latest)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("object store: auth upload returned HTTP %d", resp.StatusCode)
 	}
+	s.mirror.record(rel, data, normalizeObjectETag(resp.Header.Get("ETag")))
 	return nil
 }
 
 // restoreStaleAuthMirror replaces the local mirror with the stored object and
 // reports the skipped write.
-func (s *ObjectTokenStore) restoreStaleAuthMirror(path string, stored []byte) error {
-	if errWrite := misc.WriteFileAtomic(path, stored, 0o600); errWrite != nil {
+func (s *ObjectTokenStore) restoreStaleAuthMirror(rel, path string, stored *remoteConfigVersion) error {
+	s.mirror.record(rel, stored.data, normalizeObjectETag(stored.etag))
+	if errWrite := misc.WriteFileAtomic(path, stored.data, 0o600); errWrite != nil {
 		return errors.Join(cliproxyauth.ErrStaleCredentialWrite, fmt.Errorf("object store: restore auth mirror: %w", errWrite))
 	}
 	return cliproxyauth.ErrStaleCredentialWrite
@@ -603,25 +642,26 @@ func (s *ObjectTokenStore) deleteAuthObject(ctx context.Context, path string) er
 	return s.deleteObject(ctx, key)
 }
 
-func (s *ObjectTokenStore) putObject(ctx context.Context, key string, data []byte, contentType string) error {
+// putObject uploads data and returns the stored object's ETag, which is empty when the backend did not report one.
+func (s *ObjectTokenStore) putObject(ctx context.Context, key string, data []byte, contentType string) (string, error) {
 	if s.putObjectFn != nil {
-		return s.putObjectFn(ctx, key, data, contentType)
+		return "", s.putObjectFn(ctx, key, data, contentType)
 	}
 	if len(data) == 0 {
-		return s.deleteObject(ctx, key)
+		return "", s.deleteObject(ctx, key)
 	}
 	if s.client == nil {
-		return fmt.Errorf("object store: client not configured")
+		return "", fmt.Errorf("object store: client not configured")
 	}
 	fullKey := s.prefixedKey(key)
 	reader := bytes.NewReader(data)
-	_, err := s.client.PutObject(ctx, s.cfg.Bucket, fullKey, reader, int64(len(data)), minio.PutObjectOptions{
+	info, err := s.client.PutObject(ctx, s.cfg.Bucket, fullKey, reader, int64(len(data)), minio.PutObjectOptions{
 		ContentType: contentType,
 	})
 	if err != nil {
-		return fmt.Errorf("object store: put object %s: %w", fullKey, err)
+		return "", fmt.Errorf("object store: put object %s: %w", fullKey, err)
 	}
-	return nil
+	return normalizeObjectETag(info.ETag), nil
 }
 
 func (s *ObjectTokenStore) deleteObject(ctx context.Context, key string) error {

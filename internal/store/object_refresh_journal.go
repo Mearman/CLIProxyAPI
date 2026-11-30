@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"path"
 	"time"
 
@@ -105,7 +106,12 @@ func newSingleAttemptObjectTransport() *http.Transport {
 }
 
 func (s *ObjectTokenStore) singleAttemptObjectRequest(ctx context.Context, method, key string, headers http.Header, data []byte) (*http.Response, error) {
-	presignedURL, errPresign := s.client.PresignHeader(ctx, method, s.cfg.Bucket, key, time.Minute, nil, headers)
+	return s.singleAttemptRequest(ctx, method, key, nil, headers, data)
+}
+
+// singleAttemptRequest sends one signed request with no SDK retries; an empty key addresses the bucket itself, with params as its query.
+func (s *ObjectTokenStore) singleAttemptRequest(ctx context.Context, method, key string, params url.Values, headers http.Header, data []byte) (*http.Response, error) {
+	presignedURL, errPresign := s.client.PresignHeader(ctx, method, s.cfg.Bucket, key, time.Minute, params, headers)
 	if errPresign != nil {
 		return nil, fmt.Errorf("sign object store %s: %w", method, errPresign)
 	}
