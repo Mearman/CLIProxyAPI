@@ -84,6 +84,23 @@ func (m *Manager) Login(ctx context.Context, provider string, cfg *config.Config
 		if dirSetter, ok := m.store.(interface{ SetBaseDir(string) }); ok {
 			dirSetter.SetBaseDir(cfg.AuthDir)
 		}
+	}
+	// Name a further login of an already stored Claude account before reading the existing
+	// file, so it is saved beside the earlier login instead of over it. It takes the earlier
+	// login's operator settings (priority, prefix, proxy and the like) so both logins route
+	// alike, but stays enabled: an earlier login disabled by hand must not disable its repair.
+	earlierClaudeLogin, errAdditional := claudeauth.AssignAdditionalLoginFileName(ctx, m.store, record)
+	if errAdditional != nil {
+		return record, "", errAdditional
+	}
+	if earlierClaudeLogin != nil {
+		if record.Metadata == nil {
+			record.Metadata = make(map[string]any)
+		}
+		record.Metadata["disabled"] = record.Disabled
+		coreauth.MergeExistingAuthMetadata(record, earlierClaudeLogin.Metadata)
+	}
+	if cfg != nil {
 		if strings.TrimSpace(cfg.AuthDir) != "" {
 			targetFile := record.FileName
 			if targetFile == "" {
