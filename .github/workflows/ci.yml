@@ -45,6 +45,14 @@ jobs:
         # Packages run one at a time: several upstream tests assert on timing and allocation, which fail intermittently
         # when other packages compete for the runner's CPUs.
         run: go test -p 1 ./...
+      # The behaviours this fork exists for, run again verbosely so each one's result is a line in the log.
+      - name: Fork behaviour tests
+        env:
+          CLIPROXY_TEST_POSTGRES: "1"
+        run: |
+          go test -count=1 -v \
+            -run '^(TestClaudeRefreshConcurrentInstances|TestClaudeAccountGrouping|TestSpoolServesThroughStoreOutage)$' \
+            ./internal/store/... ./sdk/cliproxy/auth/...
 
   # One check that passes only when every job above did, for the merge workflow to wait on.
   required:
