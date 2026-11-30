@@ -515,8 +515,9 @@ func copySpool(t *testing.T, from string) string {
 
 func TestSpoolServesThroughStoreOutage(t *testing.T) {
 	forEachSyncBackend(t, func(t *testing.T, backend syncBackend) {
+		previousHooks := log.StandardLogger().ReplaceHooks(make(log.LevelHooks))
+		t.Cleanup(func() { log.StandardLogger().ReplaceHooks(previousHooks) })
 		hook := logtest.NewGlobal()
-		t.Cleanup(func() { log.StandardLogger().ReplaceHooks(make(log.LevelHooks)) })
 		registry.GetGlobalRegistry().RegisterClient(syncAuthID, "claude", []*registry.ModelInfo{{ID: outageModel}})
 		t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(syncAuthID) })
 		endpoint := newClaudeTokenEndpoint()
