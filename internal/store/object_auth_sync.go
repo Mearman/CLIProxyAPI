@@ -40,6 +40,9 @@ func (s *ObjectTokenStore) SyncAuth(ctx context.Context) error {
 }
 
 func (s *ObjectTokenStore) syncAuthPass(ctx context.Context, since uint64) error {
+	if errReady := s.ensureStoreReady(ctx); errReady != nil {
+		return errReady
+	}
 	listed, errList := s.listAuthVersions(ctx)
 	if errList != nil {
 		return errList
@@ -151,4 +154,41 @@ func (s *ObjectTokenStore) readAuthObject(ctx context.Context, key string) (_ *r
 // normalizeObjectETag strips the quotes S3 puts around ETags, which listings and object responses do not apply consistently.
 func normalizeObjectETag(etag string) string {
 	return strings.Trim(strings.TrimSpace(etag), `"`)
+}
+
+// probeBucket checks in a single attempt that the backend answers for the bucket. A transport failure or a server error means the store is unreachable; any other answer, including a missing bucket, leaves the decision to ensureBucket.
+func (s *ObjectTokenStore) probeBucket(ctx context.Context) (err error) {
+	resp, errDo := s.singleAttemptRequest(ctx, http.MethodHead, "", nil, nil, nil)
+	if errDo != nil {
+		// Request errors may include the presigned URL, which must not be logged.
+		return errors.Join(errors.New("object store: bucket unreachable"), ctx.Err())
+	}
+	defer func() { err = errors.Join(err, resp.Body.Close()) }()
+	if resp.StatusCode >= http.StatusInternalServerError {
+		return fmt.Errorf("object store: bucket check returned HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// ensureStoreReady completes a start-up that ran from the spool: it ensures the bucket exists and adopts the stored config as the baseline for PersistConfig.
+func (s *ObjectTokenStore) ensureStoreReady(ctx context.Context) error {
+	s.mu.Lock()
+	ready := s.storeReady
+	s.mu.Unlock()
+	if ready {
+		return nil
+	}
+	if errProbe := s.probeBucket(ctx); errProbe != nil {
+		return errProbe
+	}
+	if errEnsure := s.ensureBucket(ctx); errEnsure != nil {
+		return errEnsure
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if errAdopt := s.configMirror.adopt(ctx, s.configPath, s.readConfigVersion); errAdopt != nil {
+		return fmt.Errorf("object store: %w", errAdopt)
+	}
+	s.storeReady = true
+	return nil
 }

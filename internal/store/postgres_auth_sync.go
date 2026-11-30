@@ -28,6 +28,9 @@ func (s *PostgresStore) SyncAuth(ctx context.Context) error {
 }
 
 func (s *PostgresStore) syncAuthPass(ctx context.Context, since uint64) error {
+	if errReady := s.ensureStoreReady(ctx); errReady != nil {
+		return errReady
+	}
 	listed, errList := s.listAuthVersions(ctx)
 	if errList != nil {
 		return errList
@@ -110,4 +113,24 @@ func (s *PostgresStore) readAuthRecord(ctx context.Context, relID string) (*remo
 		return nil, errQuery
 	}
 	return &remoteConfigVersion{data: []byte(content), etag: version}, nil
+}
+
+// ensureStoreReady completes a start-up that ran from the spool: it creates the schema and adopts the stored config as the baseline for PersistConfig.
+func (s *PostgresStore) ensureStoreReady(ctx context.Context) error {
+	s.mu.Lock()
+	ready := s.storeReady
+	s.mu.Unlock()
+	if ready {
+		return nil
+	}
+	if errEnsure := s.EnsureSchema(ctx); errEnsure != nil {
+		return errEnsure
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if errAdopt := s.configMirror.adopt(ctx, s.configPath, s.readConfigVersion); errAdopt != nil {
+		return fmt.Errorf("postgres store: %w", errAdopt)
+	}
+	s.storeReady = true
+	return nil
 }

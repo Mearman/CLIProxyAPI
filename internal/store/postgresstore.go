@@ -57,11 +57,13 @@ type PostgresStore struct {
 	refreshClaims      sync.Map
 	// mirror records what the database holds for each spooled credential; guarded by mu.
 	mirror authMirror
+	// storeReady is set once the schema exists and the spool has been synchronised; guarded by mu. It stays false after a start-up from the spool until a sync pass reaches the database.
+	storeReady bool
 	// readAuthRecordFn replaces readAuthRecord in sync passes; tests use it to count downloads.
 	readAuthRecordFn func(ctx context.Context, relID string) (*remoteConfigVersion, error)
 }
 
-// NewPostgresStore establishes a connection to PostgreSQL and prepares the local workspace.
+// NewPostgresStore opens a PostgreSQL connection pool and prepares the local workspace. An unreachable database is not an error here; BootstrapConfig reports it unless the spool can serve the start-up.
 func NewPostgresStore(ctx context.Context, cfg PostgresStoreConfig) (*PostgresStore, error) {
 	trimmedDSN := strings.TrimSpace(cfg.DSN)
 	if trimmedDSN == "" {
@@ -103,9 +105,9 @@ func NewPostgresStore(ctx context.Context, cfg PostgresStoreConfig) (*PostgresSt
 	if err != nil {
 		return nil, fmt.Errorf("postgres store: open database connection: %w", err)
 	}
-	if err = db.PingContext(ctx); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("postgres store: ping database: %w", err)
+	if errPing := db.PingContext(ctx); errPing != nil {
+		// BootstrapConfig decides whether the spool can stand in for the database.
+		log.Warnf("postgres store: ping database: %v", errPing)
 	}
 
 	store := &PostgresStore{
@@ -200,9 +202,13 @@ func (s *PostgresStore) Bootstrap(ctx context.Context, exampleConfigPath string)
 }
 
 // BootstrapConfig synchronizes the workspace and returns the winning config snapshot.
+//
+// When the database cannot be reached, an instance whose spool holds a config starts from the spool instead and synchronises once the database returns; without a spool the error is returned.
 func (s *PostgresStore) BootstrapConfig(ctx context.Context, exampleConfigPath string) (*config.Config, error) {
 	if errEnsure := s.EnsureSchema(ctx); errEnsure != nil {
-		return nil, errEnsure
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.mirror.startFromSpool(postgresAuthSyncBackend, s.configPath, s.authDir, s.cfg.OptionalConfig, errEnsure)
 	}
 	cfg, errConfig := s.syncConfigFromDatabase(ctx, exampleConfigPath)
 	if errConfig != nil {
@@ -211,6 +217,9 @@ func (s *PostgresStore) BootstrapConfig(ctx context.Context, exampleConfigPath s
 	if errAuth := s.syncAuthFromDatabase(ctx); errAuth != nil {
 		return nil, errAuth
 	}
+	s.mu.Lock()
+	s.storeReady = true
+	s.mu.Unlock()
 	return cfg, nil
 }
 
@@ -350,7 +359,13 @@ func (s *PostgresStore) List(ctx context.Context) ([]*cliproxyauth.Auth, error) 
 	query := fmt.Sprintf("SELECT id, content, created_at, updated_at FROM %s ORDER BY id", s.fullTableName(s.cfg.AuthTable))
 	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
-		return nil, fmt.Errorf("postgres store: list auth: %w", err)
+		// Requests are served from memory and the spool while the database is unreachable.
+		log.Warnf("postgres store: list auth: %v; reading the local spool instead", err)
+		spooled, errSpool := listSpoolAuths(s.authDir, cliproxyauth.AuthSourcePostgres)
+		if errSpool != nil {
+			return nil, errors.Join(fmt.Errorf("postgres store: list auth: %w", err), errSpool)
+		}
+		return spooled, nil
 	}
 	defer func() {
 		if errClose := rows.Close(); errClose != nil {

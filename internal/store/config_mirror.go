@@ -48,6 +48,23 @@ func (m *remoteConfigMirror) persist(ctx context.Context, path string, optional 
 	return nil
 }
 
+// adopt takes the store's config as the baseline when it matches the local mirror byte for byte. It completes a start-up that could not reach the store: without a baseline, every later PersistConfig would be refused as a conflict. A store config that differs is left alone; PersistConfig then reports the conflict as it does for any concurrent change.
+func (m *remoteConfigMirror) adopt(ctx context.Context, path string, read func(context.Context) (*remoteConfigVersion, error)) error {
+	remote, errRead := read(ctx)
+	if errRead != nil {
+		return fmt.Errorf("read stored config: %w", errRead)
+	}
+	if remote == nil {
+		m.baseline = nil
+		return nil
+	}
+	local, errLocal := config.ReadConfigFile(path)
+	if errLocal == nil && bytes.Equal(local, remote.data) {
+		m.baseline = remote
+	}
+	return nil
+}
+
 // sync never publishes a speculative rewrite to the local mirror. A rejected
 // remote CAS must use the winner's exact bytes as the next input.
 func (m *remoteConfigMirror) sync(ctx context.Context, path, example string, optional bool,

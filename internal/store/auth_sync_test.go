@@ -12,11 +12,18 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/misc"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
+	log "github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 )
 
 const syncAuthID = "claude-sync.json"
@@ -33,6 +40,8 @@ type syncedStore interface {
 type syncBackend struct {
 	// newInstance returns a new instance with its own spool, already started against the shared store.
 	newInstance func(t *testing.T) syncedStore
+	// startInstance starts an instance on the given spool directory and reports the start-up error instead of failing the test.
+	startInstance func(t *testing.T, spool string) (syncedStore, error)
 	// setOutage makes every store request fail (true) or succeed again.
 	setOutage func(bool)
 	// failListingAfterFirstPage makes a listing fail after its first page, so the pass sees part of the store and then an error.
@@ -52,10 +61,9 @@ func newPostgresSyncBackend(t *testing.T) syncBackend {
 	t.Helper()
 	server := startIntegrationPostgresServer(t)
 	var fetches atomic.Int64
-	return syncBackend{
-		newInstance: func(t *testing.T) syncedStore {
+	backend := syncBackend{
+		startInstance: func(t *testing.T, spool string) (syncedStore, error) {
 			t.Helper()
-			spool := t.TempDir()
 			store := &PostgresStore{
 				db:         server.db,
 				cfg:        PostgresStoreConfig{ConfigTable: defaultConfigTable, AuthTable: defaultAuthTable, CooldownTable: defaultCooldownTable, OptionalConfig: true},
@@ -68,10 +76,8 @@ func newPostgresSyncBackend(t *testing.T) syncBackend {
 				fetches.Add(1)
 				return store.readAuthRecord(ctx, relID)
 			}
-			if _, errBoot := store.BootstrapConfig(context.Background(), ""); errBoot != nil {
-				t.Fatal(errBoot)
-			}
-			return store
+			_, errBoot := store.BootstrapConfig(context.Background(), syncExampleConfig(t))
+			return store, errBoot
 		},
 		setOutage: func(down bool) {
 			if down {
@@ -82,6 +88,8 @@ func newPostgresSyncBackend(t *testing.T) syncBackend {
 		},
 		fetches: fetches.Load,
 	}
+	backend.newInstance = backend.startedInstance
+	return backend
 }
 
 // syncObjectServer is an S3-compatible fake for the sync tests: conditional writes, ListObjectsV2 with pagination, a switchable outage and a count of credential downloads.
@@ -169,22 +177,42 @@ func newObjectSyncBackend(t *testing.T) syncBackend {
 	server := &syncObjectServer{conditionalObjectServer: conditionalObjectServer{objects: map[string][]byte{}}, pageSize: 1}
 	httpServer := httptest.NewServer(server)
 	t.Cleanup(httpServer.Close)
-	return syncBackend{
-		newInstance: func(t *testing.T) syncedStore {
+	backend := syncBackend{
+		startInstance: func(t *testing.T, spool string) (syncedStore, error) {
 			t.Helper()
-			store, errNew := NewObjectTokenStore(ObjectStoreConfig{Endpoint: strings.TrimPrefix(httpServer.URL, "http://"), Bucket: "test-bucket", AccessKey: "synthetic", SecretKey: "synthetic", Region: "us-east-1", PathStyle: true, LocalRoot: t.TempDir(), OptionalConfig: true})
+			store, errNew := NewObjectTokenStore(ObjectStoreConfig{Endpoint: strings.TrimPrefix(httpServer.URL, "http://"), Bucket: "test-bucket", AccessKey: "synthetic", SecretKey: "synthetic", Region: "us-east-1", PathStyle: true, LocalRoot: spool, OptionalConfig: true})
 			if errNew != nil {
 				t.Fatal(errNew)
 			}
-			if _, errBoot := store.BootstrapConfig(context.Background(), ""); errBoot != nil {
-				t.Fatal(errBoot)
-			}
-			return store
+			_, errBoot := store.BootstrapConfig(context.Background(), syncExampleConfig(t))
+			return store, errBoot
 		},
 		setOutage:                 server.outage.Store,
 		failListingAfterFirstPage: server.failSecondPage.Store,
 		fetches:                   server.authGets.Load,
 	}
+	backend.newInstance = backend.startedInstance
+	return backend
+}
+
+// startedInstance starts an instance on a fresh spool and fails the test if it cannot.
+func (b syncBackend) startedInstance(t *testing.T) syncedStore {
+	t.Helper()
+	store, errStart := b.startInstance(t, t.TempDir())
+	if errStart != nil {
+		t.Fatal(errStart)
+	}
+	return store
+}
+
+// syncExampleConfig is the config template the first instance publishes to the store, so every spool also holds a config.
+func syncExampleConfig(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.example.yaml")
+	if errWrite := os.WriteFile(path, []byte("port: 8317\n"), 0o600); errWrite != nil {
+		t.Fatal(errWrite)
+	}
+	return path
 }
 
 func syncClaudeAuth(refreshToken string) *cliproxyauth.Auth {
@@ -412,6 +440,162 @@ func TestAuthSyncWriteDoesNotEchoOverNewerStoreState(t *testing.T) {
 		syncPass(t, first)
 		if got := spoolRefreshToken(t, first, syncAuthID); got != "refresh-2" {
 			t.Fatalf("watcher echo of a synced removal deleted the re-added credential: refresh_token=%q", got)
+		}
+	})
+}
+
+// spoolServingExecutor answers requests with the access token of the credential it was given, so a test sees which copy of the credential served it. Refreshes go to the real Claude executor.
+type spoolServingExecutor struct {
+	*executor.ClaudeExecutor
+}
+
+func (spoolServingExecutor) Execute(_ context.Context, auth *cliproxyauth.Auth, _ cliproxyexecutor.Request, _ cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
+	access, _ := auth.Metadata["access_token"].(string)
+	return cliproxyexecutor.Response{Payload: []byte(access)}, nil
+}
+
+const outageModel = "claude-sonnet-4-5"
+
+func newOutageManager(t *testing.T, store syncedStore) *cliproxyauth.Manager {
+	t.Helper()
+	manager := cliproxyauth.NewManager(store, nil, nil)
+	manager.RegisterExecutor(spoolServingExecutor{ClaudeExecutor: executor.NewClaudeExecutor(&config.Config{})})
+	if errLoad := manager.Load(context.Background()); errLoad != nil {
+		t.Fatal(errLoad)
+	}
+	return manager
+}
+
+// servedAccessToken runs one request through the manager and returns the access token that served it.
+func servedAccessToken(t *testing.T, manager *cliproxyauth.Manager) string {
+	t.Helper()
+	resp, errExec := manager.Execute(context.Background(), []string{"claude"}, cliproxyexecutor.Request{Model: outageModel}, cliproxyexecutor.Options{})
+	if errExec != nil {
+		t.Fatalf("request failed: %v", errExec)
+	}
+	return string(resp.Payload)
+}
+
+func countLogs(hook *logtest.Hook, level log.Level, fragment string) int {
+	count := 0
+	for _, entry := range hook.AllEntries() {
+		if entry.Level == level && strings.Contains(entry.Message, fragment) {
+			count++
+		}
+	}
+	return count
+}
+
+func copySpool(t *testing.T, from string) string {
+	t.Helper()
+	to := t.TempDir()
+	errWalk := filepath.WalkDir(from, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, errRel := filepath.Rel(from, path)
+		if errRel != nil {
+			return errRel
+		}
+		target := filepath.Join(to, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o700)
+		}
+		data, errRead := os.ReadFile(path)
+		if errRead != nil {
+			return errRead
+		}
+		return os.WriteFile(target, data, 0o600)
+	})
+	if errWalk != nil {
+		t.Fatal(errWalk)
+	}
+	return to
+}
+
+func TestSpoolServesThroughStoreOutage(t *testing.T) {
+	forEachSyncBackend(t, func(t *testing.T, backend syncBackend) {
+		hook := logtest.NewGlobal()
+		t.Cleanup(func() { log.StandardLogger().ReplaceHooks(make(log.LevelHooks)) })
+		registry.GetGlobalRegistry().RegisterClient(syncAuthID, "claude", []*registry.ModelInfo{{ID: outageModel}})
+		t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(syncAuthID) })
+		endpoint := newClaudeTokenEndpoint()
+		close(endpoint.release)
+
+		login := syncClaudeAuth("refresh-0")
+		login.Metadata["access_token"] = "access-0"
+		login.Metadata["expired"] = time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+		writer := backend.newInstance(t)
+		saveSyncAuth(t, writer, login)
+
+		spool := t.TempDir()
+		running, errStart := backend.startInstance(t, spool)
+		if errStart != nil {
+			t.Fatal(errStart)
+		}
+		manager := newOutageManager(t, running)
+		if got := servedAccessToken(t, manager); got != "access-0" {
+			t.Fatalf("request before the outage served %q, want access-0", got)
+		}
+
+		backend.setOutage(true)
+		for pass := 0; pass < 3; pass++ {
+			if errSync := running.SyncAuth(context.Background()); errSync == nil {
+				t.Fatalf("sync pass %d during the outage reported success", pass)
+			}
+		}
+		if got := countLogs(hook, log.WarnLevel, "credential store unreachable"); got != 1 {
+			t.Fatalf("outage logged %d warnings over three failed passes, want 1", got)
+		}
+		if got := spoolRefreshToken(t, running, syncAuthID); got != "refresh-0" {
+			t.Fatalf("spool during the outage holds %q, want refresh-0", got)
+		}
+		if got := servedAccessToken(t, manager); got != "access-0" {
+			t.Fatalf("request during the outage served %q, want access-0", got)
+		}
+		if _, errRefresh := manager.ForceRefreshAuth(endpoint.context(context.Background()), syncAuthID); errRefresh == nil {
+			t.Fatal("refresh during the outage succeeded without the store's journal")
+		}
+		if grants := endpoint.sentGrants(); len(grants) != 0 {
+			t.Fatalf("refresh during the outage sent grants %q upstream", grants)
+		}
+
+		// A restart while the store is still down starts from the spool.
+		restarted, errRestart := backend.startInstance(t, copySpool(t, spool))
+		if errRestart != nil {
+			t.Fatalf("start-up from a usable spool with the store down: %v", errRestart)
+		}
+		if got := countLogs(hook, log.WarnLevel, "starting from the local spool"); got != 1 {
+			t.Fatalf("start-up from the spool logged %d warnings, want 1", got)
+		}
+		restartedManager := newOutageManager(t, restarted)
+		if got := servedAccessToken(t, restartedManager); got != "access-0" {
+			t.Fatalf("request after a start-up from the spool served %q, want access-0", got)
+		}
+		if _, errEmpty := backend.startInstance(t, t.TempDir()); errEmpty == nil {
+			t.Fatal("start-up with neither the store nor a spool succeeded")
+		}
+
+		backend.setOutage(false)
+		syncPass(t, running)
+		if got := countLogs(hook, log.InfoLevel, "credential store reachable again"); got != 1 {
+			t.Fatalf("recovery logged %d notices, want 1", got)
+		}
+		refreshed, errRefresh := manager.ForceRefreshAuth(endpoint.context(context.Background()), syncAuthID)
+		if errRefresh != nil {
+			t.Fatalf("refresh after the store returned: %v", errRefresh)
+		}
+		if got, _ := refreshed.Metadata["refresh_token"].(string); got != "refresh-1" {
+			t.Fatalf("refresh after the store returned holds %q, want refresh-1", got)
+		}
+		if grants := endpoint.sentGrants(); len(grants) != 1 || grants[0] != "refresh-0" {
+			t.Fatalf("upstream grants = %q, want one exchange of refresh-0", grants)
+		}
+
+		// The instance that started from the spool catches up once the store returns.
+		syncPass(t, restarted)
+		if got := spoolRefreshToken(t, restarted, syncAuthID); got != "refresh-1" {
+			t.Fatalf("instance started from the spool holds %q after the store returned, want refresh-1", got)
 		}
 	})
 }

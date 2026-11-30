@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/MoeForge/moego/ojson"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/misc"
 	log "github.com/sirupsen/logrus"
 )
@@ -239,4 +240,34 @@ func remoteAuthWins(local []byte, localExists bool, baseline authBaseline, hasBa
 
 func refreshTokenOf(data []byte) string {
 	return ojson.ParseBytes(data).Get("refresh_token").String()
+}
+
+// startFromSpool serves a start-up that could not reach the store from the local spool. The spool is usable when its config file exists and parses; otherwise errStore is returned unchanged, so an instance with neither fails as it always has. Every spooled credential is seeded as the last known store content, and the outage is recorded so it is logged once.
+func (m *authMirror) startFromSpool(backend, configPath, authDir string, optional bool, errStore error) (*config.Config, error) {
+	cfg, errSpool := loadSpoolConfig(configPath, optional)
+	if errSpool != nil {
+		return nil, errStore
+	}
+	if errSeed := m.seedFromSpool(authDir); errSeed != nil {
+		return nil, errors.Join(errStore, fmt.Errorf("read spooled credentials: %w", errSeed))
+	}
+	m.outage = true
+	log.Warnf("%s: credential store unreachable at start-up; starting from the local spool in %s and retrying on the next sync: %v", backend, filepath.Dir(configPath), errStore)
+	return cfg, nil
+}
+
+// loadSpoolConfig returns the configuration in the local spool, or an error when the spool holds no config or it does not parse.
+func loadSpoolConfig(path string, optional bool) (*config.Config, error) {
+	local, errLocal := readLocalConfigSnapshot(path)
+	if errLocal != nil {
+		return nil, errLocal
+	}
+	if local == nil {
+		return nil, fmt.Errorf("no spooled config at %s", path)
+	}
+	prepared, errPrepare := config.PrepareConfigBytesForUploadWithOptional(local.Bytes(), optional)
+	if errPrepare != nil {
+		return nil, errPrepare
+	}
+	return config.ParsePreparedConfigBytes(prepared)
 }

@@ -58,6 +58,8 @@ type ObjectTokenStore struct {
 	refreshClaims     sync.Map
 	// mirror records what the store holds for each spooled credential; guarded by mu.
 	mirror authMirror
+	// storeReady is set once the bucket exists and the spool has been synchronised; guarded by mu. It stays false after a start-up from the spool until a sync pass reaches the bucket.
+	storeReady bool
 }
 
 // NewObjectTokenStore initializes an object storage backed token store.
@@ -154,9 +156,16 @@ func (s *ObjectTokenStore) Bootstrap(ctx context.Context, exampleConfigPath stri
 }
 
 // BootstrapConfig synchronizes the workspace and returns the winning config snapshot.
+//
+// When the bucket cannot be reached, an instance whose spool holds a config starts from the spool instead and synchronises once the bucket returns; without a spool the error is returned.
 func (s *ObjectTokenStore) BootstrapConfig(ctx context.Context, exampleConfigPath string) (*config.Config, error) {
 	if s == nil {
 		return nil, fmt.Errorf("object store: not initialized")
+	}
+	if errProbe := s.probeBucket(ctx); errProbe != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.mirror.startFromSpool(objectAuthSyncBackend, s.configPath, s.authDir, s.cfg.OptionalConfig, errProbe)
 	}
 	if errEnsure := s.ensureBucket(ctx); errEnsure != nil {
 		return nil, errEnsure
@@ -168,6 +177,9 @@ func (s *ObjectTokenStore) BootstrapConfig(ctx context.Context, exampleConfigPat
 	if errAuth := s.syncAuthFromBucket(ctx); errAuth != nil {
 		return nil, errAuth
 	}
+	s.mu.Lock()
+	s.storeReady = true
+	s.mu.Unlock()
 	return cfg, nil
 }
 
@@ -270,6 +282,15 @@ func (s *ObjectTokenStore) List(_ context.Context) ([]*cliproxyauth.Auth, error)
 	if dir == "" {
 		return nil, fmt.Errorf("object store: auth directory not configured")
 	}
+	entries, err := listSpoolAuths(dir, cliproxyauth.AuthSourceObjectStore)
+	if err != nil {
+		return nil, fmt.Errorf("object store: %w", err)
+	}
+	return entries, nil
+}
+
+// listSpoolAuths reads every auth JSON file in a store's spool directory, labelling each with the store's source backend. Unreadable files are skipped with a warning.
+func listSpoolAuths(dir, source string) ([]*cliproxyauth.Auth, error) {
 	entries := make([]*cliproxyauth.Auth, 0, 32)
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -281,9 +302,9 @@ func (s *ObjectTokenStore) List(_ context.Context) ([]*cliproxyauth.Auth, error)
 		if !strings.HasSuffix(strings.ToLower(d.Name()), ".json") {
 			return nil
 		}
-		auth, err := s.readAuthFile(path, dir)
+		auth, err := readSpoolAuthFile(path, dir, source)
 		if err != nil {
-			log.WithError(err).Warnf("object store: skip auth %s", path)
+			log.WithError(err).Warnf("%s: skip auth %s", source, path)
 			return nil
 		}
 		if auth != nil {
@@ -292,7 +313,7 @@ func (s *ObjectTokenStore) List(_ context.Context) ([]*cliproxyauth.Auth, error)
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("object store: walk auth directory: %w", err)
+		return nil, fmt.Errorf("walk auth directory: %w", err)
 	}
 	return entries, nil
 }
@@ -731,7 +752,7 @@ func (s *ObjectTokenStore) resolveDeletePath(id string) (string, error) {
 	return filepath.Join(s.authDir, clean), nil
 }
 
-func (s *ObjectTokenStore) readAuthFile(path, baseDir string) (*cliproxyauth.Auth, error) {
+func readSpoolAuthFile(path, baseDir, source string) (*cliproxyauth.Auth, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read file: %w", err)
@@ -762,7 +783,7 @@ func (s *ObjectTokenStore) readAuthFile(path, baseDir string) (*cliproxyauth.Aut
 	rel = normalizeAuthID(rel)
 	attr := map[string]string{
 		cliproxyauth.AttributePath:          path,
-		cliproxyauth.AttributeSourceBackend: cliproxyauth.AuthSourceObjectStore,
+		cliproxyauth.AttributeSourceBackend: source,
 	}
 	if email := strings.TrimSpace(valueAsString(metadata["email"])); email != "" {
 		attr["email"] = email
