@@ -4,7 +4,9 @@ package session
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"hash/fnv"
 	"net/http"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -17,6 +19,7 @@ import (
 type SessionInfo struct {
 	SessionID       string         `json:"session_id"`
 	ParentSessionID string         `json:"parent_session_id,omitempty"`
+	AliasSessionIDs []string       `json:"alias_session_ids,omitempty"`
 	AgentName       string         `json:"agent_name,omitempty"`
 	ClientType      string         `json:"client_type,omitempty"`
 	CallerScope     string         `json:"caller_scope,omitempty"`
@@ -67,8 +70,65 @@ func (object sessionObject) Exists() bool {
 	return object.result.Exists()
 }
 
+// getFirstWinsObjectField returns the value of the first matching literal key
+// in a JSON object without falling through to later duplicate sibling keys.
+func getFirstWinsObjectField(obj ojson.Result, targetKey string) ojson.Result {
+	if !obj.IsObject() {
+		return ojson.Result{}
+	}
+	var found ojson.Result
+	obj.ForEach(func(k, v ojson.Result) bool {
+		if k.Str == targetKey {
+			found = v
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+// getFirstWinsJSONPath walks keys level-by-level through nested JSON objects,
+// stopping strictly at the first matching key at every level so duplicate
+// objects never fall through to later duplicates.
+func getFirstWinsJSONPath(root ojson.Result, keys ...string) ojson.Result {
+	cur := root
+	for _, key := range keys {
+		cur = getFirstWinsObjectField(cur, key)
+		if !cur.Exists() {
+			return ojson.Result{}
+		}
+	}
+	return cur
+}
+
+// GetFirstWins resolves a dot-separated object path strictly first-wins at
+// every object level without falling through to duplicate sibling keys.
+func (object sessionObject) GetFirstWins(path string) ojson.Result {
+	key, remaining, nested := strings.Cut(path, ".")
+	value := object.fields[key]
+	if !nested || !value.Exists() {
+		return value
+	}
+	cur := value
+	for remaining != "" {
+		seg, rest, hasMore := strings.Cut(remaining, ".")
+		cur = getFirstWinsObjectField(cur, seg)
+		if !cur.Exists() {
+			return ojson.Result{}
+		}
+		if !hasMore {
+			break
+		}
+		remaining = rest
+	}
+	return cur
+}
+
 func (object sessionObject) Get(path string) ojson.Result {
 	key, remaining, nested := strings.Cut(path, ".")
+	if key == "labels" || key == "request" || key == "metadata" {
+		return object.GetFirstWins(path)
+	}
 	if nested && object.duplicates[key] {
 		return object.result.Get(path)
 	}
@@ -77,6 +137,72 @@ func (object sessionObject) Get(path string) ojson.Result {
 		return value.Get(remaining)
 	}
 	return value
+}
+
+func isKeepaliveLabelsObject(labels ojson.Result) bool {
+	if !labels.IsObject() {
+		return false
+	}
+	var (
+		keepaliveVal, reqIDVal ojson.Result
+		gotKeepalive, gotReqID bool
+	)
+	labels.ForEach(func(k, v ojson.Result) bool {
+		switch k.Str {
+		case "prompt_cache_keep_alive":
+			if !gotKeepalive {
+				keepaliveVal = v
+				gotKeepalive = true
+			}
+		case "request_id":
+			if !gotReqID {
+				reqIDVal = v
+				gotReqID = true
+			}
+		}
+		return !(gotKeepalive && gotReqID)
+	})
+	if gotKeepalive && strings.EqualFold(strings.TrimSpace(keepaliveVal.String()), "true") {
+		return true
+	}
+	return gotReqID && strings.Contains(reqIDVal.String(), "-keepalive-")
+}
+
+// IsAntigravityPromptCacheKeepalivePayload reports whether raw JSON represents a
+// 270-second Antigravity prompt-cache keepalive ping (nested v1internal or flat
+// aicode) using strict level-by-level first-wins key lookup matching outbound
+// payload deduplication.
+func IsAntigravityPromptCacheKeepalivePayload(raw []byte) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	root := util.ParseGJSONBytesNoCopy(raw)
+	if !root.IsObject() {
+		return false
+	}
+	var (
+		reqObj, topLabels ojson.Result
+		gotReq, gotLabels bool
+	)
+	root.ForEach(func(k, v ojson.Result) bool {
+		switch k.Str {
+		case "request":
+			if !gotReq {
+				reqObj = v
+				gotReq = true
+			}
+		case "labels":
+			if !gotLabels {
+				topLabels = v
+				gotLabels = true
+			}
+		}
+		return !(gotReq && gotLabels)
+	})
+	if gotReq && isKeepaliveLabelsObject(getFirstWinsObjectField(reqObj, "labels")) {
+		return true
+	}
+	return gotLabels && isKeepaliveLabelsObject(topLabels)
 }
 
 // ExtractSessionInfo extracts session hierarchy and client identification from request attributes.
@@ -89,11 +215,118 @@ func (object sessionObject) Get(path string) ojson.Result {
 //  6. X-Conversation-Id / X-Thread-Id / X-Client-Request-Id
 //  7. Gemini cachedContent
 //  8. OpenAI thread_id
-//  9. session_id / sessionId
+//  9. labels.cascade_id / session_id / sessionId
 //  10. prompt_cache_key (pck:), conversation.id (conv:), metadata.user_id (user:)
 //  11. conversation_id / chat_id
 //  12. execution_session_id metadata
 func ExtractSessionInfo(headers http.Header, payload []byte, metadata map[string]any) (SessionInfo, bool) {
+	info, ok := extractSessionInfo(headers, payload, metadata)
+	if !ok || len(payload) == 0 {
+		return info, ok
+	}
+	root := newSessionObject(util.ParseGJSONBytesNoCopy(payload))
+	if !root.Exists() {
+		return info, ok
+	}
+	reqRoot := root
+	hasNestedReq := false
+	req := root.Get("request")
+	if req.Exists() && !root.Get("contents").Exists() {
+		reqRoot = newSessionObject(req)
+		hasNestedReq = true
+	}
+	cascadeID := normalizedSessionCandidate(root.Get("labels.cascade_id").String())
+	if cascadeID == "" && hasNestedReq {
+		cascadeID = normalizedSessionCandidate(reqRoot.Get("labels.cascade_id").String())
+	}
+	if cascadeID != "" {
+		addAlias := func(alias string) {
+			alias = strings.Clone(BoundSessionIdentity(alias))
+			if alias == "" || alias == info.SessionID || alias == info.ParentSessionID {
+				return
+			}
+			for _, existing := range info.AliasSessionIDs {
+				if existing == alias {
+					return
+				}
+			}
+			info.AliasSessionIDs = append(info.AliasSessionIDs, alias)
+		}
+		addCandidateAlias := func(raw string) {
+			if raw == "" {
+				return
+			}
+			encoded := encodeSessionSegment(raw)
+			addAlias("session:" + encoded)
+			if prefix, _, hasPrefix := strings.Cut(info.SessionID, ":"); hasPrefix && prefix != "" && prefix != "session" {
+				addAlias(prefix + ":" + encoded)
+			}
+		}
+		expectedCascadePrimary := "session:" + encodeSessionSegment(cascadeID)
+		if info.SessionID == expectedCascadePrimary {
+			// Emit a reverse sessionId alias ONLY when labels.cascade_id is the
+			// primary body session AND sessionId matches the verified FNV-1a64
+			// hash of cascade_id (native Antigravity dual-ID requests), preventing
+			// unrelated cascades or tenants with generic body sessionIds from
+			// colliding in session-affinity maps.
+			expectedHash := hashAntigravityCascadeSessionID(cascadeID)
+			expectedSanitizedHash := expectedHash
+			if strings.Contains(cascadeID, ":") {
+				expectedSanitizedHash = hashAntigravityCascadeSessionID(strings.ReplaceAll(cascadeID, ":", "-"))
+			}
+			for _, path := range []string{"session_id", "sessionId", "sessionID"} {
+				sid := normalizedSessionCandidate(root.Get(path).String())
+				if sid == "" && hasNestedReq {
+					sid = normalizedSessionCandidate(reqRoot.Get(path).String())
+				}
+				if sid != "" {
+					if sid == expectedHash || sid == expectedSanitizedHash {
+						addAlias("session:" + encodeSessionSegment(sid))
+					}
+					break
+				}
+			}
+		} else {
+			// When a higher-priority header/session overrides the body, keep
+			// cascade_id indexed for subagent parent matching and NEVER emit an
+			// unverified global alias for generic body sessionId.
+			addCandidateAlias(cascadeID)
+		}
+	}
+	return info, true
+}
+
+func hashAntigravityCascadeSessionID(cascadeID string) string {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(cascadeID))
+	return strconv.FormatInt(int64(h.Sum64()), 10)
+}
+
+// IsVerifiedAntigravityFNVAlias reports whether candidateSessionID is the
+// verified FNV-1a64 reverse session alias ("session:<fnv1a64(cascade)>") of a
+// body cascade session ("session:<cascade>"). Explicit header overrides (e.g.
+// "header:...", "agy:...", "claude:...") always return false so account
+// affinity hits via shared body aliases never overwrite canonical identity.
+func IsVerifiedAntigravityFNVAlias(canonicalSessionID, candidateSessionID string) bool {
+	cascade, okCanon := strings.CutPrefix(strings.TrimSpace(canonicalSessionID), "session:")
+	candidate, okCand := strings.CutPrefix(strings.TrimSpace(candidateSessionID), "session:")
+	if !okCanon || !okCand || cascade == "" || candidate == "" || cascade == candidate {
+		return false
+	}
+	if strings.Contains(cascade, ":agent:") || strings.Contains(candidate, ":agent:") {
+		return false
+	}
+	rawCascade := decodeSessionSegment(cascade)
+	if candidate == hashAntigravityCascadeSessionID(rawCascade) {
+		return true
+	}
+	if strings.Contains(rawCascade, ":") && candidate == hashAntigravityCascadeSessionID(strings.ReplaceAll(rawCascade, ":", "-")) {
+		return true
+	}
+	return false
+}
+
+func extractSessionInfo(headers http.Header, payload []byte, metadata map[string]any) (SessionInfo, bool) {
 	var info SessionInfo
 	if metadata != nil {
 		if scope, ok := metadata[cliproxyexecutor.CallerScopeMetadataKey].(string); ok {
@@ -160,6 +393,22 @@ func ExtractSessionInfo(headers http.Header, payload []byte, metadata map[string
 			}
 			if hasNestedReq {
 				if val := normalizedSessionCandidate(reqRoot.Get(p).String()); val != "" {
+					parentCandidate = val
+					break
+				}
+			}
+		}
+		if parentCandidate == "" {
+			cascadeID := normalizedSessionCandidate(root.Get("labels.cascade_id").String())
+			if cascadeID == "" && hasNestedReq {
+				cascadeID = normalizedSessionCandidate(reqRoot.Get("labels.cascade_id").String())
+			}
+			for _, p := range []string{"labels.parent_cascade_id", "labels.root_cascade_id"} {
+				val := normalizedSessionCandidate(root.Get(p).String())
+				if val == "" && hasNestedReq {
+					val = normalizedSessionCandidate(reqRoot.Get(p).String())
+				}
+				if val != "" && (cascadeID == "" || val != cascadeID) {
 					parentCandidate = val
 					break
 				}
@@ -533,6 +782,7 @@ func ExtractSessionInfo(headers http.Header, payload []byte, metadata map[string
 		agentID := extractSubagentID(headers, root, reqRoot, hasNestedReq)
 
 		for _, path := range []string{
+			"labels.cascade_id",
 			"session_id", "sessionId", "sessionID",
 			"child_session_id", "childSessionId",
 			"metadata.session_id", "metadata.sessionId", "metadata.sessionID",
@@ -779,6 +1029,17 @@ func finalizeSessionInfo(info SessionInfo) (SessionInfo, bool) {
 	if info.ParentSessionID != "" {
 		info.ParentSessionID = strings.Clone(BoundSessionIdentity(info.ParentSessionID))
 	}
+	if len(info.AliasSessionIDs) > 0 {
+		boundedAliases := make([]string, 0, len(info.AliasSessionIDs))
+		for _, alias := range info.AliasSessionIDs {
+			bounded := strings.Clone(BoundSessionIdentity(alias))
+			if bounded == "" || bounded == info.SessionID || bounded == info.ParentSessionID {
+				continue
+			}
+			boundedAliases = append(boundedAliases, bounded)
+		}
+		info.AliasSessionIDs = boundedAliases
+	}
 	if info.AgentName == "" {
 		info.AgentName = "main"
 	} else {
@@ -802,9 +1063,15 @@ func ExtractTreeInfo(headers http.Header, payload []byte, metadata map[string]an
 	return ExtractSessionInfo(headers, payload, metadata)
 }
 
-var sessionSegmentReplacer = strings.NewReplacer(
-	":agent~", ":agent~~",
-	":agent:", ":agent~;",
+var (
+	sessionSegmentReplacer = strings.NewReplacer(
+		":agent~", ":agent~~",
+		":agent:", ":agent~;",
+	)
+	sessionSegmentUnreplacer = strings.NewReplacer(
+		":agent~;", ":agent:",
+		":agent~~", ":agent~",
+	)
 )
 
 // encodeSessionSegment escapes the reserved ":agent:" delimiter so raw
@@ -815,6 +1082,13 @@ func encodeSessionSegment(raw string) string {
 		return raw
 	}
 	return sessionSegmentReplacer.Replace(raw)
+}
+
+func decodeSessionSegment(encoded string) string {
+	if !strings.Contains(encoded, ":agent~") {
+		return encoded
+	}
+	return sessionSegmentUnreplacer.Replace(encoded)
 }
 
 func applyHeaderSessionInfo(

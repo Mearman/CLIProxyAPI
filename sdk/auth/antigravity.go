@@ -55,6 +55,11 @@ func (AntigravityAuthenticator) Login(ctx context.Context, cfg *config.Config, o
 		return nil, fmt.Errorf("antigravity: failed to generate state: %w", err)
 	}
 
+	pkceCodes, errPKCE := antigravity.GeneratePKCECodes()
+	if errPKCE != nil {
+		return nil, fmt.Errorf("antigravity: failed to generate PKCE codes: %w", errPKCE)
+	}
+
 	srv, port, cbChan, errServer := startAntigravityCallbackServer(callbackPort)
 	if errServer != nil {
 		return nil, fmt.Errorf("antigravity: failed to start callback server: %w", errServer)
@@ -66,7 +71,7 @@ func (AntigravityAuthenticator) Login(ctx context.Context, cfg *config.Config, o
 	}()
 
 	redirectURI := fmt.Sprintf("http://localhost:%d/oauth-callback", port)
-	authURL := authSvc.BuildAuthURL(state, redirectURI)
+	authURL := authSvc.BuildAuthURLWithPKCE(state, redirectURI, pkceCodes.CodeChallenge)
 
 	if !opts.NoBrowser {
 		fmt.Println("Opening browser for antigravity authentication")
@@ -157,7 +162,7 @@ waitForCallback:
 		return nil, fmt.Errorf("antigravity: missing authorization code")
 	}
 
-	tokenResp, errToken := authSvc.ExchangeCodeForTokens(ctx, cbRes.Code, redirectURI)
+	tokenResp, errToken := authSvc.ExchangeCodeForTokensWithPKCE(ctx, cbRes.Code, redirectURI, pkceCodes.CodeVerifier)
 	if errToken != nil {
 		return nil, fmt.Errorf("antigravity: token exchange failed: %w", errToken)
 	}
@@ -176,16 +181,17 @@ waitForCallback:
 		return nil, fmt.Errorf("antigravity: empty email returned from user info")
 	}
 
-	// Fetch project ID via loadCodeAssist.
+	// Fetch project ID and paidTier via loadCodeAssist.
 	projectID := ""
+	paidTierID := ""
 	if accessToken != "" {
-		fetchedProjectID, errProject := authSvc.FetchProjectID(ctx, accessToken)
+		fetchedProjectID, fetchedPaidTier, errProject := authSvc.FetchProjectIDWithTier(ctx, accessToken)
 		if errProject != nil {
 			return nil, fmt.Errorf("antigravity: failed to fetch project ID: %w", errProject)
-		} else {
-			projectID = fetchedProjectID
-			log.Infof("antigravity: obtained project ID %s", util.HideAPIKey(projectID))
 		}
+		projectID = fetchedProjectID
+		paidTierID = fetchedPaidTier
+		log.Infof("antigravity: obtained project ID %s", util.HideAPIKey(projectID))
 	}
 	if strings.TrimSpace(projectID) == "" {
 		return nil, fmt.Errorf("antigravity: project ID discovery returned empty project")
@@ -195,12 +201,12 @@ waitForCallback:
 	if projectID != "" {
 		fmt.Printf("Using GCP project: %s\n", util.HideAPIKey(projectID))
 	}
-	return BuildAntigravityAuth(&AntigravityTokenResponse{
+	return BuildAntigravityAuthWithTier(&AntigravityTokenResponse{
 		AccessToken:  tokenResp.AccessToken,
 		RefreshToken: tokenResp.RefreshToken,
 		ExpiresIn:    tokenResp.ExpiresIn,
 		TokenType:    tokenResp.TokenType,
-	}, email, projectID), nil
+	}, email, projectID, paidTierID), nil
 }
 
 type callbackResult struct {
@@ -252,9 +258,15 @@ func startAntigravityCallbackServer(port int) (*http.Server, int, <-chan callbac
 
 // FetchAntigravityProjectID exposes project discovery for external callers.
 func FetchAntigravityProjectID(ctx context.Context, accessToken string, httpClient *http.Client) (string, error) {
+	projectID, _, errFetch := FetchAntigravityProjectIDWithTier(ctx, accessToken, httpClient)
+	return projectID, errFetch
+}
+
+// FetchAntigravityProjectIDWithTier exposes project and paidTier discovery for external callers.
+func FetchAntigravityProjectIDWithTier(ctx context.Context, accessToken string, httpClient *http.Client) (string, string, error) {
 	cfg := &config.Config{}
 	authSvc := antigravity.NewAntigravityAuth(cfg, httpClient)
-	return authSvc.FetchProjectID(ctx, accessToken)
+	return authSvc.FetchProjectIDWithTier(ctx, accessToken)
 }
 
 // AntigravityDefaultCallbackPort is the default local port used for Antigravity OAuth loopback callbacks.
@@ -306,20 +318,40 @@ func AntigravityRequestUserAgent(userAgent string) string {
 	return misc.AntigravityRequestUserAgent(userAgent)
 }
 
+// AntigravityPKCECodes exposes PKCE S256 verifier and challenge values for Antigravity OAuth.
+type AntigravityPKCECodes = antigravity.PKCECodes
+
+// GenerateAntigravityPKCECodes generates a PKCE S256 verifier and challenge pair.
+func GenerateAntigravityPKCECodes() (*AntigravityPKCECodes, error) {
+	return antigravity.GeneratePKCECodes()
+}
+
 // BuildAntigravityAuthURL generates the OAuth authorization URL for Antigravity.
 // If redirectURI is empty, the default loopback callback URI is used.
 func BuildAntigravityAuthURL(state, redirectURI string) string {
+	return BuildAntigravityAuthURLWithPKCE(state, redirectURI, "")
+}
+
+// BuildAntigravityAuthURLWithPKCE generates the OAuth authorization URL for Antigravity
+// with optional PKCE S256 parameters when codeChallenge is non-empty.
+func BuildAntigravityAuthURLWithPKCE(state, redirectURI, codeChallenge string) string {
 	authSvc := antigravity.NewAntigravityAuth(nil, nil)
-	return authSvc.BuildAuthURL(state, redirectURI)
+	return authSvc.BuildAuthURLWithPKCE(state, redirectURI, codeChallenge)
 }
 
 // ExchangeAntigravityCode exchanges an authorization code for access and refresh tokens.
 func ExchangeAntigravityCode(ctx context.Context, code, redirectURI string, httpClient *http.Client) (*AntigravityTokenResponse, error) {
+	return ExchangeAntigravityCodeWithPKCE(ctx, code, redirectURI, "", httpClient)
+}
+
+// ExchangeAntigravityCodeWithPKCE exchanges an authorization code for access and refresh tokens,
+// attaching code_verifier when non-empty.
+func ExchangeAntigravityCodeWithPKCE(ctx context.Context, code, redirectURI, codeVerifier string, httpClient *http.Client) (*AntigravityTokenResponse, error) {
 	if strings.TrimSpace(redirectURI) == "" {
 		redirectURI = AntigravityDefaultCallbackURI()
 	}
 	authSvc := antigravity.NewAntigravityAuth(nil, httpClient)
-	tokenResp, errExchange := authSvc.ExchangeCodeForTokens(ctx, code, redirectURI)
+	tokenResp, errExchange := authSvc.ExchangeCodeForTokensWithPKCE(ctx, code, redirectURI, codeVerifier)
 	if errExchange != nil {
 		return nil, errExchange
 	}
@@ -342,6 +374,12 @@ func FetchAntigravityUserInfo(ctx context.Context, accessToken string, httpClien
 
 // BuildAntigravityAuth constructs an in-memory *coreauth.Auth object from token credentials and metadata.
 func BuildAntigravityAuth(tokenResp *AntigravityTokenResponse, email, projectID string) *coreauth.Auth {
+	return BuildAntigravityAuthWithTier(tokenResp, email, projectID, "")
+}
+
+// BuildAntigravityAuthWithTier constructs an in-memory *coreauth.Auth object from token
+// credentials, email, projectID, and optional resolved paidTierID persisted under metadata["paid_tier"].
+func BuildAntigravityAuthWithTier(tokenResp *AntigravityTokenResponse, email, projectID, paidTierID string) *coreauth.Auth {
 	if tokenResp == nil {
 		return nil
 	}
@@ -362,6 +400,10 @@ func BuildAntigravityAuth(tokenResp *AntigravityTokenResponse, email, projectID 
 	if projectID != "" {
 		metadata["project_id"] = projectID
 	}
+	paidTierID = strings.TrimSpace(paidTierID)
+	if paidTierID != "" {
+		metadata["paid_tier"] = paidTierID
+	}
 
 	fileName := antigravity.CredentialFileName(email)
 	label := email
@@ -381,7 +423,13 @@ func BuildAntigravityAuth(tokenResp *AntigravityTokenResponse, email, projectID 
 // CompleteAntigravityOAuth performs code exchange, user identity retrieval, and GCP project discovery
 // using an injected HTTP client, returning an assembled *coreauth.Auth without touching the filesystem.
 func CompleteAntigravityOAuth(ctx context.Context, code, redirectURI string, httpClient *http.Client) (*coreauth.Auth, error) {
-	tokenResp, errExchange := ExchangeAntigravityCode(ctx, code, redirectURI, httpClient)
+	return CompleteAntigravityOAuthWithPKCE(ctx, code, redirectURI, "", httpClient)
+}
+
+// CompleteAntigravityOAuthWithPKCE performs PKCE-authenticated code exchange, user identity retrieval,
+// and GCP project discovery using an injected HTTP client.
+func CompleteAntigravityOAuthWithPKCE(ctx context.Context, code, redirectURI, codeVerifier string, httpClient *http.Client) (*coreauth.Auth, error) {
+	tokenResp, errExchange := ExchangeAntigravityCodeWithPKCE(ctx, code, redirectURI, codeVerifier, httpClient)
 	if errExchange != nil {
 		return nil, fmt.Errorf("antigravity: token exchange failed: %w", errExchange)
 	}
@@ -400,7 +448,7 @@ func CompleteAntigravityOAuth(ctx context.Context, code, redirectURI string, htt
 		return nil, fmt.Errorf("antigravity: empty email returned from user info")
 	}
 
-	projectID, errProject := FetchAntigravityProjectID(ctx, accessToken, httpClient)
+	projectID, paidTierID, errProject := FetchAntigravityProjectIDWithTier(ctx, accessToken, httpClient)
 	if errProject != nil {
 		return nil, fmt.Errorf("antigravity: failed to fetch project ID: %w", errProject)
 	}
@@ -409,5 +457,5 @@ func CompleteAntigravityOAuth(ctx context.Context, code, redirectURI string, htt
 		return nil, fmt.Errorf("antigravity: project ID discovery returned empty project")
 	}
 
-	return BuildAntigravityAuth(tokenResp, email, projectID), nil
+	return BuildAntigravityAuthWithTier(tokenResp, email, projectID, paidTierID), nil
 }
