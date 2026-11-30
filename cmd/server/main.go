@@ -260,6 +260,8 @@ func run() (exitStatus int) {
 		objectStoreBucket    string
 		objectStoreLocalPath string
 		objectStoreInst      *store.ObjectTokenStore
+		authSyncInterval     = store.DefaultAuthSyncInterval
+		authSyncer           store.AuthSyncer
 	)
 
 	wd, err := os.Getwd()
@@ -304,6 +306,12 @@ func run() (exitStatus int) {
 		if value, ok := lookupEnv("PGSTORE_LOCAL_PATH", "pgstore_local_path"); ok {
 			pgStoreLocalPath = value
 		}
+		if value, ok := lookupEnv("PGSTORE_SYNC_INTERVAL", "pgstore_sync_interval"); ok {
+			if authSyncInterval, err = store.ParseAuthSyncInterval(value); err != nil {
+				log.Errorf("PGSTORE_SYNC_INTERVAL: %v", err)
+				return 1
+			}
+		}
 		if pgStoreLocalPath == "" {
 			if writableBase != "" {
 				pgStoreLocalPath = writableBase
@@ -344,6 +352,12 @@ func run() (exitStatus int) {
 	}
 	if value, ok := lookupEnv("OBJECTSTORE_LOCAL_PATH", "objectstore_local_path"); ok {
 		objectStoreLocalPath = value
+	}
+	if value, ok := lookupEnv("OBJECTSTORE_SYNC_INTERVAL", "objectstore_sync_interval"); ok && useObjectStore && !usePostgresStore {
+		if authSyncInterval, err = store.ParseAuthSyncInterval(value); err != nil {
+			log.Errorf("OBJECTSTORE_SYNC_INTERVAL: %v", err)
+			return 1
+		}
 	}
 
 	// Check for cloud deploy mode only on first execution
@@ -484,6 +498,7 @@ func run() (exitStatus int) {
 			return 1
 		}
 		cfg.AuthDir = pgStoreInst.AuthDir()
+		authSyncer = pgStoreInst
 		log.Infof("postgres-backed token store enabled, workspace path: %s", pgStoreInst.WorkDir())
 	} else if useObjectStore {
 		if objectStoreLocalPath == "" {
@@ -544,6 +559,7 @@ func run() (exitStatus int) {
 			return 1
 		}
 		cfg.AuthDir = objectStoreInst.AuthDir()
+		authSyncer = objectStoreInst
 		log.Infof("object-backed token store enabled, bucket: %s", objectStoreBucket)
 	} else if useGitStore {
 		if gitStoreLocalPath == "" {
@@ -754,6 +770,8 @@ func run() (exitStatus int) {
 				}
 
 				cancel, done := cmd.StartServiceBackgroundWithPluginHost(cfg, configFilePath, password, pluginHost, serverOptions...)
+				stopAuthSync := startAuthSync(authSyncer, authSyncInterval)
+				defer stopAuthSync()
 
 				client := tui.NewClient(cfg.Port, password)
 				ready := false
@@ -816,7 +834,10 @@ func run() (exitStatus int) {
 			// Start the main proxy service
 			managementasset.StartAutoUpdater(context.Background(), configFilePath)
 			registry.SetLocalModelCatalogs(localModel)
-			if errStart := cmd.StartServiceWithPluginHost(cfg, configFilePath, password, pluginHost, serverOptions...); errStart != nil {
+			stopAuthSync := startAuthSync(authSyncer, authSyncInterval)
+			errStart := cmd.StartServiceWithPluginHost(cfg, configFilePath, password, pluginHost, serverOptions...)
+			stopAuthSync()
+			if errStart != nil {
 				if log.StandardLogger().Out != os.Stderr {
 					_, _ = fmt.Fprintf(os.Stderr, "proxy service error: %v\n", errStart)
 				}
@@ -825,6 +846,21 @@ func run() (exitStatus int) {
 		}
 	}
 	return 0
+}
+
+// startAuthSync keeps a shared store's local credential spool in step with the store while the service runs, and returns the function that stops it. Login commands and file-only setups have no syncer and start nothing.
+func startAuthSync(syncer store.AuthSyncer, interval time.Duration) context.CancelFunc {
+	ctx, cancel := context.WithCancel(context.Background())
+	if syncer == nil {
+		return cancel
+	}
+	if interval <= 0 {
+		log.Info("credential store sync disabled; the spool is read from the store only at start-up")
+		return cancel
+	}
+	store.StartAuthSync(ctx, syncer, interval)
+	log.Infof("credential store sync started (interval=%s)", interval)
+	return cancel
 }
 
 // resolveManagementBaseURL determines the management API base URL for TUI client mode.
