@@ -55,6 +55,10 @@ type PostgresStore struct {
 	refreshSchemaMu    sync.Mutex
 	refreshSchemaReady bool
 	refreshClaims      sync.Map
+	// mirror records what the database holds for each spooled credential; guarded by mu.
+	mirror authMirror
+	// readAuthRecordFn replaces readAuthRecord in sync passes; tests use it to count downloads.
+	readAuthRecordFn func(ctx context.Context, relID string) (*remoteConfigVersion, error)
 }
 
 // NewPostgresStore establishes a connection to PostgreSQL and prepares the local workspace.
@@ -348,7 +352,11 @@ func (s *PostgresStore) List(ctx context.Context) ([]*cliproxyauth.Auth, error) 
 	if err != nil {
 		return nil, fmt.Errorf("postgres store: list auth: %w", err)
 	}
-	defer rows.Close()
+	defer func() {
+		if errClose := rows.Close(); errClose != nil {
+			log.Warnf("postgres store: close auth rows: %v", errClose)
+		}
+	}()
 
 	auths := make([]*cliproxyauth.Auth, 0, 32)
 	for rows.Next() {
@@ -434,7 +442,11 @@ func (s *PostgresStore) Delete(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	return s.deleteAuthRecord(ctx, relID)
+	if err = s.deleteAuthRecord(ctx, relID); err != nil {
+		return err
+	}
+	s.mirror.forget(relID)
+	return nil
 }
 
 // PersistAuthFiles stores the provided auth file changes in PostgreSQL.
@@ -534,12 +546,18 @@ func (s *PostgresStore) writeConfigVersion(ctx context.Context, previous *remote
 
 // syncAuthFromDatabase populates the local auth directory from PostgreSQL data.
 func (s *PostgresStore) syncAuthFromDatabase(ctx context.Context) error {
-	query := fmt.Sprintf("SELECT id, content FROM %s", s.fullTableName(s.cfg.AuthTable))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	query := fmt.Sprintf("SELECT id, content, md5(content::text) FROM %s", s.fullTableName(s.cfg.AuthTable))
 	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
 		return fmt.Errorf("postgres store: load auth from database: %w", err)
 	}
-	defer rows.Close()
+	defer func() {
+		if errClose := rows.Close(); errClose != nil {
+			log.Warnf("postgres store: close auth rows: %v", errClose)
+		}
+	}()
 
 	if err = os.RemoveAll(s.authDir); err != nil {
 		return fmt.Errorf("postgres store: reset auth directory: %w", err)
@@ -547,13 +565,15 @@ func (s *PostgresStore) syncAuthFromDatabase(ctx context.Context) error {
 	if err = os.MkdirAll(s.authDir, 0o700); err != nil {
 		return fmt.Errorf("postgres store: recreate auth directory: %w", err)
 	}
+	s.mirror.reset()
 
 	for rows.Next() {
 		var (
 			id      string
 			payload string
+			version string
 		)
-		if err = rows.Scan(&id, &payload); err != nil {
+		if err = rows.Scan(&id, &payload, &version); err != nil {
 			return fmt.Errorf("postgres store: scan auth row: %w", err)
 		}
 		path, errPath := s.absoluteAuthPath(id)
@@ -567,6 +587,7 @@ func (s *PostgresStore) syncAuthFromDatabase(ctx context.Context) error {
 		if err = os.WriteFile(path, []byte(payload), 0o600); err != nil {
 			return fmt.Errorf("postgres store: write auth file: %w", err)
 		}
+		s.mirror.record(id, []byte(payload), version)
 	}
 	if err = rows.Err(); err != nil {
 		return fmt.Errorf("postgres store: iterate auth rows: %w", err)
@@ -576,14 +597,19 @@ func (s *PostgresStore) syncAuthFromDatabase(ctx context.Context) error {
 
 func (s *PostgresStore) syncAuthFile(ctx context.Context, relID, path string) error {
 	data, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return s.deleteAuthRecord(ctx, relID)
-		}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("postgres store: read auth file: %w", err)
 	}
 	if len(data) == 0 {
-		return s.deleteAuthRecord(ctx, relID)
+		if _, known := s.mirror.baseline(relID); !known {
+			// The database never held this file as far as this instance knows, or a sync pass removed it because the database no longer does. Deleting now could remove a credential another instance has since added.
+			return nil
+		}
+		if errDelete := s.deleteAuthRecord(ctx, relID); errDelete != nil {
+			return errDelete
+		}
+		s.mirror.forget(relID)
+		return nil
 	}
 	return s.persistAuth(ctx, relID, data)
 }
@@ -606,6 +632,10 @@ func (s *PostgresStore) persistAuth(ctx context.Context, relID string, data []by
 	if s.db == nil {
 		return fmt.Errorf("postgres store: database not configured")
 	}
+	if s.mirror.unchanged(relID, data) {
+		// The database already holds this content, for example a file a sync pass just wrote. Writing it again could replace a newer credential.
+		return nil
+	}
 	jsonPayload := json.RawMessage(data)
 	if expected, ok := cliproxyauth.PersistExpectedRefreshToken(ctx); ok {
 		return s.persistAuthIfUnrotated(ctx, relID, jsonPayload, expected)
@@ -615,10 +645,13 @@ func (s *PostgresStore) persistAuth(ctx context.Context, relID string, data []by
 		VALUES ($1, $2, NOW(), NOW())
 		ON CONFLICT (id)
 		DO UPDATE SET content = EXCLUDED.content, updated_at = NOW()
+		RETURNING md5(content::text)
 	`, s.fullTableName(s.cfg.AuthTable))
-	if _, err := s.db.ExecContext(ctx, query, relID, jsonPayload); err != nil {
+	var version string
+	if err := s.db.QueryRowContext(ctx, query, relID, jsonPayload).Scan(&version); err != nil {
 		return fmt.Errorf("postgres store: upsert auth record: %w", err)
 	}
+	s.mirror.record(relID, data, version)
 	return nil
 }
 
@@ -628,35 +661,37 @@ func (s *PostgresStore) persistAuth(ctx context.Context, relID string, data []by
 // replaced; a conflict returns ErrStaleCredentialWrite.
 func (s *PostgresStore) persistAuthIfUnrotated(ctx context.Context, relID string, payload json.RawMessage, expected string) error {
 	table := s.fullTableName(s.cfg.AuthTable)
-	updated, errUpdate := s.db.ExecContext(ctx, fmt.Sprintf("UPDATE %s SET content = $2, updated_at = NOW() WHERE id = $1 AND content->>'refresh_token' = $3", table), relID, payload, expected)
-	if errUpdate != nil {
+	var version string
+	errUpdate := s.db.QueryRowContext(ctx, fmt.Sprintf("UPDATE %s SET content = $2, updated_at = NOW() WHERE id = $1 AND content->>'refresh_token' = $3 RETURNING md5(content::text)", table), relID, payload, expected).Scan(&version)
+	if errUpdate == nil {
+		s.mirror.record(relID, payload, version)
+		return nil
+	}
+	if !errors.Is(errUpdate, sql.ErrNoRows) {
 		return fmt.Errorf("postgres store: conditional update auth record: %w", errUpdate)
 	}
-	if count, errCount := updated.RowsAffected(); errCount != nil {
-		return fmt.Errorf("postgres store: conditional update auth record: %w", errCount)
-	} else if count == 1 {
+	errInsert := s.db.QueryRowContext(ctx, fmt.Sprintf("INSERT INTO %s (id, content, created_at, updated_at) VALUES ($1, $2, NOW(), NOW()) ON CONFLICT (id) DO NOTHING RETURNING md5(content::text)", table), relID, payload).Scan(&version)
+	if errInsert == nil {
+		s.mirror.record(relID, payload, version)
 		return nil
 	}
-	inserted, errInsert := s.db.ExecContext(ctx, fmt.Sprintf("INSERT INTO %s (id, content, created_at, updated_at) VALUES ($1, $2, NOW(), NOW()) ON CONFLICT (id) DO NOTHING", table), relID, payload)
-	if errInsert != nil {
+	if !errors.Is(errInsert, sql.ErrNoRows) {
 		return fmt.Errorf("postgres store: insert auth record: %w", errInsert)
-	}
-	if count, errCount := inserted.RowsAffected(); errCount != nil {
-		return fmt.Errorf("postgres store: insert auth record: %w", errCount)
-	} else if count == 1 {
-		return nil
 	}
 	return cliproxyauth.ErrStaleCredentialWrite
 }
 
 // restoreAuthMirror rewrites the local mirror of relID from the stored record.
 func (s *PostgresStore) restoreAuthMirror(ctx context.Context, relID, path string) error {
-	var content string
-	query := fmt.Sprintf("SELECT content FROM %s WHERE id = $1", s.fullTableName(s.cfg.AuthTable))
-	if errQuery := s.db.QueryRowContext(ctx, query, relID).Scan(&content); errQuery != nil {
-		return fmt.Errorf("postgres store: read auth record for mirror: %w", errQuery)
+	stored, errRead := s.readAuthRecord(ctx, relID)
+	if errRead == nil && stored == nil {
+		errRead = sql.ErrNoRows
 	}
-	if errWrite := misc.WriteFileAtomic(path, []byte(content), 0o600); errWrite != nil {
+	if errRead != nil {
+		return fmt.Errorf("postgres store: read auth record for mirror: %w", errRead)
+	}
+	s.mirror.record(relID, stored.data, stored.etag)
+	if errWrite := misc.WriteFileAtomic(path, stored.data, 0o600); errWrite != nil {
 		return fmt.Errorf("postgres store: restore auth mirror: %w", errWrite)
 	}
 	return nil

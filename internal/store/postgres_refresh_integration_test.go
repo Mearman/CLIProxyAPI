@@ -14,6 +14,19 @@ import (
 
 func startIntegrationPostgres(t *testing.T) *sql.DB {
 	t.Helper()
+	return startIntegrationPostgresServer(t).db
+}
+
+// integrationPostgres is a throwaway PostgreSQL server that a test can stop and start again to simulate a store outage.
+type integrationPostgres struct {
+	db   *sql.DB
+	bin  string
+	data string
+	root string
+}
+
+func startIntegrationPostgresServer(t *testing.T) *integrationPostgres {
+	t.Helper()
 	if os.Getenv("CLIPROXY_TEST_POSTGRES") != "1" || runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("requires opt-in CLIPROXY_TEST_POSTGRES=1 and a non-root Unix PostgreSQL installation")
 	}
@@ -37,16 +50,12 @@ func startIntegrationPostgres(t *testing.T) *sql.DB {
 	if output, errRun := cmdInit.CombinedOutput(); errRun != nil {
 		t.Fatalf("initdb: %v: %s", errRun, output)
 	}
-	cmdStart := exec.Command(filepath.Join(bin, "pg_ctl"), "-D", data, "-l", filepath.Join(root, "server.log"), "-o", "-h '' -k "+root, "-w", "start")
-	cmdStart.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")
-	if output, errRun := cmdStart.CombinedOutput(); errRun != nil {
-		serverLog, _ := os.ReadFile(filepath.Join(root, "server.log"))
-		t.Fatalf("pg_ctl start: %v: %s\n%s", errRun, output, serverLog)
-	}
+	server := &integrationPostgres{bin: bin, data: data, root: root}
+	server.start(t)
 	t.Cleanup(func() {
 		cmdStop := exec.Command(filepath.Join(bin, "pg_ctl"), "-D", data, "-m", "immediate", "-w", "stop")
 		cmdStop.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")
-		if output, errRun := cmdStop.CombinedOutput(); errRun != nil {
+		if output, errRun := cmdStop.CombinedOutput(); errRun != nil && !server.stopped() {
 			t.Errorf("pg_ctl stop: %v: %s", errRun, output)
 		}
 	})
@@ -59,7 +68,33 @@ func startIntegrationPostgres(t *testing.T) *sql.DB {
 			t.Error(errClose)
 		}
 	})
-	return db
+	server.db = db
+	return server
+}
+
+func (p *integrationPostgres) start(t *testing.T) {
+	t.Helper()
+	cmdStart := exec.Command(filepath.Join(p.bin, "pg_ctl"), "-D", p.data, "-l", filepath.Join(p.root, "server.log"), "-o", "-h '' -k "+p.root, "-w", "start")
+	cmdStart.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")
+	if output, errRun := cmdStart.CombinedOutput(); errRun != nil {
+		serverLog, _ := os.ReadFile(filepath.Join(p.root, "server.log"))
+		t.Fatalf("pg_ctl start: %v: %s\n%s", errRun, output, serverLog)
+	}
+}
+
+// stop shuts the server down immediately, closing every connection the way a lost link would.
+func (p *integrationPostgres) stop(t *testing.T) {
+	t.Helper()
+	cmdStop := exec.Command(filepath.Join(p.bin, "pg_ctl"), "-D", p.data, "-m", "immediate", "-w", "stop")
+	cmdStop.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")
+	if output, errRun := cmdStop.CombinedOutput(); errRun != nil {
+		t.Fatalf("pg_ctl stop: %v: %s", errRun, output)
+	}
+}
+
+func (p *integrationPostgres) stopped() bool {
+	_, errStat := os.Stat(filepath.Join(p.data, "postmaster.pid"))
+	return os.IsNotExist(errStat)
 }
 
 func TestPostgresConcurrentInitialRefreshClaims(t *testing.T) {

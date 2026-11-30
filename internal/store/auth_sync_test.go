@@ -44,6 +44,44 @@ type syncBackend struct {
 func forEachSyncBackend(t *testing.T, run func(t *testing.T, backend syncBackend)) {
 	t.Helper()
 	t.Run("object", func(t *testing.T) { run(t, newObjectSyncBackend(t)) })
+	t.Run("postgres", func(t *testing.T) { run(t, newPostgresSyncBackend(t)) })
+}
+
+// newPostgresSyncBackend shares one real PostgreSQL server between instances. An outage stops the server; downloads are counted at the credential read the sync uses.
+func newPostgresSyncBackend(t *testing.T) syncBackend {
+	t.Helper()
+	server := startIntegrationPostgresServer(t)
+	var fetches atomic.Int64
+	return syncBackend{
+		newInstance: func(t *testing.T) syncedStore {
+			t.Helper()
+			spool := t.TempDir()
+			store := &PostgresStore{
+				db:         server.db,
+				cfg:        PostgresStoreConfig{ConfigTable: defaultConfigTable, AuthTable: defaultAuthTable, CooldownTable: defaultCooldownTable, OptionalConfig: true},
+				spoolRoot:  spool,
+				configPath: filepath.Join(spool, "config", "config.yaml"),
+				authDir:    filepath.Join(spool, "auths"),
+			}
+			store.cooldownStore = &postgresCooldownStateStore{store: store}
+			store.readAuthRecordFn = func(ctx context.Context, relID string) (*remoteConfigVersion, error) {
+				fetches.Add(1)
+				return store.readAuthRecord(ctx, relID)
+			}
+			if _, errBoot := store.BootstrapConfig(context.Background(), ""); errBoot != nil {
+				t.Fatal(errBoot)
+			}
+			return store
+		},
+		setOutage: func(down bool) {
+			if down {
+				server.stop(t)
+			} else {
+				server.start(t)
+			}
+		},
+		fetches: fetches.Load,
+	}
 }
 
 // syncObjectServer is an S3-compatible fake for the sync tests: conditional writes, ListObjectsV2 with pagination, a switchable outage and a count of credential downloads.
@@ -230,6 +268,9 @@ func TestAuthSyncRemovesDeletedCredential(t *testing.T) {
 		second := backend.newInstance(t)
 		saveSyncAuth(t, second, syncClaudeAuth("refresh-0"))
 		syncPass(t, first)
+		if got := spoolRefreshToken(t, first, syncAuthID); got != "refresh-0" {
+			t.Fatalf("credential before removal: refresh_token=%q, want refresh-0", got)
+		}
 		if errDelete := second.Delete(context.Background(), syncAuthID); errDelete != nil {
 			t.Fatal(errDelete)
 		}
