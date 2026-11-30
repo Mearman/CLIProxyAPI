@@ -33,7 +33,15 @@ jobs:
           GOARCH: amd64
           CGO_ENABLED: 0
         run: go build -o /dev/null ./cmd/server
+      # The store tests run against a real PostgreSQL, which needs the server binaries on PATH.
+      - name: Install PostgreSQL for the store tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql
+          find /usr/lib/postgresql -mindepth 2 -maxdepth 2 -name bin -type d | sort | tail -1 >> "$GITHUB_PATH"
       - name: Test
+        env:
+          CLIPROXY_TEST_POSTGRES: "1"
         run: go test ./...
 
   # One check that passes only when every job above did, for the merge workflow to wait on.
