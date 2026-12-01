@@ -672,12 +672,14 @@ func (s *PostgresStore) persistAuth(ctx context.Context, relID string, data []by
 
 // persistAuthIfUnrotated writes the record only while the stored refresh and
 // access tokens are still the expected ones, or creates it when no row exists.
+// Tokens resolve from their snake_case keys with the legacy camelCase fallback,
+// as cliproxyauth.IsStaleRefreshWrite reads them.
 // Both statements are single-row atomic, so a refresh committed by another
 // instance is never replaced; a conflict returns ErrStaleCredentialWrite.
 func (s *PostgresStore) persistAuthIfUnrotated(ctx context.Context, relID string, payload json.RawMessage, expected cliproxyauth.CredentialTokens) error {
 	table := s.fullTableName(s.cfg.AuthTable)
 	var version string
-	errUpdate := s.db.QueryRowContext(ctx, fmt.Sprintf("UPDATE %s SET content = $2, updated_at = NOW() WHERE id = $1 AND COALESCE(content->>'refresh_token', '') = $3 AND COALESCE(content->>'access_token', '') = $4 RETURNING md5(content::text)", table), relID, payload, expected.RefreshToken, expected.AccessToken).Scan(&version)
+	errUpdate := s.db.QueryRowContext(ctx, fmt.Sprintf("UPDATE %s SET content = $2, updated_at = NOW() WHERE id = $1 AND COALESCE(NULLIF(content->>'refresh_token', ''), content->>'refreshToken', '') = $3 AND COALESCE(NULLIF(content->>'access_token', ''), content->>'accessToken', '') = $4 RETURNING md5(content::text)", table), relID, payload, expected.RefreshToken, expected.AccessToken).Scan(&version)
 	if errUpdate == nil {
 		s.mirror.record(relID, payload, version)
 		return nil
