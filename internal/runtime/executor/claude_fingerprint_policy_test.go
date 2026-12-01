@@ -1534,3 +1534,69 @@ func TestClaudeExecutor_GlobalDisableClaudeCloakModePreservesConfirmedCallerIden
 		t.Fatalf("Anthropic-Beta = %q, want preserved claude-code-20250219", got)
 	}
 }
+
+func TestClaudeExecutor_GlobalDisableClaudeCloakModeForwardsCallerRuntimeVersionBelowDefaultBaseline(t *testing.T) {
+	const sessionID = "11111111-2222-4333-8444-555555555555"
+	const userID = `{"device_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","account_uuid":"11111111-2222-4333-8444-555555555555","session_id":"11111111-2222-4333-8444-555555555555"}`
+	const billing = "x-anthropic-billing-header: cc_version=2.1.280.d7b; cc_entrypoint=cli; cch=00000; cc_turn_origin=human;"
+	incoming := http.Header{
+		"User-Agent":     {"claude-cli/2.1.321 (external, cli)"},
+		"X-App":          {"cli"},
+		"Anthropic-Beta": {"claude-code-20250219,interleaved-thinking-2025-05-14"},
+		"Anthropic-Dangerous-Direct-Browser-Access": {"true"},
+		"X-Claude-Code-Session-Id":                  {sessionID},
+		"X-Stainless-Package-Version":               {"0.128.0"},
+		"X-Stainless-Runtime-Version":               {"v24.3.0"},
+		"X-Stainless-Os":                            {"MacOS"},
+		"X-Stainless-Arch":                          {"arm64"},
+	}
+	payload := []byte(
+		`{"model":"claude-opus-4-6","max_tokens":64,"system":[{"type":"text","text":"` + billing + `"},{"type":"text","text":"You are Claude Code, Anthropic's official CLI for Claude.","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"hello"}],"metadata":{"user_id":` + `"` + strings.ReplaceAll(userID, `"`, `\"`) + `"` + `}}`,
+	)
+
+	var seenHeaders http.Header
+	transport := claudeFingerprintRoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		seenHeaders = req.Header.Clone()
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body: io.NopCloser(strings.NewReader(
+				`{"id":"msg_1","type":"message","model":"claude-opus-4-6","role":"assistant","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":1,"output_tokens":1}}`,
+			)),
+		}, nil
+	})
+	ctx := context.WithValue(
+		context.Background(),
+		"cliproxy.roundtripper",
+		http.RoundTripper(transport),
+	)
+
+	cfg := &config.Config{
+		DisableClaudeCloakMode: true,
+		ClaudeHeaderDefaults:   config.ClaudeHeaderDefaults{RuntimeVersion: "v18.0.0"},
+		ClaudeKey: []config.ClaudeKey{{
+			APIKey: "sk-ant-api03-global-disable-passthrough",
+		}},
+	}
+	auth := &cliproxyauth.Auth{
+		ID: "official-global-disable-passthrough",
+		Attributes: map[string]string{
+			"api_key": "sk-ant-api03-global-disable-passthrough",
+		},
+	}
+
+	if _, errExec := NewClaudeExecutor(cfg).Execute(ctx, auth, cliproxyexecutor.Request{
+		Model:   "claude-opus-4-6",
+		Payload: payload,
+	}, cliproxyexecutor.Options{
+		SourceFormat:    sdktranslator.FormatClaude,
+		OriginalRequest: payload,
+		Headers:         incoming,
+	}); errExec != nil {
+		t.Fatalf("Execute() error = %v", errExec)
+	}
+
+	if got := claudeFingerprintHeaderValue(seenHeaders, "X-Stainless-Runtime-Version"); got != "v24.3.0" {
+		t.Fatalf("X-Stainless-Runtime-Version = %q, want the caller's v24.3.0", got)
+	}
+}
