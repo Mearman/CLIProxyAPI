@@ -106,7 +106,7 @@ type CredentialTokens struct {
 // when the snake_case value is missing or empty; a refresh writes the snake_case
 // keys and leaves the legacy ones behind, so the snake_case value must win.
 // Values are compared exactly as stored, untrimmed, and a missing field reads as
-// empty here, in credentialTokensFromJSON and in the PostgreSQL predicate.
+// empty here, in CredentialTokensFromJSON and in the PostgreSQL predicate.
 func credentialTokensFromMetadata(metadata map[string]any) CredentialTokens {
 	read := func(key, legacyKey string) string {
 		if value, _ := metadata[key].(string); value != "" {
@@ -121,9 +121,10 @@ func credentialTokensFromMetadata(metadata map[string]any) CredentialTokens {
 	}
 }
 
-// credentialTokensFromJSON reads the token pair from a stored credential record
-// with the same rules as credentialTokensFromMetadata.
-func credentialTokensFromJSON(stored []byte) CredentialTokens {
+// CredentialTokensFromJSON reads the token pair from a stored credential record
+// with the same rules as credentialTokensFromMetadata. Stores use it to compare
+// credential content as conditional saves do.
+func CredentialTokensFromJSON(stored []byte) CredentialTokens {
 	doc := ojson.ParseBytes(stored)
 	read := func(key, legacyKey string) string {
 		if value := doc.Get(key).String(); value != "" {
@@ -167,7 +168,7 @@ func IsStaleRefreshWrite(ctx context.Context, stored []byte) bool {
 	if !ok || len(stored) == 0 {
 		return false
 	}
-	return credentialTokensFromJSON(stored) != expected
+	return CredentialTokensFromJSON(stored) != expected
 }
 
 // isStaleCredentialWriteOnly reports whether err is ErrStaleCredentialWrite with

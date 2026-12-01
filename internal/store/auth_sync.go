@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/MoeForge/moego/ojson"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/misc"
+	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -218,7 +218,7 @@ func (m *authMirror) observe(backend string, errPass error) {
 	}
 }
 
-// remoteAuthWins decides whether the stored content replaces the spool file. It applies the stale-write rule from the other direction: a local copy that carries a refresh token the store never held is a local rotation and is kept; a local change that left the refresh token alone gives way only once the store has rotated past it.
+// remoteAuthWins decides whether the stored content replaces the spool file. It applies the stale-write rule from the other direction, comparing the refresh and access tokens as conditional saves do (cliproxyauth.CredentialTokensFromJSON): a local copy that carries tokens the store never held is a local refresh and is kept; a local change that left the tokens alone gives way only once the store holds other tokens.
 func remoteAuthWins(local []byte, localExists bool, baseline authBaseline, hasBaseline bool, remote []byte) bool {
 	if !localExists {
 		// Without a baseline this credential is new to this instance. With one, the file was deleted here and that deletion is newer local state.
@@ -231,15 +231,11 @@ func remoteAuthWins(local []byte, localExists bool, baseline authBaseline, hasBa
 	if jsonEqual(local, baseline.data) {
 		return true
 	}
-	baseRefresh := refreshTokenOf(baseline.data)
-	if refreshTokenOf(local) != baseRefresh {
+	baseTokens := cliproxyauth.CredentialTokensFromJSON(baseline.data)
+	if cliproxyauth.CredentialTokensFromJSON(local) != baseTokens {
 		return false
 	}
-	return refreshTokenOf(remote) != baseRefresh
-}
-
-func refreshTokenOf(data []byte) string {
-	return ojson.ParseBytes(data).Get("refresh_token").String()
+	return cliproxyauth.CredentialTokensFromJSON(remote) != baseTokens
 }
 
 // startFromSpool serves a start-up that could not reach the store from the local spool. The spool is usable when its config file exists and parses; otherwise errStore is returned unchanged, so an instance with neither fails as it always has. Every spooled credential is seeded as the last known store content, and the outage is recorded so it is logged once.

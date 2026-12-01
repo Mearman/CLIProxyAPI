@@ -600,3 +600,41 @@ func TestSpoolServesThroughStoreOutage(t *testing.T) {
 		}
 	})
 }
+
+// A local change that kept the tokens gives way once the store holds other tokens, compared as the conditional saves compare them.
+func TestRemoteAuthWinsComparesRefreshAndAccessTokens(t *testing.T) {
+	cases := map[string]struct {
+		baseline, local, remote string
+		remoteWins              bool
+	}{
+		"store refreshed the access token only": {
+			baseline:   `{"refresh_token":"refresh-0","access_token":"access-0"}`,
+			local:      `{"refresh_token":"refresh-0","access_token":"access-0","note":"local"}`,
+			remote:     `{"refresh_token":"refresh-0","access_token":"access-1"}`,
+			remoteWins: true,
+		},
+		"store rotated legacy-keyed tokens": {
+			baseline:   `{"refreshToken":"refresh-0","accessToken":"access-0"}`,
+			local:      `{"refreshToken":"refresh-0","accessToken":"access-0","note":"local"}`,
+			remote:     `{"refreshToken":"refresh-1","accessToken":"access-1"}`,
+			remoteWins: true,
+		},
+		"local access-token-only refresh": {
+			baseline:   `{"refresh_token":"refresh-0","access_token":"access-0"}`,
+			local:      `{"refresh_token":"refresh-0","access_token":"access-1"}`,
+			remote:     `{"refresh_token":"refresh-0","access_token":"access-0","label":"other"}`,
+			remoteWins: false,
+		},
+		"store kept the tokens": {
+			baseline:   `{"refresh_token":"refresh-0","access_token":"access-0"}`,
+			local:      `{"refresh_token":"refresh-0","access_token":"access-0","note":"local"}`,
+			remote:     `{"refresh_token":"refresh-0","access_token":"access-0","label":"other"}`,
+			remoteWins: false,
+		},
+	}
+	for name, tc := range cases {
+		if got := remoteAuthWins([]byte(tc.local), true, authBaseline{data: []byte(tc.baseline)}, true, []byte(tc.remote)); got != tc.remoteWins {
+			t.Errorf("%s: remoteAuthWins = %v, want %v", name, got, tc.remoteWins)
+		}
+	}
+}
