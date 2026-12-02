@@ -1371,6 +1371,9 @@ func TestServicePreservesActiveScopeDuringPreACKFailoverRetries(t *testing.T) {
 	scope.End("completed")
 }
 
+// heartbeatFailoverResubscribeMargin is the time allowed on top of the longest retry delay for a loaded runner to schedule the resubscription.
+const heartbeatFailoverResubscribeMargin = 4 * time.Second
+
 func TestServiceHeartbeatFailoverDoesNotDrainBlockingScope(t *testing.T) {
 	listener, errListen := net.Listen("tcp", "127.0.0.1:0")
 	if errListen != nil {
@@ -1453,9 +1456,10 @@ func TestServiceHeartbeatFailoverDoesNotDrainBlockingScope(t *testing.T) {
 		t.Fatal("heartbeat failover started draining the blocking scope")
 	case <-time.After(50 * time.Millisecond):
 	}
+	// The supervisor waits an equally jittered delay of up to homeSubscriberRetryInitial before it subscribes again, so a window of exactly that delay can close first.
 	select {
 	case <-secondSubscribe:
-	case <-time.After(time.Second):
+	case <-time.After(homeSubscriberRetryInitial + heartbeatFailoverResubscribeMargin):
 		t.Fatal("new subscription did not start while the old scope remained active")
 	}
 	service.homeMu.Lock()

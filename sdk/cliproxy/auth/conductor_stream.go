@@ -249,7 +249,10 @@ func (m *Manager) wrapStreamResultWithCancel(ctx context.Context, auth *Auth, pr
 						failed = true
 						return false
 					}
-					if !isRequestScopedError(chunk.Err) {
+					// Only a cancellation's own error is dropped. An upstream failure that reaches the
+					// wrapper after the client cancelled is still the credential's failure, and whether
+					// it arrives before or after the cancel depends on scheduling.
+					if !isRequestScopedError(chunk.Err) && isContextCancellationError(chunk.Err) {
 						failed = true
 						return false
 					}
@@ -329,6 +332,20 @@ func (m *Manager) wrapStreamResultWithCancel(ctx context.Context, auth *Auth, pr
 				return true
 			}
 		}
+		// drainRecordingFailure ends this wrapper, so the consumer's channel closes at once, and keeps reading what the executor still sends in the background. An upstream failure that arrives after the client cancelled is still the credential's failure and is recorded, never forwarded. The wrapper must not touch its state after calling it.
+		drainRecordingFailure := func(remaining <-chan cliproxyexecutor.StreamChunk) {
+			forward = false
+			if remaining == nil {
+				return
+			}
+			go func() {
+				for chunk := range remaining {
+					if chunk.Err != nil && !failed {
+						emit(chunk)
+					}
+				}
+			}()
+		}
 		for _, chunk := range buffered {
 			if !forward {
 				break
@@ -337,7 +354,7 @@ func (m *Manager) wrapStreamResultWithCancel(ctx context.Context, auth *Auth, pr
 				if cancelAttempt != nil {
 					cancelAttempt()
 				}
-				discardStreamChunks(remaining)
+				drainRecordingFailure(remaining)
 				return
 			}
 		}
@@ -357,7 +374,7 @@ func (m *Manager) wrapStreamResultWithCancel(ctx context.Context, auth *Auth, pr
 						if cancelAttempt != nil {
 							cancelAttempt()
 						}
-						discardStreamChunks(remaining)
+						drainRecordingFailure(remaining)
 						return
 					case chunk, open = <-remaining:
 					}
@@ -375,7 +392,7 @@ func (m *Manager) wrapStreamResultWithCancel(ctx context.Context, auth *Auth, pr
 				if cancelAttempt != nil {
 					cancelAttempt()
 				}
-				discardStreamChunks(remaining)
+				drainRecordingFailure(remaining)
 				return
 			}
 		}
@@ -1102,4 +1119,9 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context, 
 		lastErr = &Error{Code: "auth_not_found", Message: "no upstream model available"}
 	}
 	return nil, preferredExecutionAttemptError(lastErr, upstreamErr)
+}
+
+// isContextCancellationError reports whether err is the error a cancelled or expired context produces.
+func isContextCancellationError(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
