@@ -69,6 +69,7 @@ func validateStartupConfig(data []byte, optional bool) (*startupConfig, error) {
 	cfg.ErrorLogsMaxFiles = 10
 	cfg.UsageStatisticsEnabled = false
 	cfg.RedisUsageQueueRetentionSeconds = 60
+	cfg.UsageSyncIntervalSeconds = 60
 	cfg.DisableCooling = false
 	cfg.SaveCooldownStatus = false
 	cfg.TransientErrorCooldownSeconds = 0
@@ -144,6 +145,9 @@ func validateStartupConfig(data []byte, optional bool) (*startupConfig, error) {
 		cfg.ErrorLogsMaxFiles = 10
 	}
 
+	if cfg.UsageSyncIntervalSeconds <= 0 {
+		cfg.UsageSyncIntervalSeconds = 60
+	}
 	if cfg.RedisUsageQueueRetentionSeconds <= 0 {
 		cfg.RedisUsageQueueRetentionSeconds = 60
 	} else if cfg.RedisUsageQueueRetentionSeconds > 3600 {

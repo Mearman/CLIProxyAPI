@@ -665,6 +665,9 @@ func run() (exitStatus int) {
 		sdkAuth.RegisterTokenStore(sdkAuth.NewFileTokenStore())
 	}
 
+	stopUsageSync := startUsageSync(cfg, objectStoreInst)
+	defer stopUsageSync()
+
 	// Register built-in access providers before constructing services.
 	configaccess.Register(&cfg.SDKConfig)
 	pluginHost.ApplyConfig(context.Background(), cfg)

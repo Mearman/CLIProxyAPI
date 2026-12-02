@@ -96,6 +96,12 @@ type Config struct {
 	// UsageStatisticsEnabled toggles in-memory usage aggregation; when false, usage data is discarded.
 	UsageStatisticsEnabled bool `yaml:"usage-statistics-enabled" json:"usage-statistics-enabled"`
 
+	// UsageSyncEnabled copies every usage record to the shared object store, in per-host batches uploaded in the background, so usage can be added up across instances. It needs the object store backend.
+	UsageSyncEnabled bool `yaml:"usage-sync-enabled" json:"usage-sync-enabled"`
+
+	// UsageSyncIntervalSeconds is how often sealed usage batches are uploaded. Default: 60.
+	UsageSyncIntervalSeconds int `yaml:"usage-sync-interval-seconds" json:"usage-sync-interval-seconds"`
+
 	// RedisUsageQueueRetentionSeconds controls how long usage queue items are retained
 	// in memory for Management API consumers.
 	// Default: 60. Max: 3600.

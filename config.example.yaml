@@ -1428,6 +1428,14 @@ observability:
     # When false, disable in-memory usage statistics aggregation
     usage-statistics-enabled: false
 
+    # When true, copy every usage record to the shared object store (object store backend only) in
+    # per-host batches uploaded in the background, so usage can be added up across instances.
+    # Requests never wait on the store; batches that cannot be uploaded wait on disk.
+    usage-sync-enabled: false
+
+    # How often (in seconds) sealed usage batches are uploaded. Default: 60.
+    usage-sync-interval-seconds: 60
+
     # How long (in seconds) usage queue items are retained in memory for the Management API.
     # The local Redis RESP usage output is disabled.
     # Default: 60. Max: 3600.

@@ -693,6 +693,18 @@ func (s *ObjectTokenStore) putObject(ctx context.Context, key string, data []byt
 	return normalizeObjectETag(info.ETag), nil
 }
 
+// LocalRoot returns the directory where the store keeps its local spool, under which other background data of the instance may keep its own subdirectory.
+func (s *ObjectTokenStore) LocalRoot() string { return s.spoolRoot }
+
+// PutUsageBatch stores one sealed usage batch under key. Putting the same key again replaces the object, so a batch uploaded twice is still stored once.
+func (s *ObjectTokenStore) PutUsageBatch(ctx context.Context, key string, data []byte) error {
+	if len(data) == 0 {
+		return fmt.Errorf("object store: usage batch %s is empty", key)
+	}
+	_, err := s.putObject(ctx, key, data, "application/x-ndjson")
+	return err
+}
+
 func (s *ObjectTokenStore) deleteObject(ctx context.Context, key string) error {
 	fullKey := s.prefixedKey(key)
 	err := s.client.RemoveObject(ctx, s.cfg.Bucket, fullKey, minio.RemoveObjectOptions{})
