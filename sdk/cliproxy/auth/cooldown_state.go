@@ -99,6 +99,11 @@ type CooldownStateStoreProvider interface {
 	CooldownStateStore() CooldownStateStore
 }
 
+// CooldownStateChangeNotifier is implemented by a cooldown store whose contents can change without this instance saving them, such as one shared with other instances. Changes receives a value whenever the store holds state that was not there when it was last loaded.
+type CooldownStateChangeNotifier interface {
+	Changes() <-chan struct{}
+}
+
 type cooldownStateFile struct {
 	Version   int                   `json:"version"`
 	AuthID    string                `json:"auth_id,omitempty"`

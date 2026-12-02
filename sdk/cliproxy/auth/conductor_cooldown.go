@@ -385,6 +385,26 @@ func (m *Manager) RestoreCooldownStates(ctx context.Context) error {
 	return nil
 }
 
+// RestoreCooldownStatesOnChange restores the cooldown state again each time changes delivers a value, until ctx ends or changes is closed. A store shared with other instances reports through changes that another instance recorded a cooldown, so this instance stops sending requests to a login the others found limited.
+func (m *Manager) RestoreCooldownStatesOnChange(ctx context.Context, changes <-chan struct{}) {
+	if m == nil {
+		return
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case _, open := <-changes:
+			if !open {
+				return
+			}
+			if err := m.RestoreCooldownStates(ctx); err != nil && ctx.Err() == nil {
+				logEntryWithRequestID(ctx).Warnf("failed to restore cooldown state after the store changed: %v", err)
+			}
+		}
+	}
+}
+
 func (m *Manager) restoreCooldownRecordLocked(record CooldownStateRecord, now time.Time) bool {
 	authID := strings.TrimSpace(record.AuthID)
 	if authID == "" || record.NextRetryAfter.IsZero() || !record.NextRetryAfter.After(now) {

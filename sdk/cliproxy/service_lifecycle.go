@@ -104,6 +104,9 @@ func (s *Service) Run(ctx context.Context) error {
 		interval := 15 * time.Minute
 		s.coreManager.StartAutoRefresh(ctx, interval)
 		log.Infof("core auth auto-refresh started (interval=%s)", interval)
+		if notifier, ok := s.cooldownStateStore.(coreauth.CooldownStateChangeNotifier); ok && cfg != nil && cfg.SaveCooldownStatus {
+			go s.coreManager.RestoreCooldownStatesOnChange(ctx, notifier.Changes())
+		}
 	}
 
 	if !homeEnabled {
