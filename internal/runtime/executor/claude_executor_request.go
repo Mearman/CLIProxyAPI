@@ -1144,6 +1144,25 @@ func claudeCredentialUsesOAuth(auth *cliproxyauth.Auth, apiKey string) bool {
 	return !hasAPIKeyAttr
 }
 
+// forwardConfirmedClaudeRequestHeaders copies every x-claude-* header a confirmed Claude Code client sent, such as x-claude-code-prompt-id and x-claude-1p-request-class, which the client sends to api.anthropic.com on each request. A name the proxy already set keeps its value, and the session id is left alone because the proxy derives it from the request. Callers that are not confirmed never reach this.
+func forwardConfirmedClaudeRequestHeaders(dst, src http.Header) {
+	if dst == nil || src == nil {
+		return
+	}
+	for name, values := range src {
+		lowerName := strings.ToLower(strings.TrimSpace(name))
+		if !strings.HasPrefix(lowerName, "x-claude-") || lowerName == "x-claude-code-session-id" || len(values) == 0 {
+			continue
+		}
+		if dst.Get(name) != "" {
+			continue
+		}
+		for _, value := range values {
+			dst.Add(name, value)
+		}
+	}
+}
+
 func copyClaudeCallerFingerprintHeaders(dst, src http.Header, confirmedClaudeCode, uncloak bool) {
 	if dst == nil || src == nil {
 		return
@@ -1607,6 +1626,7 @@ func applyClaudeHeadersWithNativeProfile(
 				r.Header.Set(hdr, val)
 			}
 		}
+		forwardConfirmedClaudeRequestHeaders(r.Header, incomingHeaders)
 	}
 	// Per-request UUID, matches Claude Code's x-client-request-id for first-party API.
 	// identityHeader prefers the incoming value for a confirmed client, so a confirmed

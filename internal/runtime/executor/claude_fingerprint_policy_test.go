@@ -1600,3 +1600,95 @@ func TestClaudeExecutor_GlobalDisableClaudeCloakModeForwardsCallerRuntimeVersion
 		t.Fatalf("X-Stainless-Runtime-Version = %q, want the caller's v24.3.0", got)
 	}
 }
+
+// executeClaudeWithCallerHeaders runs one request through a credential whose cloaking is globally off and returns the headers that reached the transport.
+func executeClaudeWithCallerHeaders(t *testing.T, incoming http.Header, payload []byte) http.Header {
+	t.Helper()
+	var seenHeaders http.Header
+	transport := claudeFingerprintRoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		seenHeaders = req.Header.Clone()
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body: io.NopCloser(strings.NewReader(
+				`{"id":"msg_1","type":"message","model":"claude-opus-4-6","role":"assistant","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":1,"output_tokens":1}}`,
+			)),
+		}, nil
+	})
+	ctx := context.WithValue(context.Background(), "cliproxy.roundtripper", http.RoundTripper(transport))
+	cfg := &config.Config{
+		DisableClaudeCloakMode: true,
+		ClaudeKey:              []config.ClaudeKey{{APIKey: "sk-ant-api03-forward-claude-headers"}},
+	}
+	auth := &cliproxyauth.Auth{
+		ID:         "official-forward-claude-headers",
+		Attributes: map[string]string{"api_key": "sk-ant-api03-forward-claude-headers"},
+	}
+	if _, errExec := NewClaudeExecutor(cfg).Execute(ctx, auth, cliproxyexecutor.Request{
+		Model:   "claude-opus-4-6",
+		Payload: payload,
+	}, cliproxyexecutor.Options{
+		SourceFormat:    sdktranslator.FormatClaude,
+		OriginalRequest: payload,
+		Headers:         incoming,
+	}); errExec != nil {
+		t.Fatalf("Execute() error = %v", errExec)
+	}
+	return seenHeaders
+}
+
+func confirmedClaudeCodeHeaders() http.Header {
+	return http.Header{
+		"User-Agent":     {"claude-cli/2.1.321 (external, cli)"},
+		"X-App":          {"cli"},
+		"Anthropic-Beta": {"claude-code-20250219,interleaved-thinking-2025-05-14"},
+		"Anthropic-Dangerous-Direct-Browser-Access": {"true"},
+		"X-Claude-Code-Session-Id":                  {"11111111-2222-4333-8444-555555555555"},
+		"X-Stainless-Package-Version":               {"0.128.0"},
+		"X-Stainless-Runtime-Version":               {"v26.12.1"},
+		"X-Stainless-Os":                            {"MacOS"},
+		"X-Stainless-Arch":                          {"arm64"},
+	}
+}
+
+func confirmedClaudeCodePayload() []byte {
+	const userID = `{"device_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","account_uuid":"11111111-2222-4333-8444-555555555555","session_id":"11111111-2222-4333-8444-555555555555"}`
+	const billing = "x-anthropic-billing-header: cc_version=2.1.280.d7b; cc_entrypoint=cli; cch=00000; cc_turn_origin=human;"
+	return []byte(
+		`{"model":"claude-opus-4-6","max_tokens":64,"system":[{"type":"text","text":"` + billing + `"},{"type":"text","text":"You are Claude Code, Anthropic's official CLI for Claude.","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"hello"}],"metadata":{"user_id":` + `"` + strings.ReplaceAll(userID, `"`, `\"`) + `"` + `}}`,
+	)
+}
+
+func TestClaudeExecutor_ConfirmedCallerKeepsItsOwnClaudeRequestHeaders(t *testing.T) {
+	incoming := confirmedClaudeCodeHeaders()
+	incoming.Set("X-Claude-Code-Prompt-Id", "prompt-0001")
+	incoming.Set("X-Claude-1p-Request-Class", "interactive")
+	// The session id is chosen by the proxy from the request, never copied from a header the caller sent after it.
+	incoming.Set("X-Claude-Code-Session-Id", "11111111-2222-4333-8444-555555555555")
+
+	seen := executeClaudeWithCallerHeaders(t, incoming, confirmedClaudeCodePayload())
+
+	if got := claudeFingerprintHeaderValue(seen, "X-Claude-Code-Prompt-Id"); got != "prompt-0001" {
+		t.Fatalf("x-claude-code-prompt-id = %q, want the caller's prompt-0001", got)
+	}
+	if got := claudeFingerprintHeaderValue(seen, "X-Claude-1p-Request-Class"); got != "interactive" {
+		t.Fatalf("x-claude-1p-request-class = %q, want the caller's interactive", got)
+	}
+}
+
+func TestClaudeExecutor_UnconfirmedCallerDoesNotGetClaudeRequestHeadersForwarded(t *testing.T) {
+	incoming := http.Header{
+		"User-Agent":                {"some-other-client/1.0"},
+		"X-Claude-Code-Prompt-Id":   {"prompt-0001"},
+		"X-Claude-1p-Request-Class": {"interactive"},
+	}
+	payload := []byte(`{"model":"claude-opus-4-6","max_tokens":64,"messages":[{"role":"user","content":"hello"}]}`)
+
+	seen := executeClaudeWithCallerHeaders(t, incoming, payload)
+
+	for _, name := range []string{"X-Claude-Code-Prompt-Id", "X-Claude-1p-Request-Class"} {
+		if got := claudeFingerprintHeaderValue(seen, name); got != "" {
+			t.Fatalf("%s = %q reached the transport for an unconfirmed caller, want it absent", name, got)
+		}
+	}
+}
