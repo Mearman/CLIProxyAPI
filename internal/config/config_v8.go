@@ -118,6 +118,7 @@ func buildV8Paths() []configPath {
 		{"error-logs-max-files", "observability.logs.error-logs-max-files"},
 		{"usage-statistics-enabled", "observability.usage.usage-statistics-enabled"},
 		{"usage-sync-enabled", "observability.usage.usage-sync-enabled"}, {"usage-sync-interval-seconds", "observability.usage.usage-sync-interval-seconds"},
+		{"cooldown-sync-enabled", "observability.usage.cooldown-sync-enabled"}, {"cooldown-sync-interval-seconds", "observability.usage.cooldown-sync-interval-seconds"},
 		{"redis-usage-queue-retention-seconds", "observability.usage.redis-usage-queue-retention-seconds"}, {"pprof", "observability.pprof"},
 	}
 	var out []configPath

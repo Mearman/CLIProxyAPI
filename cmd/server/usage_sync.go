@@ -2,9 +2,7 @@ package main
 
 import (
 	"context"
-	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
@@ -24,12 +22,11 @@ func startUsageSync(cfg *config.Config, objectStore *store.ObjectTokenStore) fun
 		log.Warn("usage-sync-enabled needs the object store backend; usage is not synchronised")
 		return noop
 	}
-	host, err := os.Hostname()
-	if err != nil || strings.TrimSpace(host) == "" {
-		log.Warnf("usage sync disabled: cannot name this host: %v", err)
+	host, err := instanceHostName()
+	if err != nil {
+		log.Warnf("usage sync disabled: %v", err)
 		return noop
 	}
-	host = strings.ToLower(strings.SplitN(host, ".", 2)[0])
 	syncer, err := usagesync.New(usagesync.Config{
 		Dir:  filepath.Join(objectStore.LocalRoot(), "usage"),
 		Host: host,

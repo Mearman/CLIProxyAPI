@@ -1436,6 +1436,16 @@ observability:
     # How often (in seconds) sealed usage batches are uploaded. Default: 60.
     usage-sync-interval-seconds: 60
 
+    # When true, share cooldown and quota state between instances through the shared object store
+    # (object store backend only, and only with routing.cooldown.save-cooldown-status on), so a login
+    # one instance found rate limited is avoided by the others. Each instance writes its own snapshot
+    # and reads the others' in the background; the later retry deadline wins. Requests never wait on
+    # the store, and a store outage leaves each instance serving from what it last saw.
+    cooldown-sync-enabled: false
+
+    # How often (in seconds) this instance uploads its cooldown state and reads the others'. Default: 15.
+    cooldown-sync-interval-seconds: 15
+
     # How long (in seconds) usage queue items are retained in memory for the Management API.
     # The local Redis RESP usage output is disabled.
     # Default: 60. Max: 3600.

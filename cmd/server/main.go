@@ -667,6 +667,8 @@ func run() (exitStatus int) {
 
 	stopUsageSync := startUsageSync(cfg, objectStoreInst)
 	defer stopUsageSync()
+	stopCooldownSync := startCooldownSync(cfg, objectStoreInst)
+	defer stopCooldownSync()
 
 	// Register built-in access providers before constructing services.
 	configaccess.Register(&cfg.SDKConfig)

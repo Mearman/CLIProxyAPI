@@ -102,6 +102,12 @@ type Config struct {
 	// UsageSyncIntervalSeconds is how often sealed usage batches are uploaded. Default: 60.
 	UsageSyncIntervalSeconds int `yaml:"usage-sync-interval-seconds" json:"usage-sync-interval-seconds"`
 
+	// CooldownSyncEnabled shares cooldown and quota state between instances through the shared object store, so a login that one instance found rate limited is avoided by the others. It needs the object store backend and save-cooldown-status.
+	CooldownSyncEnabled bool `yaml:"cooldown-sync-enabled" json:"cooldown-sync-enabled"`
+
+	// CooldownSyncIntervalSeconds is how often this instance uploads its cooldown state and reads the other instances'. Default: 15.
+	CooldownSyncIntervalSeconds int `yaml:"cooldown-sync-interval-seconds" json:"cooldown-sync-interval-seconds"`
+
 	// RedisUsageQueueRetentionSeconds controls how long usage queue items are retained
 	// in memory for Management API consumers.
 	// Default: 60. Max: 3600.
