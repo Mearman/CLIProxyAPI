@@ -1,0 +1,204 @@
+package sharedstate
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"path"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/MoeForge/moego/json"
+	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
+	log "github.com/sirupsen/logrus"
+)
+
+const (
+	// HealthKeyPrefix is the object key prefix of the health records, followed by the host name and ".json".
+	HealthKeyPrefix = "health"
+
+	// MaxErrorBytes bounds the stored text of the last error.
+	MaxErrorBytes = 512
+
+	healthFormat = 1
+)
+
+// HealthConfig configures a HealthStore.
+type HealthConfig struct {
+	// Host names this instance in the object key.
+	Host string
+	// BinaryVersion is the version of the running binary, stored in the record.
+	BinaryVersion string
+	// Remote is the shared object store.
+	Remote Remote
+	// Now supplies the time the record is stamped with. Zero means time.Now.
+	Now func() time.Time
+}
+
+// Health is the small record each instance keeps about itself in the shared store, so the state of every instance can be read without reaching it.
+type Health struct {
+	Version       int        `json:"version"`
+	Host          string     `json:"host"`
+	BinaryVersion string     `json:"binary_version"`
+	StartedAt     time.Time  `json:"started_at"`
+	LastSuccessAt *time.Time `json:"last_success_at,omitempty"`
+	LastErrorAt   *time.Time `json:"last_error_at,omitempty"`
+	LastError     string     `json:"last_error,omitempty"`
+	// ErrorCount is the number of error-level log lines written since this run started.
+	ErrorCount int64 `json:"error_count"`
+}
+
+// HealthStore keeps this instance's health record in memory and uploads it when it changes. It is both a usage plugin, which notes finished requests, and a logrus hook, which notes error lines. Both only update memory: the store is contacted by Sync alone, from a background loop, so a request never waits on it.
+type HealthStore struct {
+	cfg HealthConfig
+
+	mu     sync.Mutex
+	health Health
+
+	// syncMu serialises Sync so uploads do not interleave.
+	syncMu sync.Mutex
+	// uploaded is the encoded record last stored, which a record equal to it need not replace.
+	uploaded []byte
+}
+
+// NewHealthStore starts the record of a new run.
+func NewHealthStore(cfg HealthConfig) (*HealthStore, error) {
+	if err := checkHostName(cfg.Host); err != nil {
+		return nil, err
+	}
+	if cfg.Remote == nil {
+		return nil, errors.New("sharedstate: remote is required")
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	return &HealthStore{cfg: cfg, health: Health{
+		Version:       healthFormat,
+		Host:          cfg.Host,
+		BinaryVersion: cfg.BinaryVersion,
+		StartedAt:     cfg.Now().UTC(),
+	}}, nil
+}
+
+// HandleUsage notes the time of a request that did not fail. It never contacts the store.
+func (h *HealthStore) HandleUsage(_ context.Context, record coreusage.Record) {
+	if record.Failed {
+		return
+	}
+	at := record.RequestedAt
+	if at.IsZero() {
+		at = h.cfg.Now()
+	}
+	at = at.UTC()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.health.LastSuccessAt == nil || at.After(*h.health.LastSuccessAt) {
+		h.health.LastSuccessAt = &at
+	}
+}
+
+// Levels lists the log levels the store notes: the error levels only.
+func (h *HealthStore) Levels() []log.Level {
+	return []log.Level{log.PanicLevel, log.FatalLevel, log.ErrorLevel}
+}
+
+// Fire notes an error log line. It never logs and never contacts the store.
+func (h *HealthStore) Fire(entry *log.Entry) error {
+	at := entry.Time
+	if at.IsZero() {
+		at = h.cfg.Now()
+	}
+	at = at.UTC()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.health.ErrorCount++
+	h.health.LastErrorAt = &at
+	h.health.LastError = trimBytes(entry.Message, MaxErrorBytes)
+	return nil
+}
+
+// trimBytes shortens text to at most limit bytes without splitting a character.
+func trimBytes(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut]
+}
+
+func healthKey(host string) string { return path.Join(HealthKeyPrefix, host+snapshotSuffix) }
+
+// Sync uploads the record when it differs from the one last stored. A failed upload leaves the newest record pending for the next call.
+func (h *HealthStore) Sync(ctx context.Context) error {
+	h.syncMu.Lock()
+	defer h.syncMu.Unlock()
+
+	h.mu.Lock()
+	encoded, err := json.Marshal(h.health)
+	h.mu.Unlock()
+	if err != nil {
+		return fmt.Errorf("sharedstate: encode health record: %w", err)
+	}
+	if bytes.Equal(encoded, h.uploaded) {
+		return nil
+	}
+	if err = h.cfg.Remote.PutShared(ctx, healthKey(h.cfg.Host), encoded); err != nil {
+		return fmt.Errorf("sharedstate: upload health record: %w", err)
+	}
+	h.uploaded = encoded
+	return nil
+}
+
+// Run syncs on every tick until ctx ends, then makes one bounded final attempt. A failed sync is logged and retried on the next tick.
+func (h *HealthStore) Run(ctx context.Context, ticks <-chan time.Time) {
+	for {
+		select {
+		case <-ctx.Done():
+			final, cancel := context.WithTimeout(context.Background(), FinalSyncTimeout)
+			if err := h.Sync(final); err != nil {
+				log.Warnf("sharedstate: final health sync: %v", err)
+			}
+			cancel()
+			return
+		case <-ticks:
+			if err := h.Sync(ctx); err != nil {
+				log.Warnf("sharedstate: health sync: %v", err)
+			}
+		}
+	}
+}
+
+// ListHealth reads the record of every instance that stored one, in host order. A record that cannot be read is left out and reported in the returned error.
+func ListHealth(ctx context.Context, remote Remote) ([]Health, error) {
+	objects, err := remote.ListShared(ctx, HealthKeyPrefix+"/")
+	if err != nil {
+		return nil, fmt.Errorf("sharedstate: list health records: %w", err)
+	}
+	var out []Health
+	var errs []error
+	for _, object := range objects {
+		if !strings.HasSuffix(object.Key, snapshotSuffix) {
+			continue
+		}
+		data, errGet := remote.GetShared(ctx, object.Key)
+		if errGet != nil {
+			errs = append(errs, fmt.Errorf("sharedstate: download %s: %w", object.Key, errGet))
+			continue
+		}
+		var record Health
+		if errDecode := json.Unmarshal(data, &record); errDecode != nil {
+			errs = append(errs, fmt.Errorf("sharedstate: %s is not a health record: %w", object.Key, errDecode))
+			continue
+		}
+		out = append(out, record)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Host < out[j].Host })
+	return out, errors.Join(errs...)
+}

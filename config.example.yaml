@@ -1455,6 +1455,15 @@ observability:
     # How often (in seconds) this instance uploads its cooldown state and reads the others'. Default: 15.
     cooldown-sync-interval-seconds: 15
 
+    # When true, store a small health record of this instance (start time, binary version, last successful
+    # request, error-level log line count, and the last error trimmed to 512 bytes) in the shared object store as
+    # health/<host>.json (object store backend only). The record is rewritten only when it changes and at most
+    # once per interval. Requests never wait on the store.
+    health-sync-enabled: false
+
+    # The shortest time (in seconds) between two uploads of the health record. Default: 60.
+    health-sync-interval-seconds: 60
+
     # How long (in seconds) usage queue items are retained in memory for the Management API.
     # The local Redis RESP usage output is disabled.
     # Default: 60. Max: 3600.

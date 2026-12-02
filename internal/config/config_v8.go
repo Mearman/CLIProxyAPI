@@ -119,6 +119,7 @@ func buildV8Paths() []configPath {
 		{"log-sync-enabled", "observability.logs.log-sync-enabled"}, {"log-sync-interval-seconds", "observability.logs.log-sync-interval-seconds"},
 		{"usage-statistics-enabled", "observability.usage.usage-statistics-enabled"},
 		{"usage-sync-enabled", "observability.usage.usage-sync-enabled"}, {"usage-sync-interval-seconds", "observability.usage.usage-sync-interval-seconds"},
+		{"health-sync-enabled", "observability.usage.health-sync-enabled"}, {"health-sync-interval-seconds", "observability.usage.health-sync-interval-seconds"},
 		{"cooldown-sync-enabled", "observability.usage.cooldown-sync-enabled"}, {"cooldown-sync-interval-seconds", "observability.usage.cooldown-sync-interval-seconds"},
 		{"redis-usage-queue-retention-seconds", "observability.usage.redis-usage-queue-retention-seconds"}, {"pprof", "observability.pprof"},
 	}

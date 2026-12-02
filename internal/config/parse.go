@@ -72,6 +72,7 @@ func validateStartupConfig(data []byte, optional bool) (*startupConfig, error) {
 	cfg.UsageSyncIntervalSeconds = 60
 	cfg.LogSyncIntervalSeconds = 60
 	cfg.CooldownSyncIntervalSeconds = 15
+	cfg.HealthSyncIntervalSeconds = 60
 	cfg.DisableCooling = false
 	cfg.SaveCooldownStatus = false
 	cfg.TransientErrorCooldownSeconds = 0
@@ -155,6 +156,9 @@ func validateStartupConfig(data []byte, optional bool) (*startupConfig, error) {
 	}
 	if cfg.CooldownSyncIntervalSeconds <= 0 {
 		cfg.CooldownSyncIntervalSeconds = 15
+	}
+	if cfg.HealthSyncIntervalSeconds <= 0 {
+		cfg.HealthSyncIntervalSeconds = 60
 	}
 	if cfg.RedisUsageQueueRetentionSeconds <= 0 {
 		cfg.RedisUsageQueueRetentionSeconds = 60
