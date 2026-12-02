@@ -60,6 +60,8 @@ type ObjectTokenStore struct {
 	mirror authMirror
 	// storeReady is set once the bucket exists and the spool has been synchronised; guarded by mu. It stays false after a start-up from the spool until a sync pass reaches the bucket.
 	storeReady bool
+	// cooldownStore is the shared cooldown store offered to the service, or nil; guarded by mu.
+	cooldownStore cliproxyauth.CooldownStateStore
 }
 
 // NewObjectTokenStore initializes an object storage backed token store.
