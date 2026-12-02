@@ -845,3 +845,12 @@ func isObjectNotFound(err error) bool {
 	}
 	return false
 }
+
+// PutLogBatch stores one sealed, compressed batch of application log lines under key. Putting the same key again replaces the object, so a batch uploaded twice is still stored once.
+func (s *ObjectTokenStore) PutLogBatch(ctx context.Context, key string, data []byte) error {
+	if len(data) == 0 {
+		return fmt.Errorf("object store: log batch %s is empty", key)
+	}
+	_, err := s.putObject(ctx, key, data, "application/gzip")
+	return err
+}

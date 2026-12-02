@@ -1424,6 +1424,15 @@ observability:
     # Record proxy request/response logs. Management requests are excluded.
     request-log: false
 
+    # When true, copy the application log (main.log and its rotated files, never the per-request files) to the
+    # shared object store (object store backend only, and only with logging-to-file on) in compressed per-host
+    # batches uploaded in the background, stored as logs/<host>/<time>-<counter>.log.gz. Neither a request nor
+    # the logging itself waits on the store; batches that cannot be uploaded wait on disk.
+    log-sync-enabled: false
+
+    # How often (in seconds) new application log lines are sealed into a batch and uploaded. Default: 60.
+    log-sync-interval-seconds: 60
+
   usage:
     # When false, disable in-memory usage statistics aggregation
     usage-statistics-enabled: false

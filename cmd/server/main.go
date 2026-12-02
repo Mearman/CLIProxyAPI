@@ -667,6 +667,8 @@ func run() (exitStatus int) {
 
 	stopUsageSync := startUsageSync(cfg, objectStoreInst)
 	defer stopUsageSync()
+	stopLogSync := startLogSync(cfg, objectStoreInst)
+	defer stopLogSync()
 	stopCooldownSync := startCooldownSync(cfg, objectStoreInst)
 	defer stopCooldownSync()
 

@@ -102,6 +102,12 @@ type Config struct {
 	// UsageSyncIntervalSeconds is how often sealed usage batches are uploaded. Default: 60.
 	UsageSyncIntervalSeconds int `yaml:"usage-sync-interval-seconds" json:"usage-sync-interval-seconds"`
 
+	// LogSyncEnabled copies the application log to the shared object store, in compressed per-host batches uploaded in the background, so the logs of every instance can be read in one place. It needs the object store backend and logging-to-file.
+	LogSyncEnabled bool `yaml:"log-sync-enabled" json:"log-sync-enabled"`
+
+	// LogSyncIntervalSeconds is how often new application log lines are sealed and uploaded. Default: 60.
+	LogSyncIntervalSeconds int `yaml:"log-sync-interval-seconds" json:"log-sync-interval-seconds"`
+
 	// CooldownSyncEnabled shares cooldown and quota state between instances through the shared object store, so a login that one instance found rate limited is avoided by the others. It needs the object store backend and save-cooldown-status.
 	CooldownSyncEnabled bool `yaml:"cooldown-sync-enabled" json:"cooldown-sync-enabled"`
 

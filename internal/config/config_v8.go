@@ -116,6 +116,7 @@ func buildV8Paths() []configPath {
 		{"debug", "observability.logs.debug"}, {"logging-to-file", "observability.logs.logging-to-file"},
 		{"logs-max-total-size-mb", "observability.logs.logs-max-total-size-mb"}, {"request-log", "observability.logs.request-log"},
 		{"error-logs-max-files", "observability.logs.error-logs-max-files"},
+		{"log-sync-enabled", "observability.logs.log-sync-enabled"}, {"log-sync-interval-seconds", "observability.logs.log-sync-interval-seconds"},
 		{"usage-statistics-enabled", "observability.usage.usage-statistics-enabled"},
 		{"usage-sync-enabled", "observability.usage.usage-sync-enabled"}, {"usage-sync-interval-seconds", "observability.usage.usage-sync-interval-seconds"},
 		{"cooldown-sync-enabled", "observability.usage.cooldown-sync-enabled"}, {"cooldown-sync-interval-seconds", "observability.usage.cooldown-sync-interval-seconds"},
