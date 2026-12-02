@@ -3,12 +3,15 @@ package logging
 import (
 	"bytes"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -299,5 +302,105 @@ func TestLogFormatterFormatsShortRequestID(t *testing.T) {
 	lineEmpty := string(formattedEmpty)
 	if !strings.Contains(lineEmpty, "[--------]") {
 		t.Fatalf("formatted line %q does not contain expected placeholder [--------]", lineEmpty)
+	}
+}
+
+func TestLogFormatterPrintsTheHostField(t *testing.T) {
+	entry := log.NewEntry(log.New())
+	entry.Time = time.Date(2026, 6, 9, 11, 10, 2, 0, time.Local)
+	entry.Level = log.InfoLevel
+	entry.Message = "listening"
+
+	formatted, errFormat := (&LogFormatter{Host: "host-a"}).Format(entry)
+	if errFormat != nil {
+		t.Fatalf("Format() error = %v", errFormat)
+	}
+	if line := string(formatted); !strings.HasSuffix(line, " listening host=host-a\n") {
+		t.Fatalf("formatted line %q, want the host field after the message", line)
+	}
+}
+
+func TestLogFormatterKeepsTheHostFieldAheadOfTheOtherFields(t *testing.T) {
+	entry := log.NewEntry(log.New())
+	entry.Time = time.Date(2026, 6, 9, 11, 10, 2, 0, time.Local)
+	entry.Level = log.InfoLevel
+	entry.Message = "routed"
+	entry.Data["provider"] = "claude"
+
+	formatted, errFormat := (&LogFormatter{Host: "host-a"}).Format(entry)
+	if errFormat != nil {
+		t.Fatalf("Format() error = %v", errFormat)
+	}
+	if line := string(formatted); !strings.Contains(line, " routed host=host-a provider=claude") {
+		t.Fatalf("formatted line %q, want host before provider", line)
+	}
+}
+
+func TestLogFormatterWithoutAHostPrintsNoHostField(t *testing.T) {
+	entry := log.NewEntry(log.New())
+	entry.Time = time.Date(2026, 6, 9, 11, 10, 2, 0, time.Local)
+	entry.Level = log.InfoLevel
+	entry.Message = "listening"
+
+	formatted, errFormat := (&LogFormatter{}).Format(entry)
+	if errFormat != nil {
+		t.Fatalf("Format() error = %v", errFormat)
+	}
+	if strings.Contains(string(formatted), "host=") {
+		t.Fatalf("formatted line %q carries a host field, want none", formatted)
+	}
+}
+
+func TestConfigureLogOutputToFileMarksEveryLineWithTheHost(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Setenv("WRITABLE_PATH", tempDir)
+	host, err := util.InstanceHostName()
+	if err != nil {
+		t.Fatalf("InstanceHostName() error = %v", err)
+	}
+
+	origOut := log.StandardLogger().Out
+	t.Cleanup(func() {
+		closeLogOutputs()
+		log.SetOutput(origOut)
+		log.SetFormatter(&LogFormatter{})
+	})
+	if err = ConfigureLogOutput(&config.Config{LoggingToFile: true}); err != nil {
+		t.Fatalf("ConfigureLogOutput() error = %v", err)
+	}
+	log.Info("first line")
+	log.Warn("second line")
+
+	data, err := os.ReadFile(filepath.Join(tempDir, "logs", "main.log"))
+	if err != nil {
+		t.Fatalf("read main.log: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) < 2 {
+		t.Fatalf("main.log holds %d lines, want at least the two written", len(lines))
+	}
+	for _, line := range lines {
+		if !strings.Contains(line, " host="+host) {
+			t.Fatalf("line %q does not carry host=%s", line, host)
+		}
+	}
+}
+
+func TestConfigureLogOutputToStdoutLeavesTheLinesAsTheyWere(t *testing.T) {
+	origOut := log.StandardLogger().Out
+	t.Cleanup(func() {
+		closeLogOutputs()
+		log.SetOutput(origOut)
+		log.SetFormatter(&LogFormatter{})
+	})
+	if err := ConfigureLogOutput(&config.Config{LoggingToFile: true, AuthDir: t.TempDir()}); err != nil {
+		t.Fatalf("ConfigureLogOutput(LoggingToFile=true) error = %v", err)
+	}
+	if err := ConfigureLogOutput(&config.Config{LoggingToFile: false}); err != nil {
+		t.Fatalf("ConfigureLogOutput(LoggingToFile=false) error = %v", err)
+	}
+	formatter, ok := log.StandardLogger().Formatter.(*LogFormatter)
+	if !ok || formatter.Host != "" {
+		t.Fatalf("formatter = %#v, want a LogFormatter without a host under stdout logging", log.StandardLogger().Formatter)
 	}
 }

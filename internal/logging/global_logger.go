@@ -48,7 +48,12 @@ func logV8MigrationWarning(section, msg string) {
 // LogFormatter defines a custom log format for logrus.
 // This formatter adds timestamp, level, request ID, and source location to each log entry.
 // Format: [2025-12-23 20:14:04] [debug] [manager.go:524] | a1b2c3d4 | Use API key sk-9...0RHO for model gpt-5.2
-type LogFormatter struct{}
+//
+// When Host is set every line carries it as the first field, host=<name>, so a line stays attributable once logs from several machines are read together.
+type LogFormatter struct {
+	// Host names the machine the line was written on. Empty prints no host field.
+	Host string
+}
 
 // logFieldOrder defines the display order for common log fields.
 var logFieldOrder = []string{
@@ -123,8 +128,12 @@ func (m *LogFormatter) Format(entry *log.Entry) ([]byte, error) {
 
 	// Build fields string (only print fields in logFieldOrder)
 	var fieldsStr string
-	if len(entry.Data) > 0 {
-		var fields []string
+	var hostFields []string
+	if m.Host != "" {
+		hostFields = []string{"host=" + m.Host}
+	}
+	if len(entry.Data) > 0 || len(hostFields) > 0 {
+		fields := hostFields
 		for _, k := range logFieldOrder {
 			if v, ok := entry.Data[k]; ok {
 				fields = append(fields, fmt.Sprintf("%s=%s", k, formatLogFieldValue(k, v)))
@@ -250,12 +259,19 @@ func ConfigureLogOutput(cfg *config.Config) error {
 			Compress:   false,
 		}
 		log.SetOutput(logWriter)
+		// Lines written to a file are read away from the machine, so each names it.
+		host, errHost := util.InstanceHostName()
+		if errHost != nil {
+			log.Warnf("logging: application log lines carry no host field: %v", errHost)
+		}
+		log.SetFormatter(&LogFormatter{Host: host})
 	} else {
 		if logWriter != nil {
 			_ = logWriter.Close()
 			logWriter = nil
 		}
 		log.SetOutput(os.Stdout)
+		log.SetFormatter(&LogFormatter{})
 	}
 
 	configureLogDirCleanerLocked(logDir, cfg.LogsMaxTotalSizeMB, protectedPath)
