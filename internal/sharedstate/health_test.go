@@ -106,7 +106,8 @@ func TestOnlyErrorLevelLinesAreCounted(t *testing.T) {
 func TestTheLastErrorTextIsTrimmedToItsBoundOnACharacterBoundary(t *testing.T) {
 	f := newHealthFixture(t)
 	s := f.store("host-a")
-	if err := s.Fire(errorEntry(strings.Repeat("é", MaxErrorBytes))); err != nil {
+	// One byte of prefix puts every two-byte character on an odd offset, so the byte limit falls in the middle of one.
+	if err := s.Fire(errorEntry("x" + strings.Repeat("é", MaxErrorBytes))); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Sync(context.Background()); err != nil {
