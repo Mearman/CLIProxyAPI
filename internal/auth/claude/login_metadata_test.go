@@ -14,6 +14,8 @@ func TestClaudeLoginMetadataRecordsLoginTime(t *testing.T) {
 		AccountUUID:      "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
 		OrganizationUUID: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
 		OrganizationName: "Example",
+		OrganizationType: "claude_max",
+		RateLimitTier:    "default_claude_max_20x",
 		DeviceIDs:        []string{"device-a"},
 	}
 
@@ -39,6 +41,8 @@ func TestClaudeLoginMetadataRecordsLoginTime(t *testing.T) {
 		"account_uuid":      storage.AccountUUID,
 		"organization_uuid": storage.OrganizationUUID,
 		"organization_name": storage.OrganizationName,
+		"organization_type": storage.OrganizationType,
+		"rate_limit_tier":   storage.RateLimitTier,
 	} {
 		if got, _ := metadata[key].(string); got != want {
 			t.Fatalf("metadata[%q] = %q, want %q", key, got, want)
@@ -52,7 +56,7 @@ func TestClaudeLoginMetadataRecordsLoginTime(t *testing.T) {
 	}
 
 	bare := LoginMetadata(&ClaudeTokenStorage{Email: "user@example.com"}, loggedInAt)
-	for _, key := range []string{"account_uuid", "organization_uuid", "organization_name", ClaudeDeviceIDsMetadataKey} {
+	for _, key := range []string{"account_uuid", "organization_uuid", "organization_name", "organization_type", "rate_limit_tier", ClaudeDeviceIDsMetadataKey} {
 		if _, present := bare[key]; present {
 			t.Fatalf("metadata without identity unexpectedly has %q", key)
 		}

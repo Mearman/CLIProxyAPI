@@ -189,9 +189,16 @@ func (o *ClaudeAuth) exchangeRefreshToken(ctx context.Context, refreshToken stri
 	if strings.TrimSpace(tokenResp.RefreshToken) == "" {
 		tokenResp.RefreshToken = refreshToken
 	}
+	// The identity and plan fields of the token response travel in the receipt, so an instance adopting it starts from the same values when its own profile lookup fails.
 	return &ClaudeTokenData{
-		AccessToken:  tokenResp.AccessToken,
-		RefreshToken: tokenResp.RefreshToken,
-		Expire:       time.Now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second).Format(time.RFC3339),
+		AccessToken:      tokenResp.AccessToken,
+		RefreshToken:     tokenResp.RefreshToken,
+		Email:            tokenResp.Account.EmailAddress,
+		AccountUUID:      tokenResp.Account.UUID,
+		OrganizationUUID: tokenResp.Organization.UUID,
+		OrganizationName: tokenResp.Organization.Name,
+		OrganizationType: strings.TrimSpace(tokenResp.Organization.OrganizationType),
+		RateLimitTier:    strings.TrimSpace(tokenResp.Organization.RateLimitTier),
+		Expire:           time.Now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second).Format(time.RFC3339),
 	}, nil
 }
