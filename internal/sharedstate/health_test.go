@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 	log "github.com/sirupsen/logrus"
 )
@@ -256,8 +257,8 @@ func TestEveryWriteCarriesTheHeartbeatTimeAndTheLongestGapToTheNext(t *testing.T
 	s := f.store("host-a")
 	f.sync(s)
 	got := f.stored("host-a")
-	if got.Version != 2 {
-		t.Fatalf("record version = %d, want 2", got.Version)
+	if got.Version != 3 {
+		t.Fatalf("record version = %d, want 3", got.Version)
 	}
 	if got.HeartbeatAt == nil || !got.HeartbeatAt.Equal(f.clock) {
 		t.Fatalf("heartbeat = %v, want the time of the write %v", got.HeartbeatAt, f.clock)
@@ -343,5 +344,34 @@ func TestNewHealthStoreRefusesANonPositiveSyncInterval(t *testing.T) {
 		if _, err := NewHealthStore(HealthConfig{Host: "host-a", Remote: f.remote, SyncInterval: interval}); err == nil {
 			t.Fatalf("NewHealthStore() with sync interval %v error = nil, want a refusal", interval)
 		}
+	}
+}
+
+func TestTheRecordCarriesTheSessionRoutingCounts(t *testing.T) {
+	f := newHealthFixture(t)
+	router := cliproxyauth.NewSessionRouter(func() time.Time { return f.clock })
+	s, err := NewHealthStore(HealthConfig{Host: "host-a", BinaryVersion: "8.1.11-test", Remote: f.remote, SyncInterval: testSyncInterval, Now: func() time.Time { return f.clock }, Router: router})
+	if err != nil {
+		t.Fatalf("NewHealthStore() error = %v", err)
+	}
+	router.Note("s1", cliproxyauth.SessionRouteRouted)
+	router.Note("s2", cliproxyauth.SessionRouteUnrouted)
+	router.Note("s3", cliproxyauth.SessionRouteUnrouted)
+	router.Note("s4", cliproxyauth.SessionRouteUnserved)
+	if err = s.Sync(context.Background()); err != nil {
+		t.Fatalf("Sync() error = %v", err)
+	}
+	got := f.stored("host-a")
+	if got.Version != 3 || got.RoutedSessions != 1 || got.UnroutedSessions != 2 || got.UnservedSessions != 1 {
+		t.Fatalf("record = version %d, routed %d, unrouted %d, unserved %d; want 3, 1, 2, 1", got.Version, got.RoutedSessions, got.UnroutedSessions, got.UnservedSessions)
+	}
+	// A new count is a change, written at once.
+	router.Note("s5", cliproxyauth.SessionRouteUnrouted)
+	f.advance(time.Minute)
+	if err = s.Sync(context.Background()); err != nil {
+		t.Fatalf("Sync() error = %v", err)
+	}
+	if got = f.stored("host-a"); got.UnroutedSessions != 3 {
+		t.Fatalf("unrouted after a new session = %d, want 3", got.UnroutedSessions)
 	}
 }

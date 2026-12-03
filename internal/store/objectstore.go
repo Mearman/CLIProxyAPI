@@ -62,6 +62,8 @@ type ObjectTokenStore struct {
 	storeReady bool
 	// cooldownStore is the shared cooldown store offered to the service, or nil; guarded by mu.
 	cooldownStore cliproxyauth.CooldownStateStore
+	// sessionRouter is the session router offered to the service, or nil; guarded by mu.
+	sessionRouter *cliproxyauth.SessionRouter
 }
 
 // NewObjectTokenStore initializes an object storage backed token store.

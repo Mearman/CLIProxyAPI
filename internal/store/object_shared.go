@@ -73,3 +73,20 @@ func (s *ObjectTokenStore) CooldownStateStore() cliproxyauth.CooldownStateStore 
 	defer s.mu.Unlock()
 	return s.cooldownStore
 }
+
+// SetSessionRouter makes router the session router this backend offers to the service. Call it before the service is built.
+func (s *ObjectTokenStore) SetSessionRouter(router *cliproxyauth.SessionRouter) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sessionRouter = router
+}
+
+// SessionRouter returns the router set with SetSessionRouter, or nil.
+func (s *ObjectTokenStore) SessionRouter() *cliproxyauth.SessionRouter {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sessionRouter
+}

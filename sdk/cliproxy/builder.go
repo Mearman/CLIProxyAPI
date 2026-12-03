@@ -313,6 +313,9 @@ func (b *Builder) Build() (*Service, error) {
 		routingState := normalizedRoutingRuntimeState(b.cfg)
 		coreManager = coreauth.NewManager(tokenStore, newRoutingSelector(routingState), nil)
 		appliedRoutingState = &routingState
+		if provider, ok := tokenStore.(coreauth.SessionRouterProvider); ok {
+			coreManager.SetSessionRouter(provider.SessionRouter())
+		}
 	}
 	// Attach a default RoundTripper provider so providers can opt-in per-auth transports.
 	coreManager.SetRoundTripperProvider(newDefaultRoundTripperProvider())

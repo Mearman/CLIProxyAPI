@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/MoeForge/moego/json"
+	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 	log "github.com/sirupsen/logrus"
 )
@@ -27,7 +28,7 @@ const (
 	// HeartbeatInterval is the longest an instance leaves its health record unwritten while nothing in it changes, so a reader can tell a running instance that served no request from one that stopped.
 	HeartbeatInterval = 5 * time.Minute
 
-	healthFormat = 2
+	healthFormat = 3
 )
 
 // HealthConfig configures a HealthStore.
@@ -42,6 +43,8 @@ type HealthConfig struct {
 	SyncInterval time.Duration
 	// Now supplies the time the record is stamped with. Zero means time.Now.
 	Now func() time.Time
+	// Router is the session router whose counts the record carries; nil leaves them zero.
+	Router *cliproxyauth.SessionRouter
 }
 
 // Health is the small record each instance keeps about itself in the shared store, so the state of every instance can be read without reaching it.
@@ -61,6 +64,10 @@ type Health struct {
 	LastError     string     `json:"last_error,omitempty"`
 	// ErrorCount is the number of error-level log lines written since this run started.
 	ErrorCount int64 `json:"error_count"`
+	// RoutedSessions, UnroutedSessions and UnservedSessions count the Claude Code sessions since this run started that a routing rule or binding served, that no rule or binding matched, and that matched one no login could serve (see cliproxyauth.SessionRouteCounts). Absent from records written before format 3.
+	RoutedSessions   int64 `json:"routed_sessions"`
+	UnroutedSessions int64 `json:"unrouted_sessions"`
+	UnservedSessions int64 `json:"unserved_sessions"`
 }
 
 // HealthStore keeps this instance's health record in memory and uploads it when it changes, and at least once per HeartbeatInterval while it does not. It is both a usage plugin, which notes finished requests, and a logrus hook, which notes error lines. Both only update memory: the store is contacted by Sync alone, from a background loop, so a request never waits on it.
@@ -162,6 +169,8 @@ func (h *HealthStore) Sync(ctx context.Context) error {
 	h.mu.Lock()
 	record := h.health
 	h.mu.Unlock()
+	counts := h.cfg.Router.Counts()
+	record.RoutedSessions, record.UnroutedSessions, record.UnservedSessions = counts.Routed, counts.Unrouted, counts.Unserved
 	content, err := json.Marshal(record)
 	if err != nil {
 		return fmt.Errorf("sharedstate: encode health record: %w", err)
