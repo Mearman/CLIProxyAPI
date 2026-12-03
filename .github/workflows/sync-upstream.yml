@@ -24,7 +24,7 @@ jobs:
           ref: claude-pool
           fetch-depth: 0
           ssh-key: ${{ secrets.DEPLOY_KEY }}
-      - uses: ExaDev/sync-upstream@a7a2a6c26a6b03cb677318d8f3800029c9ced9c9
+      - uses: ExaDev/sync-upstream@d4f7b3350ee78f124c5912ba02879f5593b63876
         with:
           trunk: claude-pool
           upstream-url: https://github.com/router-for-me/CLIProxyAPI.git
