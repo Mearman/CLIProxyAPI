@@ -1962,6 +1962,12 @@ func (s *SessionAffinitySelector) Pick(ctx context.Context, provider, model stri
 		return s.pickAntigravityKeepaliveReadOnly(ctx, provider, model, opts, availabilityCandidates, available, err, primaryID, fallbackID, aliasIDs, cacheKey, fallbackKey, aliasKeys, isSubagent, now, entry)
 	}
 
+	// A routing rule outranks an earlier binding, so a changed rule moves the session on its next request.
+	if routed := pickSessionRoute(ctx, opts, availabilityCandidates, available, entry); routed != nil {
+		bind(routed.ID, true, false)
+		return s.pickWithAffinityReservation(ctx, provider, model, opts, available, routed, &reservation)
+	}
+
 	agProviders, isAG := antigravityAffinityProviders(provider, availabilityCandidates)
 	preferExactModel := s.hasPerModelRebindNever()
 	matchedSessionID, matchedAliases, cachedAuthID, cachedProvider, cachedCrossAccount, cacheHit := s.explicitAffinityBinding(primaryID, cacheKey, callerScope, agProviders, true, preferExactModel)

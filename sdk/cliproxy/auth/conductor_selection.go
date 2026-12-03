@@ -959,6 +959,22 @@ func (m *Manager) SetStore(store Store) {
 	m.store = store
 }
 
+// SetSessionRouter sets the router that chooses logins, and models, for Claude Code sessions; nil turns session routing off. Only the session-affinity selector consults it.
+func (m *Manager) SetSessionRouter(router *SessionRouter) {
+	if m == nil {
+		return
+	}
+	m.sessionRouter.Store(router)
+}
+
+// SessionRouter returns the router set with SetSessionRouter, or nil.
+func (m *Manager) SessionRouter() *SessionRouter {
+	if m == nil {
+		return nil
+	}
+	return m.sessionRouter.Load()
+}
+
 // SetCooldownStateStore swaps the independent runtime cooldown state store.
 func (m *Manager) SetCooldownStateStore(store CooldownStateStore) {
 	if m == nil {
@@ -2702,7 +2718,7 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 			m.mu.RUnlock()
 		}
 		transientAuthIDs := m.transientlyUnavailableSessionAffinityAuthIDs(ctx, selector, affinitySnapshots, model, opts, now)
-		selectorCtx := m.withAccountGroupLookup(selectorContextForAvailableAuths(ctx, selector, model))
+		selectorCtx := withSessionRouter(m.withAccountGroupLookup(selectorContextForAvailableAuths(ctx, selector, model)), m.SessionRouter())
 		selectorCtx = withSessionAffinityTransientAuthIDs(selectorCtx, transientAuthIDs)
 		if accountingAuths != nil {
 			selectorCtx = context.WithValue(selectorCtx, weightedAccountingPoolKey{}, accountingAuths)
@@ -3218,7 +3234,7 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 			m.mu.RUnlock()
 		}
 		transientAuthIDs := m.transientlyUnavailableSessionAffinityAuthIDs(ctx, selector, affinitySnapshots, model, opts, now)
-		selectorCtx := m.withAccountGroupLookup(selectorContextForAvailableAuths(ctx, selector, model))
+		selectorCtx := withSessionRouter(m.withAccountGroupLookup(selectorContextForAvailableAuths(ctx, selector, model)), m.SessionRouter())
 		selectorCtx = withSessionAffinityTransientAuthIDs(selectorCtx, transientAuthIDs)
 		if accountingAuths != nil {
 			selectorCtx = context.WithValue(selectorCtx, weightedAccountingPoolKey{}, accountingAuths)
