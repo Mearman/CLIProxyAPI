@@ -1861,6 +1861,17 @@ func setupGitRemoteRepository(t *testing.T, root, defaultBranch string, branches
 	if errInit != nil {
 		t.Fatalf("init bare remote: %v", errInit)
 	}
+	// A native push runs receive-pack in this repository with this repository's configuration (local transport
+	// drops the pusher's -c and GIT_CONFIG_* settings), and receive-pack otherwise starts a detached automatic
+	// maintenance that keeps writing objects/pack after the push returns, racing t.TempDir cleanup.
+	remoteConfig, errRemoteConfig := remoteRepo.Config()
+	if errRemoteConfig != nil {
+		t.Fatalf("get bare remote config: %v", errRemoteConfig)
+	}
+	remoteConfig.Raw.Section("maintenance").SetOption("auto", "false")
+	if errSetRemoteConfig := remoteRepo.SetConfig(remoteConfig); errSetRemoteConfig != nil {
+		t.Fatalf("disable bare remote automatic maintenance: %v", errSetRemoteConfig)
+	}
 	if errClose := remoteRepo.Close(); errClose != nil {
 		t.Fatalf("close initialized bare remote: %v", errClose)
 	}

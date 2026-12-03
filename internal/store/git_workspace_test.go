@@ -27,7 +27,9 @@ func nativeStoreGit(t *testing.T, dir string, args ...string) string {
 	if errLookup != nil {
 		t.Skip("native Git is required")
 	}
-	args = append([]string{"-C", dir, "-c", "user.name=Git Store Test", "-c", "user.email=git-store@example.test", "-c", "commit.gpgsign=false"}, args...)
+	// maintenance.auto=false stops commands run here (commit, fetch) from starting automatic maintenance in the
+	// workspace; the bare remote disables it in its own configuration for the receive-pack a push runs there.
+	args = append([]string{"-C", dir, "-c", "user.name=Git Store Test", "-c", "user.email=git-store@example.test", "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false"}, args...)
 	trace := filepath.Join(t.TempDir(), "trace2.json")
 	cmd := exec.Command(gitPath, args...)
 	cmd.Env = append(os.Environ(), "GIT_TRACE2_EVENT="+trace)
