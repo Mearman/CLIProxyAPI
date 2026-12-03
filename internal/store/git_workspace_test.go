@@ -7,14 +7,20 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/MoeForge/moego/json"
 	"github.com/go-git/go-git/v6"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
+// nativeStoreGit runs native Git in dir and returns its trimmed combined output. It fails the test when Git exits
+// non-zero, and when Git or any Git process it spawned (such as the receive-pack behind a local push) started
+// automatic maintenance: `git maintenance run --auto` detaches and keeps repacking objects/pack after this call
+// returns, so it races t.TempDir's cleanup ("unlinkat .../objects/pack: directory not empty").
 func nativeStoreGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	gitPath, errLookup := exec.LookPath("git")
@@ -22,12 +28,40 @@ func nativeStoreGit(t *testing.T, dir string, args ...string) string {
 		t.Skip("native Git is required")
 	}
 	args = append([]string{"-C", dir, "-c", "user.name=Git Store Test", "-c", "user.email=git-store@example.test", "-c", "commit.gpgsign=false"}, args...)
+	trace := filepath.Join(t.TempDir(), "trace2.json")
 	cmd := exec.Command(gitPath, args...)
+	cmd.Env = append(os.Environ(), "GIT_TRACE2_EVENT="+trace)
 	out, errRun := cmd.CombinedOutput()
 	if errRun != nil {
 		t.Fatalf("git %v: %v\n%s", args, errRun, out)
 	}
+	assertNoGitAutoMaintenance(t, trace, args)
 	return strings.TrimSpace(string(out))
+}
+
+// assertNoGitAutoMaintenance fails the test when the Trace2 event log at trace records a child process started
+// for automatic maintenance or garbage collection (any `--auto` run of `git maintenance` or `git gc`).
+func assertNoGitAutoMaintenance(t *testing.T, trace string, args []string) {
+	t.Helper()
+	data, errRead := os.ReadFile(trace)
+	if errRead != nil {
+		t.Fatalf("read Git trace for git %v: %v", args, errRead)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var event struct {
+			Event string   `json:"event"`
+			Argv  []string `json:"argv"`
+		}
+		if errDecode := json.Unmarshal([]byte(line), &event); errDecode != nil {
+			t.Fatalf("decode Git trace line %q for git %v: %v", line, args, errDecode)
+		}
+		if event.Event != "child_start" || !slices.Contains(event.Argv, "--auto") {
+			continue
+		}
+		if slices.Contains(event.Argv, "maintenance") || slices.Contains(event.Argv, "gc") {
+			t.Fatalf("git %v started automatic maintenance %v, which outlives the command and races TempDir cleanup", args, event.Argv)
+		}
+	}
 }
 
 func gitWorkspacePair(t *testing.T) (string, *GitTokenStore, *GitTokenStore) {
