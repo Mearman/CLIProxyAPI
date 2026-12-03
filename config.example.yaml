@@ -1440,6 +1440,9 @@ observability:
     # shared object store (object store backend only, and only with logging-to-file on) in compressed per-host
     # batches uploaded in the background, stored as logs/<host>/<time>-<counter>.log.gz. Neither a request nor
     # the logging itself waits on the store; batches that cannot be uploaded wait on disk.
+    # <host>, here and in every per-host key below, is the INSTANCE_HOST_NAME environment variable in lower case
+    # (letters, digits, '-' and '_' only, or the server refuses to start syncing), or the machine's host name
+    # without its domain, in lower case, when the variable is not set.
     log-sync-enabled: false
 
     # How often (in seconds) new application log lines are sealed into a batch and uploaded. Default: 60.
