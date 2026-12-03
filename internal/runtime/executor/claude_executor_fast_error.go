@@ -184,6 +184,6 @@ func claudeAuthLogIdentity(auth *cliproxyauth.Auth) (id, label, authType, authVa
 	if auth == nil {
 		return "", "", "", ""
 	}
-	authType, authValue = auth.AccountInfo()
+	authType, authValue = helps.ClaudeAccountInfo(auth)
 	return auth.ID, auth.Label, authType, authValue
 }

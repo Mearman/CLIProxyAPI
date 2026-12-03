@@ -225,6 +225,18 @@ func ClaudeAuthKind(auth *cliproxyauth.Auth) string {
 	return view.AuthKind()
 }
 
+// ClaudeAccountInfo returns auth.AccountInfo() evaluated on a metadata snapshot
+// taken under the Claude credential metadata lock. AccountInfo classifies through
+// AuthKind and reads the OAuth email from metadata, and request paths must not
+// read Auth.Metadata while another goroutine sharing the Auth writes it.
+func ClaudeAccountInfo(auth *cliproxyauth.Auth) (string, string) {
+	if auth == nil {
+		return "", ""
+	}
+	view := &cliproxyauth.Auth{Attributes: auth.Attributes, Metadata: claudeauth.SnapshotMetadata(&auth.Metadata)}
+	return view.AccountInfo()
+}
+
 // ClaudeCredentialAccountUUID returns the selected upstream credential's account UUID.
 func ClaudeCredentialAccountUUID(auth *cliproxyauth.Auth) string {
 	if auth == nil {

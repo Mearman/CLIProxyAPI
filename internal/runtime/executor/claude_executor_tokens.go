@@ -287,7 +287,7 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 	if auth != nil {
 		authID = auth.ID
 		authLabel = auth.Label
-		authType, authValue = auth.AccountInfo()
+		authType, authValue = helps.ClaudeAccountInfo(auth)
 	}
 	helps.RecordAPIRequest(ctx, e.cfg, helps.UpstreamRequestLog{
 		URL:       url,
