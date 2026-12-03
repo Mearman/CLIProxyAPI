@@ -87,6 +87,7 @@ func (h *ClaudeCodeAPIHandler) ClaudeMessages(c *gin.Context) {
 
 	// Decode claude-fable-5-dd-<reversed> model IDs back to the real model name for routing.
 	rawJSON = rewriteClaudeDDModelInBody(rawJSON)
+	rawJSON = routeSessionModel(h.AuthManager.SessionRouter(), c.Request.Header, rawJSON)
 
 	// Check if the client requested a streaming response.
 	streamResult := ojson.GetBytesNoCopy(rawJSON, "stream")
@@ -119,6 +120,7 @@ func (h *ClaudeCodeAPIHandler) ClaudeCountTokens(c *gin.Context) {
 
 	// Decode claude-fable-5-dd-<reversed> model IDs back to the real model name for routing.
 	rawJSON = rewriteClaudeDDModelInBody(rawJSON)
+	rawJSON = routeSessionModel(h.AuthManager.SessionRouter(), c.Request.Header, rawJSON)
 
 	c.Header("Content-Type", "application/json")
 
@@ -821,4 +823,19 @@ func appendClaudeAPIResponse(c *gin.Context, data []byte) {
 		}
 	}
 	c.Set("API_RESPONSE", bytes.Clone(data))
+}
+
+// routeSessionModel replaces the request's model with the one the session router chooses for this Claude Code session, before the request is routed, so the login, the translation and the upstream body all see the routed model. The body is returned unchanged when there is no router, no session header, no route or no model in the route.
+func routeSessionModel(router *coreauth.SessionRouter, headers http.Header, rawJSON []byte) []byte {
+	route, ok := router.Route(coreauth.ClaudeCodeSessionID(headers), rawJSON)
+	if !ok || route.Target.Model == "" || ojson.GetBytesNoCopy(rawJSON, "model").String() == route.Target.Model {
+		return rawJSON
+	}
+	doc := ojson.NewDoc(rawJSON)
+	if errSet := doc.Set("model", route.Target.Model); errSet != nil {
+		log.Errorf("session-routing: set routed model %q: %v", route.Target.Model, errSet)
+		return rawJSON
+	}
+	log.Debugf("session-routing: model %s routed by %s", route.Target.Model, route.Source)
+	return doc.Bytes()
 }
