@@ -9,7 +9,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -259,6 +258,7 @@ func run() (exitStatus int) {
 		objectStoreSecret    string
 		objectStoreBucket    string
 		objectStoreLocalPath string
+		objectStorePrefix    string
 		objectStoreInst      *store.ObjectTokenStore
 		authSyncInterval     = store.DefaultAuthSyncInterval
 		authSyncer           store.AuthSyncer
@@ -352,6 +352,9 @@ func run() (exitStatus int) {
 	}
 	if value, ok := lookupEnv("OBJECTSTORE_LOCAL_PATH", "objectstore_local_path"); ok {
 		objectStoreLocalPath = value
+	}
+	if value, ok := lookupEnv("OBJECTSTORE_PREFIX", "objectstore_prefix"); ok {
+		objectStorePrefix = value
 	}
 	if value, ok := lookupEnv("OBJECTSTORE_SYNC_INTERVAL", "objectstore_sync_interval"); ok && useObjectStore && !usePostgresStore {
 		if authSyncInterval, err = store.ParseAuthSyncInterval(value); err != nil {
@@ -509,42 +512,18 @@ func run() (exitStatus int) {
 			}
 		}
 		objectStoreRoot := filepath.Join(objectStoreLocalPath, "objectstore")
-		resolvedEndpoint := strings.TrimSpace(objectStoreEndpoint)
-		useSSL := true
-		if strings.Contains(resolvedEndpoint, "://") {
-			parsed, errParse := url.Parse(resolvedEndpoint)
-			if errParse != nil {
-				log.Errorf("failed to parse object store endpoint %q: %v", objectStoreEndpoint, errParse)
-				return 1
-			}
-			switch strings.ToLower(parsed.Scheme) {
-			case "http":
-				useSSL = false
-			case "https":
-				useSSL = true
-			default:
-				log.Errorf("unsupported object store scheme %q (only http and https are allowed)", parsed.Scheme)
-				return 1
-			}
-			if parsed.Host == "" {
-				log.Errorf("object store endpoint %q is missing host information", objectStoreEndpoint)
-				return 1
-			}
-			resolvedEndpoint = parsed.Host
-			if parsed.Path != "" && parsed.Path != "/" {
-				resolvedEndpoint = strings.TrimSuffix(parsed.Host+parsed.Path, "/")
-			}
-		}
-		resolvedEndpoint = strings.TrimRight(resolvedEndpoint, "/")
-		objCfg := store.ObjectStoreConfig{
-			Endpoint:       resolvedEndpoint,
+		objCfg, errObjCfg := objectStoreConfig(objectStoreSettings{
+			Endpoint:       objectStoreEndpoint,
 			Bucket:         objectStoreBucket,
 			AccessKey:      objectStoreAccess,
 			SecretKey:      objectStoreSecret,
+			Prefix:         objectStorePrefix,
 			LocalRoot:      objectStoreRoot,
-			UseSSL:         useSSL,
-			PathStyle:      true,
 			OptionalConfig: isCloudDeploy,
+		})
+		if errObjCfg != nil {
+			log.Errorf("%v", errObjCfg)
+			return 1
 		}
 		objectStoreInst, err = store.NewObjectTokenStore(objCfg)
 		if err != nil {
@@ -560,7 +539,7 @@ func run() (exitStatus int) {
 		}
 		cfg.AuthDir = objectStoreInst.AuthDir()
 		authSyncer = objectStoreInst
-		log.Infof("object-backed token store enabled, bucket: %s", objectStoreBucket)
+		log.Infof("object-backed token store enabled, bucket: %s, prefix: %q", objectStoreBucket, objectStorePrefix)
 	} else if useGitStore {
 		if gitStoreLocalPath == "" {
 			if writableBase != "" {
