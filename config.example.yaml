@@ -1471,9 +1471,11 @@ observability:
     cooldown-sync-interval-seconds: 15
 
     # When true, store a small health record of this instance (start time, binary version, last successful
-    # request, error-level log line count, and the last error trimmed to 512 bytes) in the shared object store as
-    # health/<host>.json (object store backend only). The record is rewritten only when it changes and at most
-    # once per interval. Requests never wait on the store.
+    # request, last failed request, error-level log line count, and the last error trimmed to 512 bytes) in the
+    # shared object store as health/<host>.json (object store backend only). The record is rewritten when it
+    # changes, at most once per interval, and at least every five minutes as a heartbeat while it does not, with
+    # the time of each write, so a reader can tell a running instance that served no request from one that
+    # stopped. Requests never wait on the store.
     health-sync-enabled: false
 
     # The shortest time (in seconds) between two uploads of the health record. Default: 60.

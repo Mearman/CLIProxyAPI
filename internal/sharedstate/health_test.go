@@ -10,6 +10,9 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
+// testSyncInterval is the tick period the fixture tells the store it is synced at.
+const testSyncInterval = time.Minute
+
 type healthFixture struct {
 	t      *testing.T
 	remote *fakeRemote
@@ -22,7 +25,7 @@ func newHealthFixture(t *testing.T) *healthFixture {
 
 func (f *healthFixture) store(host string) *HealthStore {
 	f.t.Helper()
-	s, err := NewHealthStore(HealthConfig{Host: host, BinaryVersion: "8.1.11-test", Remote: f.remote, Now: func() time.Time { return f.clock }})
+	s, err := NewHealthStore(HealthConfig{Host: host, BinaryVersion: "8.1.11-test", Remote: f.remote, SyncInterval: testSyncInterval, Now: func() time.Time { return f.clock }})
 	if err != nil {
 		f.t.Fatalf("NewHealthStore() error = %v", err)
 	}
@@ -228,8 +231,117 @@ func TestRunSyncsOnEveryTickAndOnceMoreWhenItStops(t *testing.T) {
 func TestNewHealthStoreRefusesAHostNameThatIsNotAKeySegment(t *testing.T) {
 	f := newHealthFixture(t)
 	for _, host := range []string{"", "..", "a/b"} {
-		if _, err := NewHealthStore(HealthConfig{Host: host, Remote: f.remote}); err == nil {
+		if _, err := NewHealthStore(HealthConfig{Host: host, Remote: f.remote, SyncInterval: testSyncInterval}); err == nil {
 			t.Fatalf("NewHealthStore() with host %q error = nil, want a refusal", host)
+		}
+	}
+}
+
+func (f *healthFixture) writes(host string) int {
+	f.t.Helper()
+	f.remote.mu.Lock()
+	defer f.remote.mu.Unlock()
+	return f.remote.version[healthKey(host)]
+}
+
+func (f *healthFixture) sync(s *HealthStore) {
+	f.t.Helper()
+	if err := s.Sync(context.Background()); err != nil {
+		f.t.Fatalf("Sync() error = %v", err)
+	}
+}
+
+func TestEveryWriteCarriesTheHeartbeatTimeAndTheLongestGapToTheNext(t *testing.T) {
+	f := newHealthFixture(t)
+	s := f.store("host-a")
+	f.sync(s)
+	got := f.stored("host-a")
+	if got.Version != 2 {
+		t.Fatalf("record version = %d, want 2", got.Version)
+	}
+	if got.HeartbeatAt == nil || !got.HeartbeatAt.Equal(f.clock) {
+		t.Fatalf("heartbeat = %v, want the time of the write %v", got.HeartbeatAt, f.clock)
+	}
+	if want := int64((HeartbeatInterval + testSyncInterval) / time.Second); got.HeartbeatEverySeconds != want {
+		t.Fatalf("heartbeat bound = %ds, want the interval plus one sync tick, %ds", got.HeartbeatEverySeconds, want)
+	}
+}
+
+func TestAnUnchangedRecordIsRewrittenOnlyOnceTheHeartbeatIntervalHasPassed(t *testing.T) {
+	f := newHealthFixture(t)
+	s := f.store("host-a")
+	f.sync(s)
+	since := time.Duration(0)
+	for since+testSyncInterval < HeartbeatInterval {
+		f.advance(testSyncInterval)
+		since += testSyncInterval
+		f.sync(s)
+	}
+	if got := f.writes("host-a"); got != 1 {
+		t.Fatalf("the unchanged record was written %d times within one heartbeat interval, want once", got)
+	}
+	f.advance(HeartbeatInterval - since)
+	f.sync(s)
+	if got := f.writes("host-a"); got != 2 {
+		t.Fatalf("the unchanged record was written %d times after the heartbeat interval, want twice", got)
+	}
+	if got := f.stored("host-a"); got.HeartbeatAt == nil || !got.HeartbeatAt.Equal(f.clock) {
+		t.Fatalf("heartbeat = %v, want the time of the second write %v", got.HeartbeatAt, f.clock)
+	}
+}
+
+func TestAChangeWithinTheIntervalIsWrittenAtOnceAndRestartsTheHeartbeat(t *testing.T) {
+	f := newHealthFixture(t)
+	s := f.store("host-a")
+	f.sync(s)
+	f.advance(HeartbeatInterval / 2)
+	_ = s.Fire(errorEntry("something broke"))
+	f.sync(s)
+	changedAt := f.clock
+	if got := f.stored("host-a"); f.writes("host-a") != 2 || got.HeartbeatAt == nil || !got.HeartbeatAt.Equal(changedAt) {
+		t.Fatalf("writes = %d, heartbeat = %v, want the change written with its own heartbeat %v", f.writes("host-a"), got.HeartbeatAt, changedAt)
+	}
+	f.advance(HeartbeatInterval - time.Second)
+	f.sync(s)
+	if got := f.writes("host-a"); got != 2 {
+		t.Fatalf("the record was written %d times before a full interval after the change, want twice", got)
+	}
+}
+
+func TestAHeartbeatThatFailsToUploadCarriesTheTimeOfTheWriteThatSucceeds(t *testing.T) {
+	f := newHealthFixture(t)
+	s := f.store("host-a")
+	f.sync(s)
+	f.advance(HeartbeatInterval)
+	f.remote.setDown(true)
+	if err := s.Sync(context.Background()); err == nil {
+		t.Fatal("Sync() during an outage error = nil, want the upload error")
+	}
+	f.remote.setDown(false)
+	f.advance(testSyncInterval)
+	f.sync(s)
+	if got := f.stored("host-a"); got.HeartbeatAt == nil || !got.HeartbeatAt.Equal(f.clock) {
+		t.Fatalf("heartbeat = %v, want the time of the write after the outage %v", got.HeartbeatAt, f.clock)
+	}
+}
+
+func TestAFailedRequestIsNotedApartFromTheLastSuccess(t *testing.T) {
+	f := newHealthFixture(t)
+	s := f.store("host-a")
+	f.advance(time.Minute)
+	s.HandleUsage(context.Background(), coreusage.Record{RequestedAt: f.clock, Failed: true})
+	f.sync(s)
+	got := f.stored("host-a")
+	if got.LastSuccessAt != nil || got.LastFailureAt == nil || !got.LastFailureAt.Equal(f.clock) {
+		t.Fatalf("stored record = %+v, want the failed request noted as a failure and no success", got)
+	}
+}
+
+func TestNewHealthStoreRefusesANonPositiveSyncInterval(t *testing.T) {
+	f := newHealthFixture(t)
+	for _, interval := range []time.Duration{0, -time.Second} {
+		if _, err := NewHealthStore(HealthConfig{Host: "host-a", Remote: f.remote, SyncInterval: interval}); err == nil {
+			t.Fatalf("NewHealthStore() with sync interval %v error = nil, want a refusal", interval)
 		}
 	}
 }

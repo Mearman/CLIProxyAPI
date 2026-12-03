@@ -108,7 +108,7 @@ type Config struct {
 	// LogSyncIntervalSeconds is how often new application log lines are sealed and uploaded. Default: 60.
 	LogSyncIntervalSeconds int `yaml:"log-sync-interval-seconds" json:"log-sync-interval-seconds"`
 
-	// HealthSyncEnabled stores a small health record of this instance in the shared object store, rewritten only when it changes and at most once per interval, so the state of every instance can be read without reaching it. It needs the object store backend.
+	// HealthSyncEnabled stores a small health record of this instance in the shared object store, rewritten when it changes, at most once per interval, and at least once per sharedstate.HeartbeatInterval while it does not, so the state of every instance can be read without reaching it. It needs the object store backend.
 	HealthSyncEnabled bool `yaml:"health-sync-enabled" json:"health-sync-enabled"`
 
 	// HealthSyncIntervalSeconds is the shortest time between two uploads of the health record. Default: 60.

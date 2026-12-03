@@ -12,7 +12,7 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-// startHealthSync stores a small health record of this instance in the object store when the configuration asks for it, and returns the function that stops it after one last upload attempt. The record is built in memory from finished requests and error log lines, and uploaded only from a background loop. It does nothing for any other store backend.
+// startHealthSync stores a small health record of this instance in the object store when the configuration asks for it, and returns the function that stops it after one last upload attempt. The record is built in memory from finished requests and error log lines, and uploaded only from a background loop: when it changes, and at least once per sharedstate.HeartbeatInterval as a heartbeat. It does nothing for any other store backend.
 func startHealthSync(cfg *config.Config, objectStore *store.ObjectTokenStore) func() {
 	noop := func() {}
 	if cfg == nil || !cfg.HealthSyncEnabled {
@@ -27,7 +27,8 @@ func startHealthSync(cfg *config.Config, objectStore *store.ObjectTokenStore) fu
 		log.Warnf("health sync disabled: %v", err)
 		return noop
 	}
-	health, err := sharedstate.NewHealthStore(sharedstate.HealthConfig{Host: host, BinaryVersion: buildinfo.Version, Remote: objectStore})
+	interval := time.Duration(cfg.HealthSyncIntervalSeconds) * time.Second
+	health, err := sharedstate.NewHealthStore(sharedstate.HealthConfig{Host: host, BinaryVersion: buildinfo.Version, Remote: objectStore, SyncInterval: interval})
 	if err != nil {
 		log.Warnf("health sync disabled: %v", err)
 		return noop
@@ -36,7 +37,7 @@ func startHealthSync(cfg *config.Config, objectStore *store.ObjectTokenStore) fu
 	log.AddHook(health)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	ticker := time.NewTicker(time.Duration(cfg.HealthSyncIntervalSeconds) * time.Second)
+	ticker := time.NewTicker(interval)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

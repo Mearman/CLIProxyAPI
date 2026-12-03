@@ -24,7 +24,10 @@ const (
 	// MaxErrorBytes bounds the stored text of the last error.
 	MaxErrorBytes = 512
 
-	healthFormat = 1
+	// HeartbeatInterval is the longest an instance leaves its health record unwritten while nothing in it changes, so a reader can tell a running instance that served no request from one that stopped.
+	HeartbeatInterval = 5 * time.Minute
+
+	healthFormat = 2
 )
 
 // HealthConfig configures a HealthStore.
@@ -35,24 +38,32 @@ type HealthConfig struct {
 	BinaryVersion string
 	// Remote is the shared object store.
 	Remote Remote
+	// SyncInterval is the period Sync is called at. It bounds how late a heartbeat can be written past HeartbeatInterval.
+	SyncInterval time.Duration
 	// Now supplies the time the record is stamped with. Zero means time.Now.
 	Now func() time.Time
 }
 
 // Health is the small record each instance keeps about itself in the shared store, so the state of every instance can be read without reaching it.
 type Health struct {
-	Version       int        `json:"version"`
-	Host          string     `json:"host"`
-	BinaryVersion string     `json:"binary_version"`
-	StartedAt     time.Time  `json:"started_at"`
-	LastSuccessAt *time.Time `json:"last_success_at,omitempty"`
+	Version       int       `json:"version"`
+	Host          string    `json:"host"`
+	BinaryVersion string    `json:"binary_version"`
+	StartedAt     time.Time `json:"started_at"`
+	// HeartbeatAt is the time this record was written. Absent from records written before format 2.
+	HeartbeatAt *time.Time `json:"heartbeat_at,omitempty"`
+	// HeartbeatEverySeconds is the longest gap between two writes of a running instance's record: HeartbeatInterval plus one sync period.
+	HeartbeatEverySeconds int64      `json:"heartbeat_every_seconds,omitempty"`
+	LastSuccessAt         *time.Time `json:"last_success_at,omitempty"`
+	// LastFailureAt is the time of the last request that failed.
+	LastFailureAt *time.Time `json:"last_failure_at,omitempty"`
 	LastErrorAt   *time.Time `json:"last_error_at,omitempty"`
 	LastError     string     `json:"last_error,omitempty"`
 	// ErrorCount is the number of error-level log lines written since this run started.
 	ErrorCount int64 `json:"error_count"`
 }
 
-// HealthStore keeps this instance's health record in memory and uploads it when it changes. It is both a usage plugin, which notes finished requests, and a logrus hook, which notes error lines. Both only update memory: the store is contacted by Sync alone, from a background loop, so a request never waits on it.
+// HealthStore keeps this instance's health record in memory and uploads it when it changes, and at least once per HeartbeatInterval while it does not. It is both a usage plugin, which notes finished requests, and a logrus hook, which notes error lines. Both only update memory: the store is contacted by Sync alone, from a background loop, so a request never waits on it.
 type HealthStore struct {
 	cfg HealthConfig
 
@@ -61,8 +72,10 @@ type HealthStore struct {
 
 	// syncMu serialises Sync so uploads do not interleave.
 	syncMu sync.Mutex
-	// uploaded is the encoded record last stored, which a record equal to it need not replace.
+	// uploaded is the encoded record last stored, without its heartbeat time: a record whose content equals it need not replace it until the heartbeat is due.
 	uploaded []byte
+	// writtenAt is the heartbeat time of the record last stored, zero before the first.
+	writtenAt time.Time
 }
 
 // NewHealthStore starts the record of a new run.
@@ -73,6 +86,9 @@ func NewHealthStore(cfg HealthConfig) (*HealthStore, error) {
 	if cfg.Remote == nil {
 		return nil, errors.New("sharedstate: remote is required")
 	}
+	if cfg.SyncInterval <= 0 {
+		return nil, fmt.Errorf("sharedstate: sync interval must be positive, got %v", cfg.SyncInterval)
+	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -81,14 +97,13 @@ func NewHealthStore(cfg HealthConfig) (*HealthStore, error) {
 		Host:          cfg.Host,
 		BinaryVersion: cfg.BinaryVersion,
 		StartedAt:     cfg.Now().UTC(),
+		// Sync runs once per SyncInterval, so a heartbeat falls due at most one period after HeartbeatInterval.
+		HeartbeatEverySeconds: int64((HeartbeatInterval + cfg.SyncInterval) / time.Second),
 	}}, nil
 }
 
-// HandleUsage notes the time of a request that did not fail. It never contacts the store.
+// HandleUsage notes the time of a finished request, as the last success or the last failure. It never contacts the store.
 func (h *HealthStore) HandleUsage(_ context.Context, record coreusage.Record) {
-	if record.Failed {
-		return
-	}
 	at := record.RequestedAt
 	if at.IsZero() {
 		at = h.cfg.Now()
@@ -96,8 +111,12 @@ func (h *HealthStore) HandleUsage(_ context.Context, record coreusage.Record) {
 	at = at.UTC()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.health.LastSuccessAt == nil || at.After(*h.health.LastSuccessAt) {
-		h.health.LastSuccessAt = &at
+	last := &h.health.LastSuccessAt
+	if record.Failed {
+		last = &h.health.LastFailureAt
+	}
+	if *last == nil || at.After(**last) {
+		*last = &at
 	}
 }
 
@@ -135,24 +154,33 @@ func trimBytes(text string, limit int) string {
 
 func healthKey(host string) string { return path.Join(HealthKeyPrefix, host+snapshotSuffix) }
 
-// Sync uploads the record when it differs from the one last stored. A failed upload leaves the newest record pending for the next call.
+// Sync uploads the record when its content differs from the one last stored, or when HeartbeatInterval has passed since the last write. Every write carries its own time as the heartbeat. A failed upload leaves the newest record pending for the next call.
 func (h *HealthStore) Sync(ctx context.Context) error {
 	h.syncMu.Lock()
 	defer h.syncMu.Unlock()
 
 	h.mu.Lock()
-	encoded, err := json.Marshal(h.health)
+	record := h.health
 	h.mu.Unlock()
+	content, err := json.Marshal(record)
 	if err != nil {
 		return fmt.Errorf("sharedstate: encode health record: %w", err)
 	}
-	if bytes.Equal(encoded, h.uploaded) {
+	now := h.cfg.Now().UTC()
+	due := h.writtenAt.IsZero() || now.Sub(h.writtenAt) >= HeartbeatInterval
+	if !due && bytes.Equal(content, h.uploaded) {
 		return nil
+	}
+	record.HeartbeatAt = &now
+	encoded, err := json.Marshal(record)
+	if err != nil {
+		return fmt.Errorf("sharedstate: encode health record: %w", err)
 	}
 	if err = h.cfg.Remote.PutShared(ctx, healthKey(h.cfg.Host), encoded); err != nil {
 		return fmt.Errorf("sharedstate: upload health record: %w", err)
 	}
-	h.uploaded = encoded
+	h.uploaded = content
+	h.writtenAt = now
 	return nil
 }
 
