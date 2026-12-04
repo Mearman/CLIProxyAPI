@@ -178,6 +178,25 @@ func TestSessionRouterSeedsFromALaunchDirectoryInTheFirstUserMessage(t *testing.
 	}
 }
 
+func TestSessionRouterSeedsFromALaunchDirectoryInASystemRoleMessage(t *testing.T) {
+	router, _ := newTestRouter(t, twoRepoTable)
+	body, err := json.Marshal(map[string]any{
+		"model":  "claude-test",
+		"system": []map[string]any{{"type": "text", "text": "You are Claude Code."}},
+		"messages": []map[string]any{
+			{"role": "user", "content": "do the work"},
+			{"role": "system", "content": []map[string]any{{"type": "text", "text": "<system-reminder>\n - Primary working directory: /work/repo-a\n</system-reminder>"}}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("encode body: %v", err)
+	}
+	route, ok := router.Route("s1", body)
+	if !ok || route.Target.AuthID != "login-a.json" {
+		t.Fatalf("Route(launch in a system-role message) = %+v, %v; want the repo-a rule", route, ok)
+	}
+}
+
 func TestSessionRouterIgnoresALaunchDirectoryLineInALaterMessage(t *testing.T) {
 	router, _ := newTestRouter(t, twoRepoTable)
 	body, err := json.Marshal(map[string]any{

@@ -320,7 +320,7 @@ func inferSessionRule(rules []SessionRoutingRule, payload []byte) int {
 	return bound
 }
 
-// launchDirectory returns the launch directory Claude Code reports. Older versions put the line in the system prompt, newer ones in a system-reminder of the first user message; only those two places are read, since a later message could quote the line from a file.
+// launchDirectory returns the launch directory Claude Code reports. Older versions put the line in the system prompt, newer ones in a system-reminder of the first user message or in a system-role message; only those places are read, since a user or tool-result message could quote the line from a file.
 func launchDirectory(payload []byte) string {
 	var texts []string
 	collect := func(content ojson.Result) {
@@ -334,9 +334,16 @@ func launchDirectory(payload []byte) string {
 		texts = append(texts, content.String())
 	}
 	collect(ojson.GetBytesNoCopy(payload, "system"))
-	if first := ojson.GetBytesNoCopy(payload, "messages.0"); first.Get("role").String() == "user" {
+	messages := ojson.GetBytesNoCopy(payload, "messages")
+	if first := messages.Get("0"); first.Get("role").String() == "user" {
 		collect(first.Get("content"))
 	}
+	messages.ForEach(func(_, message ojson.Result) bool {
+		if message.Get("role").String() == "system" {
+			collect(message.Get("content"))
+		}
+		return true
+	})
 	for _, text := range texts {
 		if match := launchDirectoryPattern.FindStringSubmatch(text); match != nil {
 			return match[1]
