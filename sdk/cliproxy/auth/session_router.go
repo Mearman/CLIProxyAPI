@@ -273,8 +273,8 @@ func (r *SessionRouter) rememberedSessions() int {
 // noSessionRule classifies a path outside every rule.
 const noSessionRule = -1
 
-// launchDirectoryPattern matches the launch directory line Claude Code writes into its system prompt.
-var launchDirectoryPattern = regexp.MustCompile(`(?m)^Primary working directory: (/[^\n]*?)\s*$`)
+// launchDirectoryPattern matches the launch directory line Claude Code writes into its environment block, bare or as a list item.
+var launchDirectoryPattern = regexp.MustCompile(`(?m)^[ \t]*(?:-[ \t]+)?Primary working directory: (/[^\n]*?)\s*$`)
 
 // absoluteCdPattern matches a cd into an absolute path at the start of a shell command or after a separator, with the path bare or quoted.
 var absoluteCdPattern = regexp.MustCompile(`(?:^|[;&|(\n]|\s)cd\s+(?:"(/[^"]*)"|'(/[^']*)'|(/[^\s;&|)]*))`)
@@ -320,15 +320,22 @@ func inferSessionRule(rules []SessionRoutingRule, payload []byte) int {
 	return bound
 }
 
+// launchDirectory returns the launch directory Claude Code reports. Older versions put the line in the system prompt, newer ones in a system-reminder of the first user message; only those two places are read, since a later message could quote the line from a file.
 func launchDirectory(payload []byte) string {
-	system := ojson.GetBytesNoCopy(payload, "system")
-	texts := []string{system.String()}
-	if system.IsArray() {
-		texts = texts[:0]
-		system.ForEach(func(_, block ojson.Result) bool {
-			texts = append(texts, block.Get("text").String())
-			return true
-		})
+	var texts []string
+	collect := func(content ojson.Result) {
+		if content.IsArray() {
+			content.ForEach(func(_, block ojson.Result) bool {
+				texts = append(texts, block.Get("text").String())
+				return true
+			})
+			return
+		}
+		texts = append(texts, content.String())
+	}
+	collect(ojson.GetBytesNoCopy(payload, "system"))
+	if first := ojson.GetBytesNoCopy(payload, "messages.0"); first.Get("role").String() == "user" {
+		collect(first.Get("content"))
 	}
 	for _, text := range texts {
 		if match := launchDirectoryPattern.FindStringSubmatch(text); match != nil {

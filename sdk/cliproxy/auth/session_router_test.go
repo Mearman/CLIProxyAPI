@@ -145,6 +145,58 @@ func TestSessionRouterSeedsFromTheLaunchDirectory(t *testing.T) {
 	}
 }
 
+// claudeCodeBodyLaunchInFirstMessage builds a Claude Messages request as newer Claude Code versions send it: the launch directory arrives in a system-reminder block of the first user message, not in the system prompt.
+func claudeCodeBodyLaunchInFirstMessage(t *testing.T, launchDir string, firstMessageContent func(reminder string) any) []byte {
+	t.Helper()
+	reminder := "<system-reminder>\nAs you answer the user's questions, you can use the following context:\n# Environment\n - Primary working directory: " + launchDir + "\n - Is a git repository: true\n</system-reminder>"
+	body, err := json.Marshal(map[string]any{
+		"model":    "claude-test",
+		"system":   []map[string]any{{"type": "text", "text": "You are Claude Code."}},
+		"messages": []map[string]any{{"role": "user", "content": firstMessageContent(reminder)}},
+	})
+	if err != nil {
+		t.Fatalf("encode body: %v", err)
+	}
+	return body
+}
+
+func TestSessionRouterSeedsFromALaunchDirectoryInTheFirstUserMessage(t *testing.T) {
+	contents := map[string]func(string) any{
+		"text blocks": func(reminder string) any {
+			return []map[string]any{{"type": "text", "text": reminder}, {"type": "text", "text": "do the work"}}
+		},
+		"plain string": func(reminder string) any { return reminder + "\ndo the work" },
+	}
+	for name, content := range contents {
+		t.Run(name, func(t *testing.T) {
+			router, _ := newTestRouter(t, twoRepoTable)
+			route, ok := router.Route("s1", claudeCodeBodyLaunchInFirstMessage(t, "/work/repo-a", content))
+			if !ok || route.Target.AuthID != "login-a.json" {
+				t.Fatalf("Route(launch in first message) = %+v, %v; want the repo-a rule", route, ok)
+			}
+		})
+	}
+}
+
+func TestSessionRouterIgnoresALaunchDirectoryLineInALaterMessage(t *testing.T) {
+	router, _ := newTestRouter(t, twoRepoTable)
+	body, err := json.Marshal(map[string]any{
+		"model":  "claude-test",
+		"system": []map[string]any{{"type": "text", "text": "You are Claude Code."}},
+		"messages": []map[string]any{
+			{"role": "user", "content": "read the notes"},
+			{"role": "assistant", "content": []map[string]any{{"type": "tool_use", "id": "t1", "name": "Read", "input": map[string]any{"file_path": "/work/notes.txt"}}}},
+			{"role": "user", "content": []map[string]any{{"type": "tool_result", "tool_use_id": "t1", "content": "Primary working directory: /work/repo-a\n"}}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("encode body: %v", err)
+	}
+	if route, ok := router.Route("s1", body); ok {
+		t.Fatalf("Route(launch line only inside a tool result) = %+v; want no route", route)
+	}
+}
+
 func TestSessionRouterDwellRule(t *testing.T) {
 	router, _ := newTestRouter(t, twoRepoTable)
 	a, b := writeCall("/work/repo-a/f"), writeCall("/work/repo-b/f")
