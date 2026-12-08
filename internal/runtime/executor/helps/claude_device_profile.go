@@ -671,6 +671,20 @@ func DefaultClaudeVersion(cfg *config.Config) string {
 	return "2.1.321"
 }
 
+// ClaudeBillingVersion returns the version a billing stamp written on behalf of a confirmed native Claude Code client must carry. Upstream compares cc_version with a model's minimum client version, so the client's own version wins whenever it is not older than the configured baseline; the baseline is only a floor, never a ceiling. An unparseable or older client User-Agent yields the baseline version.
+func ClaudeBillingVersion(cfg *config.Config, incomingHeaders http.Header) string {
+	baseline := DefaultClaudeVersion(cfg)
+	client, okClient := parseClaudeCLIVersion(headerValue(incomingHeaders, "User-Agent"))
+	if !okClient {
+		return baseline
+	}
+	floor, okFloor := parseClaudeCLIVersion("claude-cli/" + baseline)
+	if okFloor && client.Compare(floor) < 0 {
+		return baseline
+	}
+	return strconv.Itoa(client.major) + "." + strconv.Itoa(client.minor) + "." + strconv.Itoa(client.patch)
+}
+
 func ApplyClaudeDefaultDeviceProfileHeaders(r *http.Request, cfg *config.Config) {
 	ApplyClaudeDeviceProfileHeaders(r, defaultClaudeDeviceProfile(cfg))
 }
