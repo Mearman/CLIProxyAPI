@@ -39,6 +39,7 @@ func TestClaudeCloudEnvironmentGrants(t *testing.T) {
 	g := New(manager, func() *config.SDKConfig { return cfg })
 	var providerCalls, mutations int
 	var revoke bool
+	var lastGetAlias string
 	g.client.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
 		providerCalls++
 		alias := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer sk-ant-oat-")
@@ -81,9 +82,7 @@ func TestClaudeCloudEnvironmentGrants(t *testing.T) {
 			case r.Method == http.MethodDelete && r.URL.String() == cloudEnvironmentsURL+"/env_owned":
 				body = `{"id":"env_owned","environment_id":"env_owned","type":"environment_deleted"}`
 			case r.Method == http.MethodGet && r.URL.String() == cloudEnvironmentsURL+"/env_owned":
-				if alias != "a" {
-					t.Fatal("operator read used the mutation account")
-				}
+				lastGetAlias = alias
 			default:
 				t.Fatal("unexpected cloud environment endpoint")
 			}
@@ -118,13 +117,17 @@ func TestClaudeCloudEnvironmentGrants(t *testing.T) {
 		{cloudEnvironmentArchive, id},
 		{cloudEnvironmentDelete, id},
 	} {
+		lastGetAlias = ""
 		raw, err := g.invoke(ctx, "operator", tools[call.operation], call.args)
+		if call.operation == cloudEnvironmentDetail && lastGetAlias != "a" {
+			t.Fatal("operator read used the mutation account")
+		}
 		if err != nil || ojson.GetBytes(raw, "structuredContent.id").String() != "env_owned" || strings.Contains(string(raw), "hidden") {
 			t.Fatalf("environment operation %d failed projection or routing: %v", call.operation, err)
 		}
 	}
 	revoke = true
-	if _, err := g.invoke(ctx, "operator", tools[cloudEnvironmentDelete], id); err == nil || mutations != 4 || providerCalls != 11 {
+	if _, err := g.invoke(ctx, "operator", tools[cloudEnvironmentDelete], id); err == nil || mutations != 4 || providerCalls != 14 {
 		t.Fatal("revocation during profile verification did not stop deletion")
 	}
 }

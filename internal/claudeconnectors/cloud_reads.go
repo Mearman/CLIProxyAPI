@@ -48,6 +48,10 @@ const (
 	cloudRoutineClearConnectors
 	cloudSessionCreateFromBundle
 	cloudSessionCreateFromRepository
+	cloudEnvironmentCreateShared
+	cloudEnvironmentUpdateShared
+	cloudEnvironmentArchiveShared
+	cloudEnvironmentDeleteShared
 	cloudEnvironmentsURL = "https://api.anthropic.com/v1/environments"
 	cloudSessionsURL     = "https://api.anthropic.com/v1/code/sessions"
 )
@@ -66,7 +70,8 @@ func (read cloudOperation) inputSchema() json.RawMessage {
 		return json.RawMessage(`{"type":"object","additionalProperties":false}`)
 	case cloudRoutineList, cloudRoutineDetail, cloudRoutineRuns:
 		return read.routineSchema()
-	case cloudEnvironmentDetail, cloudEnvironmentCreate, cloudEnvironmentUpdate, cloudEnvironmentArchive, cloudEnvironmentDelete:
+	case cloudEnvironmentDetail, cloudEnvironmentCreate, cloudEnvironmentUpdate, cloudEnvironmentArchive, cloudEnvironmentDelete,
+		cloudEnvironmentCreateShared, cloudEnvironmentUpdateShared, cloudEnvironmentArchiveShared, cloudEnvironmentDeleteShared:
 		return read.environmentSchema()
 	case cloudEnvironmentList:
 		return json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"include_archived":{"type":"boolean"},` + cloudPaginationProperties + `}}`)

@@ -349,7 +349,8 @@ func (g *Gateway) invoke(ctx context.Context, principal string, entry target, ar
 	client := g.clientFor(ctx, auth)
 	if entry.accountTool.grant != "" {
 		switch entry.accountTool.cloud {
-		case cloudEnvironmentUpdateSetup, cloudEnvironmentUpdate, cloudEnvironmentArchive, cloudEnvironmentDelete:
+		case cloudEnvironmentUpdateSetup, cloudEnvironmentUpdate, cloudEnvironmentArchive, cloudEnvironmentDelete,
+			cloudEnvironmentUpdateShared, cloudEnvironmentArchiveShared, cloudEnvironmentDeleteShared:
 			var id string
 			if json.Unmarshal(arguments["environment_id"], &id) == nil && validCloudResourceID(id, "env_", "ccpool_") {
 				unlock, err := lockCloudEnvironment(ctx, id)

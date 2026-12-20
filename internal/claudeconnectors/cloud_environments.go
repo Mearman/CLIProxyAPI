@@ -31,7 +31,23 @@ const environmentSettingsSchema = `
 	}}`
 
 func (operation cloudOperation) isEnvironmentManagement() bool {
-	return operation >= cloudEnvironmentDetail && operation <= cloudEnvironmentDelete
+	base, _ := operation.environmentBase()
+	return base >= cloudEnvironmentDetail && base <= cloudEnvironmentDelete
+}
+
+// environmentBase maps an organisation-shared operation to the private operation it shares code with and reports whether the operation acts on shared environments.
+func (operation cloudOperation) environmentBase() (cloudOperation, bool) {
+	switch operation {
+	case cloudEnvironmentCreateShared:
+		return cloudEnvironmentCreate, true
+	case cloudEnvironmentUpdateShared:
+		return cloudEnvironmentUpdate, true
+	case cloudEnvironmentArchiveShared:
+		return cloudEnvironmentArchive, true
+	case cloudEnvironmentDeleteShared:
+		return cloudEnvironmentDelete, true
+	}
+	return operation, false
 }
 
 func (operation cloudOperation) environmentSchema() json.RawMessage {
@@ -61,7 +77,8 @@ type cloudEnvironmentPackages struct {
 	Pip   *[]string `json:"pip,omitempty"`
 }
 
-func invokeCloudEnvironment(ctx context.Context, client *http.Client, auth *coreauth.Auth, token string, operation cloudOperation, args map[string]json.RawMessage, stillAuthorized func() bool) (json.RawMessage, error) {
+func invokeCloudEnvironment(ctx context.Context, client *http.Client, auth *coreauth.Auth, token string, requested cloudOperation, args map[string]json.RawMessage, stillAuthorized func() bool) (json.RawMessage, error) {
+	operation, shared := requested.environmentBase()
 	method, endpoint := http.MethodPost, cloudEnvironmentsURL
 	var id string
 	if operation != cloudEnvironmentCreate {
@@ -74,7 +91,7 @@ func invokeCloudEnvironment(ctx context.Context, client *http.Client, auth *core
 	switch operation {
 	case cloudEnvironmentCreate, cloudEnvironmentUpdate:
 		var err error
-		body, err = encodeCloudEnvironmentSettings(operation, args)
+		body, err = encodeCloudEnvironmentSettings(operation, shared, args)
 		if err != nil {
 			return nil, err
 		}
@@ -98,6 +115,19 @@ func invokeCloudEnvironment(ctx context.Context, client *http.Client, auth *core
 	if !stillAuthorized() {
 		return nil, fmt.Errorf("Claude cloud access was revoked")
 	}
+	if id != "" && operation != cloudEnvironmentDetail {
+		// A grant for private environments never reaches shared ones, and the reverse.
+		current, errScope := fetchCloudJSON(ctx, client, cloudEnvironmentDetail, http.MethodGet, cloudEnvironmentsURL+"/"+id, token, profile.Organization.UUID, nil)
+		if errScope != nil {
+			return nil, errScope
+		}
+		if want := cloudEnvironmentScope(shared); current.Get("scope").String() != want {
+			return nil, fmt.Errorf("this Claude cloud environment operation applies only to %s environments", want)
+		}
+		if !stillAuthorized() {
+			return nil, fmt.Errorf("Claude cloud access was revoked")
+		}
+	}
 	doc, err := fetchCloudJSON(ctx, client, operation, method, endpoint, token, profile.Organization.UUID, body)
 	if err != nil {
 		return nil, err
@@ -116,7 +146,15 @@ func invokeCloudEnvironment(ctx context.Context, client *http.Client, auth *core
 	return accountToolResult(cloudEnvironmentSettings(doc))
 }
 
-func encodeCloudEnvironmentSettings(operation cloudOperation, args map[string]json.RawMessage) ([]byte, error) {
+// cloudEnvironmentScope names the provider scope that a private or shared grant may act on.
+func cloudEnvironmentScope(shared bool) string {
+	if shared {
+		return "organization"
+	}
+	return "account"
+}
+
+func encodeCloudEnvironmentSettings(operation cloudOperation, shared bool, args map[string]json.RawMessage) ([]byte, error) {
 	fields := make(map[string]any)
 	settings := make(map[string]any)
 	for name, raw := range args {
@@ -160,7 +198,7 @@ func encodeCloudEnvironmentSettings(operation cloudOperation, args map[string]js
 		if _, ok := fields["name"]; !ok {
 			return nil, fmt.Errorf("Claude cloud environment name is required")
 		}
-		fields["scope"] = "account"
+		fields["scope"] = cloudEnvironmentScope(shared)
 		if _, ok := settings["networking"]; !ok {
 			settings["networking"] = cloudEnvironmentNetworking{Type: "limited"}
 		}

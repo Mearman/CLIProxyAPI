@@ -228,6 +228,9 @@ access:
 # Grant claude.cloud.environments.read for environment configuration.
 # Grant claude.cloud.environments.create, claude.cloud.environments.update,
 # claude.cloud.environments.archive, and claude.cloud.environments.delete separately.
+# Grant claude.cloud.environments.create_shared, update_shared, archive_shared and delete_shared
+# separately to manage organisation-shared Claude cloud environments. The provider requires an
+# Owner or admin role, and the private-environment grants refuse shared environments.
 # Grant claude.cloud.environments.create_with_setup for private Claude Code environments
 # with startup scripts and worker-readable environment variables.
 # Grant claude.cloud.environments.update_setup to edit startup settings on
