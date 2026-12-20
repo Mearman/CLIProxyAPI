@@ -10234,6 +10234,27 @@ func TestClaudeExecutorPayloadOverrideReenablesThinking(t *testing.T) {
 	}
 }
 
+func TestNativeClaudeDropsOnlyIncompatibleThinkingEdits(t *testing.T) {
+	const model = "claude-opus-5"
+	const payload = `{"model":"claude-opus-5","max_tokens":16,"messages":[{"role":"user","content":"hi"}],"thinking":{"type":"disabled"},"context_management":{"edits":[{"type":"clear_thinking_20251015","keep":"all"},{"type":"clear_tool_uses_20250919"}]}}`
+	for _, stream := range []bool{false, true} {
+		body := executeClaudeContextManagementRequest(t, &config.Config{}, []byte(payload), stream)
+		edits := ojson.GetBytes(body, "context_management.edits").Array()
+		if len(edits) != 1 || edits[0].Get("type").String() != "clear_tool_uses_20250919" {
+			t.Fatalf("compatible caller edits did not survive, stream=%v: %s", stream, ojson.GetBytes(body, "context_management").Raw)
+		}
+
+		cfg := &config.Config{Payload: config.PayloadConfig{OverrideRaw: []config.PayloadRule{{
+			Models: []config.PayloadModelRule{{Name: model, Protocol: "claude"}},
+			Params: map[string]any{"context_management": claudeCodeContextManagement},
+		}}}}
+		body = executeClaudeContextManagementRequest(t, cfg, []byte(payload), stream)
+		if got := ojson.GetBytes(body, "context_management").Raw; got != claudeCodeContextManagement {
+			t.Fatalf("final payload rule did not have precedence, stream=%v: %s", stream, got)
+		}
+	}
+}
+
 func executeClaudeContextManagementRequest(t *testing.T, cfg *config.Config, payload []byte, stream bool) []byte {
 	t.Helper()
 

@@ -164,6 +164,9 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 	// Disable thinking if tool_choice forces tool use (Anthropic API constraint)
 	disableThinkingIfToolChoiceForcedDoc(doc)
 	reconcileClaudeCodeContextManagementDoc(doc, contextManagementState)
+	if from == sdktranslator.FormatClaude && isAnthropicUpstreamBase(baseURL) {
+		removeIncompatibleClaudeThinkingEdits(doc)
+	}
 	normalizeClaudeSamplingForUpstreamDoc(doc, confirmedClaudeCode)
 
 	// Default cache_control for translated entrypoints (Responses/Chat/Gemini) and other

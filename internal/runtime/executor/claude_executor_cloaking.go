@@ -2602,6 +2602,30 @@ func reconcileClaudeCodeContextManagementDoc(doc *ojson.Doc, state claudeCodeCon
 	return doc.SetRawBytes("context_management", []byte(claudeCodeContextManagement)) == nil
 }
 
+// removeIncompatibleClaudeThinkingEdits keeps native Claude requests valid when
+// the final built-in thinking configuration does not support this strategy.
+func removeIncompatibleClaudeThinkingEdits(doc *ojson.Doc) {
+	if claudeThinkingAcceptsClearThinkingDoc(doc) {
+		return
+	}
+	contextManagement := doc.Get("context_management")
+	edits := contextManagement.Get("edits").Array()
+	retained := make([]json.RawMessage, 0, len(edits))
+	for _, edit := range edits {
+		if edit.Get("type").String() != "clear_thinking_20251015" {
+			retained = append(retained, json.RawMessage(edit.Raw))
+		}
+	}
+	if len(retained) == len(edits) {
+		return
+	}
+	if len(retained) == 0 && len(contextManagement.Map()) == 1 {
+		_ = doc.Delete("context_management")
+		return
+	}
+	_ = doc.Set("context_management.edits", retained)
+}
+
 // withEphemeralCacheControl stamps the native Claude Code default cache marker
 // {"type":"ephemeral"} onto a content block. A 1h ttl is not part of the default
 // shape; upgradeClaudeCacheControlTTL adds it for the credentials native uses it
