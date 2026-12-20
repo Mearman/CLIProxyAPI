@@ -40,6 +40,8 @@ var operations = []operation{
 	{"codex.account.profile", "account_profile", "account/read", "Read the ChatGPT account profile and plan", map[string]bool{"refreshToken": false}},
 	{"codex.account.limits", "account_limits", "account/rateLimits/read", "Read Codex rate-limit windows and available credits", nil},
 	{"codex.account.usage", "account_usage", "account/usage/read", "Read ChatGPT account token usage and daily buckets", nil},
+	{"codex.account.settings", "account_settings", codexAccountSettings, "Read saved Codex review, Git, and notification preferences", nil},
+	{"codex.workspace.config.read", "workspace_configuration", codexWorkspaceConfiguration, "Read cloud-managed Codex defaults and requirements", nil},
 	{"codex.account.workspace-messages", "workspace_messages", "account/workspaceMessages/read", "Read active ChatGPT workspace notices", nil},
 	{"codex.apps.discover", "list_apps", listAppsMethod, "Discover ChatGPT app metadata, availability, and enabled state", nil},
 	{"codex.apps.inspect", "app_metadata", readAppsMethod, "Read metadata and tool summaries for selected ChatGPT apps", nil},

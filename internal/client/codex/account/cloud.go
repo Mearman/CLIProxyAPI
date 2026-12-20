@@ -32,7 +32,7 @@ type codexCloudRequest struct {
 
 func cloudReadSchema(method string) json.RawMessage {
 	switch method {
-	case codexCloudEnvironments:
+	case codexCloudEnvironments, codexWorkspaceConfiguration, codexAccountSettings:
 		return json.RawMessage(`{"type":"object","additionalProperties":false}`)
 	case codexCloudTasks:
 		return json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"limit":{"type":"integer","minimum":1,"maximum":100},"cursor":{"type":"string","maxLength":8192}}}`)
@@ -45,6 +45,13 @@ func cloudReadSchema(method string) json.RawMessage {
 
 func cloudReadParams(method string, args map[string]json.RawMessage) (codexCloudRequest, error) {
 	request := codexCloudRequest{method: method}
+	if path := workspaceReadPath(method); path != "" {
+		if len(args) != 0 {
+			return request, fmt.Errorf("Codex workspace read does not accept arguments")
+		}
+		request.path = path
+		return request, nil
+	}
 	switch method {
 	case codexCloudEnvironments:
 		if len(args) != 0 {
@@ -101,7 +108,7 @@ func queryCodexCloud(ctx context.Context, cfg *config.SDKConfig, credential *cor
 func fetchCodexCloud(ctx context.Context, client *http.Client, credential *coreauth.Auth, request codexCloudRequest) (json.RawMessage, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, codexCloudBase+request.path, nil)
 	if err != nil {
-		return nil, fmt.Errorf("could not create Codex Cloud read request")
+		return nil, fmt.Errorf("could not create Codex provider read request")
 	}
 	token, _ := credential.Metadata["access_token"].(string)
 	workspace, _ := credential.Metadata["account_id"].(string)
@@ -110,22 +117,26 @@ func fetchCodexCloud(ctx context.Context, client *http.Client, credential *corea
 	req.Header.Set("Accept", "application/json")
 	response, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("Codex Cloud read failed")
+		return nil, fmt.Errorf("Codex provider read failed")
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Codex Cloud read failed with HTTP %d", response.StatusCode)
+		return nil, fmt.Errorf("Codex provider read failed with HTTP %d", response.StatusCode)
 	}
 	const maxCloudResponseBytes = 8 << 20
 	raw, err := io.ReadAll(io.LimitReader(response.Body, maxCloudResponseBytes+1))
 	if err != nil || len(raw) > maxCloudResponseBytes || !json.Valid(raw) {
-		return nil, fmt.Errorf("invalid Codex Cloud response")
+		return nil, fmt.Errorf("invalid Codex provider response")
 	}
 	return projectCodexCloud(request, ojson.ParseBytes(raw))
 }
 
 func projectCodexCloud(request codexCloudRequest, doc ojson.Result) (json.RawMessage, error) {
 	switch request.method {
+	case codexWorkspaceConfiguration:
+		return managedWorkspaceConfiguration(doc)
+	case codexAccountSettings:
+		return codexAccountPreferences(doc)
 	case codexCloudEnvironments:
 		if !doc.IsArray() {
 			return nil, fmt.Errorf("Codex Cloud response did not contain an environment list")
