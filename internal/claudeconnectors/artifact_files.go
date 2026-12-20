@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"path"
@@ -52,8 +54,16 @@ func artifactFileTool(entry tool) tool {
 type artifactFile struct {
 	path   string
 	data   []byte
+	disk   *multipart.FileHeader
 	digest string
 	origin string
+}
+
+func (f artifactFile) size() int64 {
+	if f.disk != nil {
+		return f.disk.Size
+	}
+	return int64(len(f.data))
 }
 
 func validArtifactPath(name string) bool {
@@ -119,6 +129,21 @@ func decodeArtifactFiles(raw json.RawMessage, assets bool) ([]artifactFile, erro
 }
 
 func artifactFilePublishArgs(name string, input map[string]json.RawMessage) (map[string]any, []artifactFile, error) {
+	params, err := artifactFilePublishParams(name, input)
+	if err != nil {
+		return nil, nil, err
+	}
+	files, err := decodeArtifactFiles(input["files"], false)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := requireArtifactFileChanges(params, files); err != nil {
+		return nil, nil, err
+	}
+	return params, files, nil
+}
+
+func artifactFilePublishParams(name string, input map[string]json.RawMessage) (map[string]any, error) {
 	create := name == artifactCreateFilesTool
 	params := make(map[string]any)
 	for key, raw := range input {
@@ -128,56 +153,56 @@ func artifactFilePublishArgs(name string, input map[string]json.RawMessage) (map
 		case "remove":
 			var paths []string
 			if create || json.Unmarshal(raw, &paths) != nil || paths == nil || len(paths) > maxArtifactFiles {
-				return nil, nil, fmt.Errorf("invalid Artifact file removal list")
+				return nil, fmt.Errorf("invalid Artifact file removal list")
 			}
 			for _, name := range paths {
 				if !validArtifactPath(name) {
-					return nil, nil, fmt.Errorf("invalid Artifact file removal path")
+					return nil, fmt.Errorf("invalid Artifact file removal path")
 				}
 			}
 			params[key] = paths
 			continue
 		case "title", "icon":
 			if !create {
-				return nil, nil, fmt.Errorf("Artifact file updates cannot set %s", key)
+				return nil, fmt.Errorf("Artifact file updates cannot set %s", key)
 			}
 		case "slug", "base_version", "mode", "shared_live", "artifact_title":
 			if create {
-				return nil, nil, fmt.Errorf("Artifact file creation cannot set %s", key)
+				return nil, fmt.Errorf("Artifact file creation cannot set %s", key)
 			}
 		case "contract", "label":
 		default:
-			return nil, nil, fmt.Errorf("unsupported Artifact file argument %q", key)
+			return nil, fmt.Errorf("unsupported Artifact file argument %q", key)
 		}
 		value, err := artifactStringArgument(key, raw)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if key == "mode" && value != "patch" && value != "replace" {
-			return nil, nil, fmt.Errorf("invalid Artifact file publish mode")
+			return nil, fmt.Errorf("invalid Artifact file publish mode")
 		}
 		params[key] = value
 	}
 	if create {
 		if params["title"] == nil {
-			return nil, nil, fmt.Errorf("Artifact file creation requires a title")
+			return nil, fmt.Errorf("Artifact file creation requires a title")
 		}
 		if params["icon"] == nil {
 			params["icon"] = "page"
 		}
 	}
 	if !create && (params["slug"] == nil || params["base_version"] == nil) {
-		return nil, nil, fmt.Errorf("Artifact file updates require a slug and base version")
+		return nil, fmt.Errorf("Artifact file updates require a slug and base version")
 	}
-	files, err := decodeArtifactFiles(input["files"], false)
-	if err != nil {
-		return nil, nil, err
-	}
+	return params, nil
+}
+
+func requireArtifactFileChanges(params map[string]any, files []artifactFile) error {
 	remove, _ := params["remove"].([]string)
 	if len(files)+len(remove) == 0 {
-		return nil, nil, fmt.Errorf("provide at least one Artifact file or removal")
+		return fmt.Errorf("provide at least one Artifact file or removal")
 	}
-	return params, files, nil
+	return nil
 }
 
 type artifactUpload struct {
@@ -215,11 +240,24 @@ func parseArtifactUpload(entry ojson.Result, file artifactFile, slug string) (ar
 	return artifactUpload{url: address, token: token, uri: uri}, nil
 }
 
-func uploadArtifactFile(ctx context.Context, client *http.Client, upload artifactUpload, data []byte) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, upload.url, bytes.NewReader(data))
+func uploadArtifactFile(ctx context.Context, client *http.Client, upload artifactUpload, file artifactFile) error {
+	var body io.Reader = bytes.NewReader(file.data)
+	if file.disk != nil {
+		stream, err := file.disk.Open()
+		if err != nil {
+			return fmt.Errorf("could not open the Artifact file for upload")
+		}
+		defer func() { _ = stream.Close() }()
+		body = stream
+	}
+	if file.size() == 0 {
+		body = http.NoBody
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, upload.url, body)
 	if err != nil {
 		return fmt.Errorf("could not prepare the Claude Artifact upload")
 	}
+	req.ContentLength = file.size()
 	req.Header.Set("Content-Type", "application/octet-stream")
 	req.Header.Set("X-Upload-Token", upload.token)
 	response, err := client.Do(req)
@@ -270,7 +308,7 @@ func publishStagedArtifactFiles(ctx context.Context, client *http.Client, token,
 	if len(files) != 0 {
 		manifest := make([]map[string]any, len(files))
 		for i, file := range files {
-			manifest[i] = map[string]any{"name": file.path, "size": len(file.data), "sha256": file.digest}
+			manifest[i] = map[string]any{"name": file.path, "size": file.size(), "sha256": file.digest}
 		}
 		authorization := map[string]any{"for_tool": publishTool, "files": manifest}
 		if slug, ok := params["slug"]; ok {
@@ -307,7 +345,7 @@ func publishStagedArtifactFiles(ctx context.Context, client *http.Client, token,
 				return nil, fmt.Errorf("Claude Artifact file access was revoked")
 			}
 			if uploads[i].url != "" {
-				if err := uploadArtifactFile(ctx, client, uploads[i], file.data); err != nil {
+				if err := uploadArtifactFile(ctx, client, uploads[i], file); err != nil {
 					return nil, err
 				}
 			}

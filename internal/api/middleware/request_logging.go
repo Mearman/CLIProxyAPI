@@ -561,9 +561,9 @@ func decodeCapturedZstdRequestBodyWithLimit(raw []byte, limit int64) ([]byte, bo
 }
 
 // shouldLogRequest determines whether the request should be logged.
-// Management requests and repository bundle uploads may contain private data.
+// Management requests and multipart repository or Artifact uploads may contain private data.
 func shouldLogRequest(path string) bool {
-	if path == claudeconnectors.CloudBundlePath {
+	if path == claudeconnectors.CloudBundlePath || strings.HasPrefix(path, claudeconnectors.ArtifactMultipartPath+"/") {
 		return false
 	}
 	if strings.HasPrefix(path, "/v0/management") || strings.HasPrefix(path, "/v8/management") || strings.HasPrefix(path, "/management") {

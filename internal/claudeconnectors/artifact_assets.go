@@ -9,23 +9,9 @@ import (
 const artifactDeclarationWriteCapability = "claude.artifacts.capabilities.write"
 
 func artifactAssetUploadArgs(input map[string]json.RawMessage) (map[string]any, []artifactFile, error) {
-	params := make(map[string]any)
-	for key, raw := range input {
-		switch key {
-		case "files":
-			continue
-		case "slug", "shared_live", "artifact_title":
-		default:
-			return nil, nil, fmt.Errorf("unsupported Artifact asset argument %q", key)
-		}
-		value, err := artifactStringArgument(key, raw)
-		if err != nil {
-			return nil, nil, err
-		}
-		params[key] = value
-	}
-	if params["slug"] == nil {
-		return nil, nil, fmt.Errorf("Artifact asset upload requires a slug")
+	params, err := artifactAssetUploadParams(input)
+	if err != nil {
+		return nil, nil, err
 	}
 	files, err := decodeArtifactFiles(input["files"], true)
 	if err != nil {
@@ -35,6 +21,28 @@ func artifactAssetUploadArgs(input map[string]json.RawMessage) (map[string]any, 
 		return nil, nil, fmt.Errorf("provide at least one Artifact asset")
 	}
 	return params, files, nil
+}
+
+func artifactAssetUploadParams(input map[string]json.RawMessage) (map[string]any, error) {
+	params := make(map[string]any)
+	for key, raw := range input {
+		switch key {
+		case "files":
+			continue
+		case "slug", "shared_live", "artifact_title":
+		default:
+			return nil, fmt.Errorf("unsupported Artifact asset argument %q", key)
+		}
+		value, err := artifactStringArgument(key, raw)
+		if err != nil {
+			return nil, err
+		}
+		params[key] = value
+	}
+	if params["slug"] == nil {
+		return nil, fmt.Errorf("Artifact asset upload requires a slug")
+	}
+	return params, nil
 }
 
 func validateArtifactDeclaration(input map[string]json.RawMessage) error {

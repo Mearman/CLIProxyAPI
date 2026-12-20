@@ -111,6 +111,14 @@ func (s *Server) setupRoutes() {
 		v1.GET("/live/:call_id", s.codexLiveHandler.HandleSideband)
 	}
 
+	s.engine.POST(claudeconnectors.ArtifactMultipartPath+"/:operation", AuthMiddleware(s.accessManager), func(c *gin.Context) {
+		if !coreusage.IsNativeAccessProvider(c.GetString("accessProvider")) {
+			c.Status(http.StatusForbidden)
+			return
+		}
+		connectorGateway.ServeArtifactMultipart(c.Writer, c.Request, c.GetString("userApiKey"))
+	})
+
 	s.engine.POST(claudeconnectors.CloudBundlePath, AuthMiddleware(s.accessManager), func(c *gin.Context) {
 		if !coreusage.IsNativeAccessProvider(c.GetString("accessProvider")) {
 			c.Status(http.StatusForbidden)

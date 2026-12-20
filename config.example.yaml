@@ -217,6 +217,11 @@ access:
 # Use separate claude.cloud.sessions.message and claude.cloud.sessions.archive
 # grants to queue user text or archive an existing session.
 # Grant claude.cloud.environments.list to discover eligible environments.
+# Artifact upload routes under /v1/claude/artifacts/upload support up to 32 MiB
+# total in multipart file parts. Select create, publish, or assets and grant the
+# corresponding Artifact operation. Send arguments in the artifact JSON field
+# and name each upload part file.<relative path>. Use X-CLIProxy-Account when
+# more than one account is granted the operation.
 # Grant claude.account.skills.list to list account skill metadata.
 # Grant claude.account.skills.read separately to return an enabled skill's root manifest.
 # Grant claude.account.skills.files.read to list and read supporting files by byte range.

@@ -663,9 +663,16 @@ func TestManagementV8RequestsAreNotLogged(t *testing.T) {
 	}
 }
 
-func TestClaudeCloudBundleRequestIsExcludedFromRequestLogs(t *testing.T) {
-	if shouldLogRequest(claudeconnectors.CloudBundlePath) {
-		t.Fatal("repository upload would be captured by request logging")
+func TestClaudeMultipartUploadsAreExcludedFromRequestLogs(t *testing.T) {
+	for _, path := range []string{
+		claudeconnectors.CloudBundlePath,
+		claudeconnectors.ArtifactMultipartPath + "/create",
+		claudeconnectors.ArtifactMultipartPath + "/publish",
+		claudeconnectors.ArtifactMultipartPath + "/assets",
+	} {
+		if shouldLogRequest(path) {
+			t.Fatalf("private upload would be captured by request logging: %s", path)
+		}
 	}
 }
 
