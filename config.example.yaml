@@ -218,6 +218,8 @@ access:
 # Grant codex.apps.read to discover and call provider-authorized read-only app tools.
 # Use codex.apps.read/<tool-name> to grant an exact hosted read-only tool.
 # codex.account.workspace-messages grants read access to active workspace notices.
+# Grant codex.cloud.environments.list, codex.cloud.tasks.list, or
+# codex.cloud.tasks.read for legacy Codex Cloud inventory and task metadata.
 # Set an absolute path to the Codex CLI to enable these reads. CLIProxyAPI
 # starts the app server with ephemeral auth and does not create agent sessions.
 # The same granted tools are injected into native Claude Messages requests.

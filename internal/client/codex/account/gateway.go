@@ -46,9 +46,15 @@ var operations = []operation{
 	{"codex.apps.inspect", "installed_apps", "app/installed", "Read installed ChatGPT apps and their effective callable state", map[string]bool{"forceRefresh": true}},
 	{hostedReadGrant, "app_read_tools", listHostedReads, "Discover authorized read-only hosted app tools and their input schemas", nil},
 	{hostedReadGrant, "app_read_call", callHostedRead, "Call an authorized read-only hosted app tool by its discovered name", nil},
+	{"codex.cloud.environments.list", "codex_cloud_environments", codexCloudEnvironments, "List environments in the selected account's legacy Codex Cloud workspace", nil},
+	{"codex.cloud.tasks.list", "codex_cloud_tasks", codexCloudTasks, "List tasks in the selected account's legacy Codex Cloud workspace", nil},
+	{"codex.cloud.tasks.read", "codex_cloud_task", codexCloudTask, "Read task status and turn metadata from legacy Codex Cloud", nil},
 }
 
 func (op operation) inputSchema() json.RawMessage {
+	if schema := cloudReadSchema(op.method); schema != nil {
+		return schema
+	}
 	switch op.method {
 	case listHostedReads:
 		return json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"query":{"type":"string","maxLength":256}}}`)
@@ -63,6 +69,9 @@ func (op operation) inputSchema() json.RawMessage {
 }
 
 func (op operation) requestParams(args map[string]json.RawMessage) (any, error) {
+	if cloudReadSchema(op.method) != nil {
+		return cloudReadParams(op.method, args)
+	}
 	if op.method == listHostedReads || op.method == callHostedRead {
 		return hostedReadParams(op.method, args)
 	}
@@ -114,14 +123,15 @@ type target struct {
 }
 
 type Gateway struct {
-	manager *coreauth.Manager
-	config  func() *config.SDKConfig
-	query   func(context.Context, string, *coreauth.Auth, string, any) (json.RawMessage, error)
-	slots   chan struct{}
+	manager    *coreauth.Manager
+	config     func() *config.SDKConfig
+	query      func(context.Context, string, *coreauth.Auth, string, any) (json.RawMessage, error)
+	queryCloud func(context.Context, *config.SDKConfig, *coreauth.Auth, codexCloudRequest) (json.RawMessage, error)
+	slots      chan struct{}
 }
 
 func New(manager *coreauth.Manager, currentConfig func() *config.SDKConfig) *Gateway {
-	return &Gateway{manager: manager, config: currentConfig, query: queryAppServer, slots: make(chan struct{}, 4)}
+	return &Gateway{manager: manager, config: currentConfig, query: queryAppServer, queryCloud: queryCodexCloud, slots: make(chan struct{}, 4)}
 }
 
 func (g *Gateway) targets(cfg *config.SDKConfig, principal string) []target {
@@ -240,7 +250,18 @@ func (g *Gateway) callBound(ctx context.Context, principal, name string, args ma
 			}
 			params = read
 		}
-		result, err := g.query(ctx, cfg.CodexAccountAppServer, entry.credential, entry.operation.method, params)
+		var result json.RawMessage
+		if cloud, ok := params.(codexCloudRequest); ok {
+			if _, err := g.query(ctx, cfg.CodexAccountAppServer, entry.credential, "account/read", nil); err != nil {
+				return nil, err
+			}
+			if !g.hasTarget(principal, name, entry.credential.RegistrationEpoch) {
+				return nil, mcpgateway.ErrUnknownTool
+			}
+			result, err = g.queryCloud(ctx, cfg, entry.credential, cloud)
+		} else {
+			result, err = g.query(ctx, cfg.CodexAccountAppServer, entry.credential, entry.operation.method, params)
+		}
 		if err != nil {
 			return nil, err
 		}
