@@ -18,12 +18,15 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-const defaultStandardRealtimeModel = "gpt-realtime"
+const (
+	defaultStandardRealtimeModel = "gpt-realtime"
+	liveTranscriptionModel       = "gpt-live-transcribe"
+)
 
 // HandleRealtimeWebsocket dispatches a standard Realtime WebSocket or an existing call sideband.
 func (h *Handler) HandleRealtimeWebsocket(c *gin.Context) {
 	if strings.TrimSpace(c.Query("call_id")) != "" {
-		if c.Query("intent") == "transcription" {
+		if c.Query("intent") == "transcription" || strings.TrimSpace(c.Query("model")) == liveTranscriptionModel {
 			writeRealtimeError(c, http.StatusBadRequest, "Transcription does not accept a call ID", "invalid_request_error", "invalid_realtime_query")
 			return
 		}
@@ -45,20 +48,21 @@ func (h *Handler) HandleDirectWebsocket(c *gin.Context) {
 		return
 	}
 
-	transcription := c.Query("intent") == "transcription"
+	explicitTranscription := c.Query("intent") == "transcription"
 	requestedModel := strings.TrimSpace(c.Query("model"))
+	transcription := explicitTranscription || requestedModel == liveTranscriptionModel
 	tokenSession := clientSecretSession(c)
 	if transcription {
 		if _, isEphemeral := c.Get(ClientSecretPrincipalContextKey); isEphemeral || len(tokenSession) > 0 {
 			writeRealtimeError(c, http.StatusForbidden, "Realtime client secret is not valid for transcription", "invalid_request_error", "realtime_client_secret_scope_mismatch")
 			return
 		}
-		if c.Request.URL.Query().Has("model") {
+		if explicitTranscription && c.Request.URL.Query().Has("model") {
 			writeRealtimeError(c, http.StatusBadRequest, "Configure the transcription model with session.update", "invalid_request_error", "invalid_realtime_query")
 			return
 		}
 	}
-	if requestedModel == "" {
+	if requestedModel == "" || transcription {
 		requestedModel = defaultStandardRealtimeModel
 	}
 	selectionModel := codexRealtimeModel(requestedModel)

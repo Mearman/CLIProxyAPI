@@ -361,14 +361,16 @@ func TestRealtimeTranscriptionWebsocketUsesGrantedAccount(t *testing.T) {
 	}
 	headers := http.Header{"X-Probe-Principal": {"voice-client"}}
 	headers.Set(realtimeAccountHeader, "voice-b")
-	conn, _, err := websocket.DefaultDialer.DialContext(t.Context(), url+"&unused=discarded", headers)
-	if err != nil {
-		t.Fatalf("open transcription WebSocket: %v", err)
-	}
-	defer func() { _ = conn.Close() }()
-	request := <-requests
-	if request.URL.RawQuery != "intent=transcription" || request.Header.Get("Authorization") != "Bearer token-b" ||
-		request.Header.Get("ChatGPT-Account-Id") != "workspace-b" || request.Header.Get(realtimeAccountHeader) != "" {
-		t.Fatal("transcription handshake did not use the granted credential and provider intent")
+	for _, path := range []string{url + "&unused=discarded", strings.Replace(url, "intent=transcription", "model=gpt-live-transcribe", 1)} {
+		conn, _, err := websocket.DefaultDialer.DialContext(t.Context(), path, headers)
+		if err != nil {
+			t.Fatalf("open transcription WebSocket: %v", err)
+		}
+		_ = conn.Close()
+		request := <-requests
+		if request.URL.RawQuery != "intent=transcription" || request.Header.Get("Authorization") != "Bearer token-b" ||
+			request.Header.Get("ChatGPT-Account-Id") != "workspace-b" || request.Header.Get(realtimeAccountHeader) != "" {
+			t.Fatal("transcription handshake did not use the granted credential and provider intent")
+		}
 	}
 }
