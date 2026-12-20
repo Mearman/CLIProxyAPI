@@ -30,6 +30,11 @@ var accountToolsCatalog = []accountTool{
 	{grant: "claude.cloud.sessions.message", name: "claude_cloud_session_message", description: "Queue a user text message in a Claude Code cloud session", cloud: cloudSessionMessage},
 	{grant: "claude.cloud.sessions.archive", name: "claude_cloud_session_archive", description: "Archive a Claude Code cloud session", cloud: cloudSessionArchive},
 	{grant: "claude.cloud.environments.list", name: "claude_cloud_environments", description: "List cloud environments in the selected Claude workspace", cloud: cloudEnvironmentList},
+	{grant: "claude.cloud.environments.read", name: "claude_cloud_environment", description: "Read the selected Claude cloud environment and its network and package configuration", cloud: cloudEnvironmentDetail},
+	{grant: "claude.cloud.environments.create", name: "claude_cloud_environment_create", description: "Create an account-private Claude cloud environment", cloud: cloudEnvironmentCreate},
+	{grant: "claude.cloud.environments.update", name: "claude_cloud_environment_update", description: "Update the name, description, networking, or packages of a Claude cloud environment", cloud: cloudEnvironmentUpdate},
+	{grant: "claude.cloud.environments.archive", name: "claude_cloud_environment_archive", description: "Archive a Claude cloud environment", cloud: cloudEnvironmentArchive},
+	{grant: "claude.cloud.environments.delete", name: "claude_cloud_environment_delete", description: "Permanently delete a Claude cloud environment", cloud: cloudEnvironmentDelete},
 	{grant: "claude.cloud.sessions.create", name: "claude_cloud_session_create", description: "Start a new Claude Code session on a selected environment with a user prompt", cloud: cloudSessionCreate},
 }
 

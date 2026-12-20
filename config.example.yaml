@@ -208,6 +208,9 @@ access:
 # Use separate claude.cloud.sessions.message and claude.cloud.sessions.archive
 # grants to queue user text or archive an existing session.
 # Grant claude.cloud.environments.list to discover eligible environments.
+# Grant claude.cloud.environments.read for environment configuration.
+# Grant claude.cloud.environments.create, claude.cloud.environments.update,
+# claude.cloud.environments.archive, and claude.cloud.environments.delete separately.
 # Grant claude.cloud.sessions.create to start a session in a selected environment.
 # Codex account reads are available through /v1/codex/account/mcp with the
 # codex.account.profile, codex.account.limits, or codex.account.usage grants.

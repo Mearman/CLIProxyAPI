@@ -13,9 +13,9 @@ import (
 
 func accountToolAnnotations(operation cloudOperation) json.RawMessage {
 	switch operation {
-	case cloudSessionMessage, cloudSessionCreate:
+	case cloudSessionMessage, cloudSessionCreate, cloudEnvironmentCreate:
 		return json.RawMessage(`{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":true}`)
-	case cloudSessionArchive:
+	case cloudSessionArchive, cloudEnvironmentUpdate, cloudEnvironmentArchive, cloudEnvironmentDelete:
 		return json.RawMessage(`{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":true}`)
 	default:
 		return json.RawMessage(`{"readOnlyHint":true,"destructiveHint":false}`)
