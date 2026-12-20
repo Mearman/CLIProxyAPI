@@ -21,6 +21,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/klauspost/compress/zstd"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/claudeconnectors"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/clienterror"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
@@ -659,6 +660,12 @@ func TestManagementV8RequestsAreNotLogged(t *testing.T) {
 		if shouldLogRequest(path) {
 			t.Errorf("management config request would be logged: %s", path)
 		}
+	}
+}
+
+func TestClaudeCloudBundleRequestIsExcludedFromRequestLogs(t *testing.T) {
+	if shouldLogRequest(claudeconnectors.CloudBundlePath) {
+		t.Fatal("repository upload would be captured by request logging")
 	}
 }
 

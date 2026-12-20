@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"fmt"
+	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -153,4 +155,45 @@ func (g *Gateway) authorizedTargetAccount(principal string, entry target) (*core
 		}
 	}
 	return nil, ""
+}
+
+func (g *Gateway) accountTarget(principal, requested, capability string) (target, bool) {
+	policy := capabilityPolicy(g.config(), principal)
+	if policy == nil || policy.legacy || g.manager == nil {
+		return target{}, false
+	}
+	var chosen target
+	for alias, capabilities := range policy.grants {
+		if alias == "" || (requested != "" && alias != requested) ||
+			!slices.Contains(capabilities, capability) {
+			continue
+		}
+		account := policy.aliases[alias]
+		auth, found := g.manager.GetByID(account.CredentialID)
+		token := tokenOf(auth)
+		if !found || token == "" || !oauthcapabilities.Matches(account, auth) {
+			continue
+		}
+		if chosen.alias != "" {
+			return target{}, false
+		}
+		chosen = target{
+			authID:       auth.ID,
+			epoch:        auth.RegistrationEpoch,
+			alias:        alias,
+			accountLogin: artifactIdentity(auth, token),
+			accountTool:  accountTool{grant: capability},
+		}
+	}
+	return chosen, chosen.alias != ""
+}
+
+func accountOriginAllowed(r *http.Request) bool {
+	origins := r.Header.Values("Origin")
+	if len(origins) == 0 {
+		return true
+	}
+	origin, err := url.Parse(origins[0])
+	return len(origins) == 1 && err == nil && origin.User == nil &&
+		(origin.Scheme == "http" || origin.Scheme == "https") && strings.EqualFold(origin.Host, r.Host)
 }

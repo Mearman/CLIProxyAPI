@@ -7,12 +7,10 @@ import (
 	"net/http"
 	"net/url"
 	"runtime"
-	"slices"
 	"strings"
 
 	"github.com/MoeForge/moego/json"
 	"github.com/gorilla/websocket"
-	"github.com/router-for-me/CLIProxyAPI/v8/internal/oauthcapabilities"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/proxyutil"
 )
@@ -49,11 +47,11 @@ func (g *Gateway) ServeVoice(w http.ResponseWriter, r *http.Request, principal s
 	deny := func() {
 		http.Error(w, "Claude speech account is unavailable or not granted", http.StatusForbidden)
 	}
-	if len(r.Header.Values("X-CLIProxy-Account")) > 1 || !voiceOriginAllowed(r) {
+	if len(r.Header.Values("X-CLIProxy-Account")) > 1 || !accountOriginAllowed(r) {
 		deny()
 		return
 	}
-	entry, ok := g.voiceTarget(principal, strings.TrimSpace(r.Header.Get("X-CLIProxy-Account")))
+	entry, ok := g.accountTarget(principal, strings.TrimSpace(r.Header.Get("X-CLIProxy-Account")), voiceCapability)
 	if !ok {
 		deny()
 		return
@@ -119,47 +117,6 @@ func (g *Gateway) ServeVoice(w http.ResponseWriter, r *http.Request, principal s
 	}
 	defer func() { _ = downstream.Close() }()
 	relayVoice(ctx, downstream, upstream, stillAuthorized)
-}
-
-func (g *Gateway) voiceTarget(principal, requested string) (target, bool) {
-	policy := capabilityPolicy(g.config(), principal)
-	if policy == nil || policy.legacy || g.manager == nil {
-		return target{}, false
-	}
-	var chosen target
-	for alias, capabilities := range policy.grants {
-		if alias == "" || (requested != "" && alias != requested) ||
-			!slices.Contains(capabilities, voiceCapability) {
-			continue
-		}
-		account := policy.aliases[alias]
-		auth, found := g.manager.GetByID(account.CredentialID)
-		token := tokenOf(auth)
-		if !found || token == "" || !oauthcapabilities.Matches(account, auth) {
-			continue
-		}
-		if chosen.alias != "" {
-			return target{}, false
-		}
-		chosen = target{
-			authID:       auth.ID,
-			epoch:        auth.RegistrationEpoch,
-			alias:        alias,
-			accountLogin: artifactIdentity(auth, token),
-			accountTool:  accountTool{grant: voiceCapability},
-		}
-	}
-	return chosen, chosen.alias != ""
-}
-
-func voiceOriginAllowed(r *http.Request) bool {
-	origins := r.Header.Values("Origin")
-	if len(origins) == 0 {
-		return true
-	}
-	origin, err := url.Parse(origins[0])
-	return len(origins) == 1 && err == nil && origin.User == nil &&
-		(origin.Scheme == "http" || origin.Scheme == "https") && strings.EqualFold(origin.Host, r.Host)
 }
 
 func validVoiceKeyterms(keyterms string) bool {

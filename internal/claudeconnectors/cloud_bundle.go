@@ -16,10 +16,12 @@ import (
 )
 
 const (
-	cloudPolicyURL      = "https://api.anthropic.com/api/claude_code/policy_limits"
-	cloudFilesURL       = "https://api.anthropic.com/v1/files"
-	cloudBundleFilename = "_source_seed.bundle"
-	maxCloudBundleBytes = 512 << 10
+	cloudPolicyURL            = "https://api.anthropic.com/api/claude_code/policy_limits"
+	cloudFilesURL             = "https://api.anthropic.com/v1/files"
+	cloudBundleFilename       = "_source_seed.bundle"
+	maxInlineCloudBundleBytes = 512 << 10
+	maxCloudBundleBytes       = 100_000_000 - 1
+	cloudBundleCapability     = "claude.cloud.sessions.create_from_bundle"
 )
 
 var cloudBundleLaunchSchema = json.RawMessage(
@@ -27,18 +29,21 @@ var cloudBundleLaunchSchema = json.RawMessage(
 
 func decodeCloudBundle(raw json.RawMessage) ([]byte, error) {
 	var encoded string
-	if json.Unmarshal(raw, &encoded) != nil || len(encoded) > base64.StdEncoding.EncodedLen(maxCloudBundleBytes) {
+	if json.Unmarshal(raw, &encoded) != nil || len(encoded) > base64.StdEncoding.EncodedLen(maxInlineCloudBundleBytes) {
 		return nil, fmt.Errorf("Claude cloud requires a base64 Git bundle of up to 512 KiB")
 	}
 	bundle, err := base64.StdEncoding.DecodeString(encoded)
-	if err != nil || len(bundle) > maxCloudBundleBytes ||
-		(!bytes.HasPrefix(bundle, []byte("# v2 git bundle\n")) && !bytes.HasPrefix(bundle, []byte("# v3 git bundle\n"))) {
+	if err != nil || len(bundle) > maxInlineCloudBundleBytes || !hasCloudBundleHeader(bundle) {
 		return nil, fmt.Errorf("Claude cloud requires a v2 or v3 Git bundle of up to 512 KiB")
 	}
 	return bundle, nil
 }
 
-func stageCloudBundle(ctx context.Context, client *http.Client, token string, profile claudeauth.OAuthProfile, environment string, bundle []byte, stillAuthorized func() bool) (string, error) {
+func hasCloudBundleHeader(header []byte) bool {
+	return bytes.HasPrefix(header, []byte("# v2 git bundle\n")) || bytes.HasPrefix(header, []byte("# v3 git bundle\n"))
+}
+
+func stageCloudBundle(ctx context.Context, client *http.Client, token string, profile claudeauth.OAuthProfile, environment string, bundle io.Reader, size int64, stillAuthorized func() bool) (string, error) {
 	// Claude Code checks organization compliance before uploading repository data.
 	raw, err := fetchSubscriptionJSON(ctx, client, token, cloudPolicyURL)
 	if err != nil {
@@ -65,36 +70,35 @@ func stageCloudBundle(ctx context.Context, client *http.Client, token string, pr
 	if !stillAuthorized() {
 		return "", fmt.Errorf("Claude cloud access was revoked")
 	}
-	return uploadCloudBundle(ctx, client, token, profile.Organization.UUID, bundle)
+	return uploadCloudBundle(ctx, client, token, profile.Organization.UUID, bundle, size)
 }
 
-func uploadCloudBundle(ctx context.Context, client *http.Client, token, organization string, bundle []byte) (string, error) {
+func uploadCloudBundle(ctx context.Context, client *http.Client, token, organization string, bundle io.Reader, size int64) (string, error) {
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)
 	headers := make(textproto.MIMEHeader)
 	headers.Set("Content-Disposition", fmt.Sprintf("form-data; name=%q; filename=%q", "file", cloudBundleFilename))
 	headers.Set("Content-Type", "application/octet-stream")
-	part, err := form.CreatePart(headers)
-	if err != nil {
+	if _, err := form.CreatePart(headers); err != nil {
 		return "", err
 	}
-	if _, err = part.Write(bundle); err != nil {
-		return "", err
-	}
-	if err = form.WriteField("purpose", "user_data"); err != nil {
+	prefix := append([]byte(nil), body.Bytes()...)
+	body.Reset()
+	if err := form.WriteField("purpose", "user_data"); err != nil {
 		return "", err
 	}
 	// The worker loads the bundle asynchronously. Expiry also covers ambiguous launch failures.
-	if err = form.WriteField("expires_in_seconds", "3600"); err != nil {
+	if err := form.WriteField("expires_in_seconds", "3600"); err != nil {
 		return "", err
 	}
-	if err = form.Close(); err != nil {
+	if err := form.Close(); err != nil {
 		return "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cloudFilesURL, &body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cloudFilesURL, io.MultiReader(bytes.NewReader(prefix), bundle, &body))
 	if err != nil {
 		return "", err
 	}
+	req.ContentLength = int64(len(prefix)+body.Len()) + size
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", form.FormDataContentType())
@@ -116,7 +120,7 @@ func uploadCloudBundle(ctx context.Context, client *http.Client, token, organiza
 	doc := ojson.ParseBytes(raw)
 	id := doc.Get("id").String()
 	if !validCloudResourceID(id, "file_") || doc.Get("filename").String() != cloudBundleFilename ||
-		doc.Get("mime_type").String() != "application/octet-stream" || doc.Get("size_bytes").Int() != int64(len(bundle)) ||
+		doc.Get("mime_type").String() != "application/octet-stream" || doc.Get("size_bytes").Int() != size ||
 		doc.Get("expires_at").String() == "" {
 		return "", fmt.Errorf("Claude did not confirm the uploaded Git bundle")
 	}

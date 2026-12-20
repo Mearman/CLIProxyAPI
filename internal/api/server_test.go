@@ -809,6 +809,27 @@ func TestClaudeVoiceRouteRequiresAccountGrant(t *testing.T) {
 	}
 }
 
+func TestClaudeCloudBundleRouteRequiresAccountGrant(t *testing.T) {
+	server := newTestServer(t)
+	for _, test := range []struct {
+		key  string
+		want int
+	}{
+		{"", http.StatusUnauthorized},
+		{"test-key", http.StatusForbidden},
+	} {
+		req := httptest.NewRequest(http.MethodPost, claudeconnectors.CloudBundlePath, nil)
+		if test.key != "" {
+			req.Header.Set("Authorization", "Bearer "+test.key)
+		}
+		rec := httptest.NewRecorder()
+		server.engine.ServeHTTP(rec, req)
+		if rec.Code != test.want {
+			t.Fatalf("Claude cloud bundle route returned HTTP %d, want %d", rec.Code, test.want)
+		}
+	}
+}
+
 func TestCodexLiveRoutesRequireAuthAndAreRegistered(t *testing.T) {
 	server := newTestServer(t)
 
