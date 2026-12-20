@@ -108,3 +108,29 @@ func TestAppRPCRejectsRefreshAndOmitsUnneededParams(t *testing.T) {
 		t.Fatal("incorrect app-server message or refresh handling")
 	}
 }
+
+func TestCodexAppDiscoveryRestrictsProviderParameters(t *testing.T) {
+	var op operation
+	for _, candidate := range operations {
+		if candidate.method == listAppsMethod {
+			op = candidate
+		}
+	}
+	got, err := op.requestParams(map[string]json.RawMessage{
+		"cursor": json.RawMessage(`"page-next"`), "limit": json.RawMessage(`25`),
+	})
+	params, ok := got.(map[string]any)
+	if err != nil || !ok || params["cursor"] != "page-next" || params["limit"] != 25 || params["forceRefetch"] != true {
+		t.Fatalf("app listing arguments = %v, %v", got, err)
+	}
+	for _, args := range []map[string]json.RawMessage{
+		{"threadId": json.RawMessage(`"other-thread"`)},
+		{"forceRefetch": json.RawMessage(`false`)},
+		{"cursor": json.RawMessage(`null`)},
+		{"limit": json.RawMessage(`101`)},
+	} {
+		if _, err := op.requestParams(args); err == nil {
+			t.Fatalf("accepted invalid app listing arguments %v", args)
+		}
+	}
+}

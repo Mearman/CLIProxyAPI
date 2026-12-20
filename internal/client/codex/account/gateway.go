@@ -27,10 +27,49 @@ type operation struct {
 	params      any
 }
 
+const listAppsMethod = "app/list"
+
 var operations = []operation{
 	{"codex.account.profile", "account_profile", "account/read", "Read the ChatGPT account profile and plan", map[string]bool{"refreshToken": false}},
 	{"codex.account.limits", "account_limits", "account/rateLimits/read", "Read Codex rate-limit windows and available credits", nil},
 	{"codex.account.usage", "account_usage", "account/usage/read", "Read ChatGPT account token usage and daily buckets", nil},
+	{"codex.apps.discover", "list_apps", listAppsMethod, "Discover ChatGPT app metadata, availability, and enabled state", nil},
+}
+
+func (op operation) inputSchema() json.RawMessage {
+	if op.method == listAppsMethod {
+		return json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"cursor":{"type":"string","description":"Page cursor returned for this account","maxLength":4096},"limit":{"type":"integer","minimum":1,"maximum":100,"default":50}}}`)
+	}
+	return json.RawMessage(`{"type":"object","additionalProperties":false}`)
+}
+
+func (op operation) requestParams(args map[string]json.RawMessage) (any, error) {
+	if op.method != listAppsMethod {
+		if len(args) != 0 {
+			return nil, fmt.Errorf("Codex account tool does not accept arguments")
+		}
+		return op.params, nil
+	}
+	params := map[string]any{"limit": 50, "forceRefetch": true}
+	for name, value := range args {
+		switch name {
+		case "cursor":
+			var cursor string
+			if err := json.Unmarshal(value, &cursor); err != nil || cursor == "" || len(cursor) > 4096 {
+				return nil, fmt.Errorf("invalid Codex app page cursor")
+			}
+			params["cursor"] = cursor
+		case "limit":
+			var limit int
+			if err := json.Unmarshal(value, &limit); err != nil || limit < 1 || limit > 100 {
+				return nil, fmt.Errorf("invalid Codex app page limit")
+			}
+			params["limit"] = limit
+		default:
+			return nil, fmt.Errorf("unknown Codex app listing argument")
+		}
+	}
+	return params, nil
 }
 
 type target struct {
@@ -74,7 +113,7 @@ func (g *Gateway) targets(cfg *config.SDKConfig, principal string) []target {
 				targets = append(targets, target{tool: mcpgateway.Tool{
 					Name:        fmt.Sprintf("codex_%x_%s", key[:8], op.name),
 					Description: fmt.Sprintf("%s for account %s.", op.description, alias),
-					InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false}`),
+					InputSchema: op.inputSchema(),
 					Annotations: json.RawMessage(`{"readOnlyHint":true,"destructiveHint":false}`),
 				}, operation: op, credential: credential})
 			}
@@ -101,9 +140,6 @@ func (g *Gateway) ServeClient(w http.ResponseWriter, r *http.Request, principal 
 }
 
 func (g *Gateway) call(ctx context.Context, principal, name string, args map[string]json.RawMessage) (json.RawMessage, error) {
-	if len(args) != 0 {
-		return nil, fmt.Errorf("Codex account tools do not accept arguments")
-	}
 	select {
 	case g.slots <- struct{}{}:
 		defer func() { <-g.slots }()
@@ -115,7 +151,11 @@ func (g *Gateway) call(ctx context.Context, principal, name string, args map[str
 		if entry.tool.Name != name {
 			continue
 		}
-		result, err := g.query(ctx, cfg.CodexAccountAppServer, entry.credential, entry.operation.method, entry.operation.params)
+		params, err := entry.operation.requestParams(args)
+		if err != nil {
+			return nil, err
+		}
+		result, err := g.query(ctx, cfg.CodexAccountAppServer, entry.credential, entry.operation.method, params)
 		if err != nil {
 			return nil, err
 		}

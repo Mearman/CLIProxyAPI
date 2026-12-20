@@ -193,6 +193,7 @@ access:
 # claude.connectors grants all unattended connector operations on that account.
 # Codex account reads are available through /v1/codex/account/mcp with the
 # codex.account.profile, codex.account.limits, or codex.account.usage grants.
+# Grant codex.apps.discover to list the account's ChatGPT apps on the same endpoint.
 # Set an absolute path to the Codex CLI to enable these reads. CLIProxyAPI
 # starts the app server with ephemeral auth and does not create agent sessions.
 # codex-account-app-server: "/usr/local/bin/codex"
