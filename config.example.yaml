@@ -188,6 +188,9 @@ access:
 #     accounts:
 #       team: [claude.artifacts.read]
 # claude.artifacts.inspect adds tools the Artifact service advertises as read-only.
+# Use claude.artifacts.inspect/read_comments to grant only comment reads.
+# Grant claude.artifacts.comments.reply or claude.artifacts.comments.resolve
+# for individual mutations on threads already activated for Claude upstream.
 # Add claude.artifacts.create to allow creation from a template on a selected account.
 # Add claude.artifacts.create-content to create a new private Artifact from HTML.
 # Use claude.connectors/<connector-id>/<tool-name> to grant specific connector operations.

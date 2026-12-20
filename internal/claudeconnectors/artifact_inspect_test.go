@@ -43,7 +43,7 @@ func TestArtifactInspectionRequiresCurrentReadOnlyAnnotation(t *testing.T) {
 			status = http.StatusAccepted
 		case "tools/list":
 			body = `{"jsonrpc":"2.0","id":1,"result":{"tools":[
-				{"name":"list_artifacts","inputSchema":{"type":"object"}},
+				{"name":"list_artifacts","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}},
 				{"name":"inspect_types","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":` + hint + `}},
 				{"name":"create_from_type","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":false}},
 				{"name":"delete_artifact","inputSchema":{"type":"object"},"annotations":{"destructiveHint":true}},
@@ -58,9 +58,14 @@ func TestArtifactInspectionRequiresCurrentReadOnlyAnnotation(t *testing.T) {
 		}
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
 	})
-	if entries := g.tools(ctx, "reader"); len(entries) != 1 || entries[0].upstreamName != "list_artifacts" {
+	reads := g.tools(ctx, "reader")
+	if len(reads) != 1 || reads[0].upstreamName != "list_artifacts" {
 		t.Fatal("existing read grants changed scope")
 	}
+	if _, err := g.invoke(ctx, "reader", reads[0], nil); err != nil || lastCall != "list_artifacts" {
+		t.Fatalf("read-only provider annotation prevented an existing Artifact read: %v", err)
+	}
+	calls = 0
 	inspect := g.tools(ctx, "inspector")
 	if len(inspect) != 1 || inspect[0].upstreamName != "inspect_types" {
 		t.Fatal("inspection grant exposed a tool without an unambiguous read-only hint")

@@ -73,9 +73,23 @@ func (a accountGrant) discoversConnectors() bool {
 	})
 }
 
+func (a accountGrant) discoversArtifacts() bool {
+	return slices.ContainsFunc(a.allowed, func(capability string) bool {
+		switch capability {
+		case "claude.artifacts.read", "claude.artifacts.edit", "claude.artifacts.create",
+			artifactCreateContentCapability, artifactInspectCapability,
+			artifactCommentReplyCapability, artifactCommentResolveCapability:
+			return true
+		default:
+			return strings.HasPrefix(capability, artifactInspectCapability+"/")
+		}
+	})
+}
+
 func (a accountGrant) allows(capability string) bool {
 	return slices.Contains(a.allowed, capability) ||
-		(strings.HasPrefix(capability, "claude.connectors/") && slices.Contains(a.allowed, "claude.connectors"))
+		(strings.HasPrefix(capability, "claude.connectors/") && slices.Contains(a.allowed, "claude.connectors")) ||
+		(strings.HasPrefix(capability, artifactInspectCapability+"/") && slices.Contains(a.allowed, artifactInspectCapability))
 }
 
 func (t target) capability() string {
@@ -88,7 +102,7 @@ func (t target) capability() string {
 	if capability := artifactBuiltinCapability(t.upstreamName); capability != "" {
 		return capability
 	}
-	return artifactInspectCapability
+	return artifactInspectCapability + "/" + t.upstreamName
 }
 
 func (t target) forAlias(alias string) target {

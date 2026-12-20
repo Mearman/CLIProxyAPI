@@ -20,9 +20,11 @@ func artifactIdentity(auth *coreauth.Auth, token string) [32]byte {
 }
 
 const (
-	artifactInspectCapability       = "claude.artifacts.inspect"
-	artifactCreateContentCapability = "claude.artifacts.create-content"
-	privateArtifactInputSchema      = `{"type":"object","required":["content"],"additionalProperties":false,"properties":{"content":{"type":"string","minLength":1,"description":"HTML content for a new private Artifact"},"title":{"type":"string","description":"Title of the new Artifact"}}}`
+	artifactInspectCapability        = "claude.artifacts.inspect"
+	artifactCommentReplyCapability   = "claude.artifacts.comments.reply"
+	artifactCommentResolveCapability = "claude.artifacts.comments.resolve"
+	artifactCreateContentCapability  = "claude.artifacts.create-content"
+	privateArtifactInputSchema       = `{"type":"object","required":["content"],"additionalProperties":false,"properties":{"content":{"type":"string","minLength":1,"description":"HTML content for a new private Artifact"},"title":{"type":"string","description":"Title of the new Artifact"}}}`
 )
 
 func artifactBuiltinCapability(name string) string {
@@ -35,6 +37,17 @@ func artifactBuiltinCapability(name string) string {
 		return "claude.artifacts.create"
 	case "publish_version":
 		return artifactCreateContentCapability
+	default:
+		return artifactCollaborationCapability(name)
+	}
+}
+
+func artifactCollaborationCapability(name string) string {
+	switch name {
+	case "reply_comment", "reply_shared_comment":
+		return artifactCommentReplyCapability
+	case "resolve_comment":
+		return artifactCommentResolveCapability
 	default:
 		return ""
 	}
@@ -82,5 +95,5 @@ func validateArtifactCall(name string, arguments map[string]json.RawMessage) err
 			return fmt.Errorf("editing an existing Claude Artifact requires a base version and at least one edit")
 		}
 	}
-	return nil
+	return validateArtifactCollaborationCall(name, arguments)
 }

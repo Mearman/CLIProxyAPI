@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/MoeForge/moego/json"
+	"github.com/MoeForge/moego/ojson"
 	codexaccount "github.com/router-for-me/CLIProxyAPI/v8/internal/client/codex/account"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/mcpgateway"
@@ -119,7 +120,7 @@ func (g *Gateway) tools(ctx context.Context, principal string) []target {
 					results[i] = append(results[i], accountReadTarget(auth, read).forAlias(account.alias))
 				}
 			}
-			artifacts = artifacts || account.allows("claude.artifacts.read") || account.allows("claude.artifacts.edit") || account.allows("claude.artifacts.create") || account.allows(artifactCreateContentCapability) || account.allows(artifactInspectCapability)
+			artifacts = artifacts || account.discoversArtifacts()
 			connectors = connectors || account.discoversConnectors()
 		}
 		if !artifacts && !connectors {
@@ -203,9 +204,16 @@ func (g *Gateway) accountTools(ctx context.Context, auth *coreauth.Auth, token s
 }
 
 func namedTarget(auth *coreauth.Auth, connectorID, label string, entry tool, artifact bool) target {
-	if artifact && entry.Name == "publish_version" {
-		entry.Description = "Create a new private Claude Artifact from HTML content."
-		entry.InputSchema = json.RawMessage(privateArtifactInputSchema)
+	if artifact {
+		switch entry.Name {
+		case "publish_version":
+			entry.Description = "Create a new private Claude Artifact from HTML content."
+			entry.InputSchema = json.RawMessage(privateArtifactInputSchema)
+		case "reply_comment", "reply_shared_comment", "resolve_comment":
+			doc := ojson.NewDoc(entry.InputSchema)
+			_ = doc.Delete("properties.asked_in")
+			entry.InputSchema = json.RawMessage(doc.Bytes())
+		}
 	}
 	exposed := entry
 	// Artifact targets use the empty connector ID. Real connectors require a nonempty ID.
@@ -328,7 +336,7 @@ func (g *Gateway) invoke(ctx context.Context, principal string, entry target, ar
 		}
 	}
 	if err := s.initialize(ctx, client, token); err == nil {
-		if entry.artifact && entry.capability() == artifactInspectCapability {
+		if entry.artifact && artifactBuiltinCapability(entry.upstreamName) == "" {
 			current, errList := s.listTools(ctx, client, token)
 			if errList != nil || !slices.ContainsFunc(current, func(candidate tool) bool {
 				return candidate.Name == entry.upstreamName && artifactInspectTool(candidate)
