@@ -203,6 +203,9 @@ access:
 # claude.connectors grants all unattended connector operations on that account.
 # Grant claude.account.profile or claude.account.usage for subscription reads
 # in native Messages or through /v1/claude/connectors/mcp.
+# Grant claude.artifacts.assets.copy to copy assets or eligible served files
+# between Artifacts accessible through the selected account. Grant
+# claude.artifacts.assets.delete to remove an asset by its opaque ID.
 # Grant claude.artifacts.files.import on a destination account to copy selected
 # files into an exact private Artifact version. The same client also needs
 # claude.artifacts.read on the distinct source account.

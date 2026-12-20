@@ -78,7 +78,8 @@ func (a accountGrant) discoversArtifacts() bool {
 		switch capability {
 		case "claude.artifacts.read", "claude.artifacts.edit", "claude.artifacts.create",
 			artifactCreateContentCapability, artifactFilesCreateCapability, artifactFilesUpdateCapability, artifactFileCopyCapability,
-			artifactAssetsUploadCapability, artifactDeclarationWriteCapability, artifactInspectCapability,
+			artifactAssetsUploadCapability, artifactAssetsCopyCapability, artifactAssetsDeleteCapability,
+			artifactDeclarationWriteCapability, artifactInspectCapability,
 			artifactCommentReplyCapability, artifactCommentResolveCapability:
 			return true
 		default:

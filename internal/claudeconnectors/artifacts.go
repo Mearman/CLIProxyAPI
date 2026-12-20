@@ -47,6 +47,10 @@ func artifactBuiltinCapability(name string) string {
 		return artifactFileCopyCapability
 	case artifactUploadAssetsTool:
 		return artifactAssetsUploadCapability
+	case artifactCopyAssetsTool:
+		return artifactAssetsCopyCapability
+	case artifactDeleteAssetTool:
+		return artifactAssetsDeleteCapability
 	case "declare_capabilities":
 		return artifactDeclarationWriteCapability
 	default:
@@ -106,6 +110,9 @@ func validateArtifactCall(name string, arguments map[string]json.RawMessage) err
 	}
 	if name == "copy_file" {
 		return validateArtifactFileCopy(arguments)
+	}
+	if name == artifactCopyAssetsTool || name == artifactDeleteAssetTool {
+		return validateArtifactAssetMutation(name, arguments)
 	}
 	if name == "edit_version" {
 		var edits []json.RawMessage
