@@ -21,6 +21,7 @@ type claudeStreamBlock struct {
 	thinking             strings.Builder
 	signature            strings.Builder
 	input                strings.Builder
+	citations            [][]byte
 	textInitialized      bool
 	thinkingInitialized  bool
 	signatureInitialized bool
@@ -124,6 +125,13 @@ func (a *ClaudeContentStream) observeBlockDelta(root ojson.Result) {
 			block.input.WriteString(suffix)
 			block.hasInputDelta = true
 		}
+	case "citations_delta":
+		citation := delta.Get("citation")
+		if citation.IsObject() && a.reserveBytes(len(citation.Raw)) {
+			block.citations = append(block.citations, []byte(citation.Raw))
+		} else {
+			a.abandon()
+		}
 	default:
 		a.abandon()
 	}
@@ -188,7 +196,7 @@ func (a *ClaudeContentStream) Content() ([]byte, bool) {
 			a.abandon()
 			return nil, false
 		}
-		if !block.textInitialized && !block.thinkingInitialized && !block.signatureInitialized && !block.hasInputDelta {
+		if !block.textInitialized && !block.thinkingInitialized && !block.signatureInitialized && !block.hasInputDelta && len(block.citations) == 0 {
 			parts = append(parts, block.raw)
 			continue
 		}
@@ -205,6 +213,11 @@ func (a *ClaudeContentStream) Content() ([]byte, bool) {
 		}
 		if errSet == nil && block.hasInputDelta {
 			errSet = blockDoc.SetRawBytes("input", []byte(block.input.String()))
+		}
+		for _, citation := range block.citations {
+			if errSet == nil {
+				errSet = blockDoc.SetRawBytes("citations.-1", citation)
+			}
 		}
 		if errSet != nil {
 			a.abandon()
