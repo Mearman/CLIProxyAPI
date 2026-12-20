@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/MoeForge/moego/json"
+	codexaccount "github.com/router-for-me/CLIProxyAPI/v8/internal/client/codex/account"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/mcpgateway"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
@@ -45,12 +46,13 @@ type accountCatalog struct {
 }
 
 type Gateway struct {
-	manager  *coreauth.Manager
-	config   func() *config.SDKConfig
-	client   *http.Client
-	mu       sync.Mutex
-	mixed    map[[32]byte]mixedTurn
-	catalogs map[string]accountCatalog
+	CodexAccounts *codexaccount.Gateway
+	manager       *coreauth.Manager
+	config        func() *config.SDKConfig
+	client        *http.Client
+	mu            sync.Mutex
+	mixed         map[[32]byte]mixedTurn
+	catalogs      map[string]accountCatalog
 }
 
 func New(manager *coreauth.Manager, currentConfig func() *config.SDKConfig) *Gateway {
@@ -91,12 +93,12 @@ func tokenOf(auth *coreauth.Auth) string {
 }
 
 func (g *Gateway) tools(ctx context.Context, principal string) []target {
-	auths := g.manager.List()
 	cfg := g.config()
 	policy := capabilityPolicy(cfg, principal)
 	if policy == nil {
 		return nil
 	}
+	auths := g.manager.List()
 	group, ctx := errgroup.WithContext(ctx)
 	group.SetLimit(6)
 	results := make([][]target, len(auths))

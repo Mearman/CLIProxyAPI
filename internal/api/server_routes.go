@@ -63,8 +63,9 @@ func (s *Server) setupRoutes() {
 	geminiHandlers := gemini.NewGeminiAPIHandler(s.handlers)
 	claudeCodeHandlers := claude.NewClaudeCodeAPIHandler(s.handlers)
 	connectorGateway := claudeconnectors.New(s.handlers.AuthManager, s.handlers.CurrentConfig)
-	claudeCodeHandlers.OAuthConnectors = connectorGateway
 	codexAccountGateway := codexaccount.New(s.handlers.AuthManager, s.handlers.CurrentConfig)
+	connectorGateway.CodexAccounts = codexAccountGateway
+	claudeCodeHandlers.OAuthConnectors = connectorGateway
 	openaiResponsesHandlers := openai.NewOpenAIResponsesAPIHandler(s.handlers)
 	openaiResponsesHandlers.AccessManager = s.accessManager
 	s.codexLiveHandler = codexlive.NewHandler(s.handlers.AuthManager, s.cfg)

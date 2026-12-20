@@ -106,11 +106,12 @@ func TestLocalArtifactsKeepReadsAndEditsOnTheSelectedAccount(t *testing.T) {
 	if local == nil || len(local.targets) != 6 {
 		t.Fatalf("expected three allowed tools per available account, got %s", ojson.GetBytes(prepared, "tools").Raw)
 	}
+	advertised := gateway.tools(ctx, "allowed")
 	call := func(account, operation string, args map[string]any) ojson.Result {
 		t.Helper()
 		var name string
-		for _, entry := range local.targets {
-			if entry.authID == account && entry.upstreamName == operation {
+		for _, entry := range advertised {
+			if entry.authID == account && entry.upstreamName == operation && local.Owns(entry.Name) {
 				name = entry.Name
 			}
 		}

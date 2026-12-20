@@ -68,7 +68,10 @@ func TestAccountGrantsScopeClaudeMessagesAndMCP(t *testing.T) {
 		t.Fatal("first client should see two granted operations")
 	}
 	var edit target
-	for _, entry := range local.targets {
+	for _, entry := range gateway.tools(ctx, "first") {
+		if !local.Owns(entry.Name) {
+			t.Fatalf("granted operation %s was not injected", entry.upstreamName)
+		}
 		switch {
 		case entry.alias == "a" && entry.upstreamName == "list_artifacts":
 		case entry.alias == "b" && entry.upstreamName == "edit_version":

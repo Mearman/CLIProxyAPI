@@ -12,12 +12,13 @@ import (
 
 	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/mcpgateway"
 )
 
 type LocalTools struct {
 	gateway   *Gateway
 	principal string
-	targets   map[string]target
+	targets   map[string]mcpgateway.BoundTool
 }
 
 type wireToolsKey struct{}
@@ -46,7 +47,7 @@ func ObserveWireTools(ctx context.Context, doc *ojson.Doc, native bool) {
 }
 
 type mixedTurn struct {
-	targets   []target
+	targets   []mcpgateway.BoundTool
 	assistant []json.RawMessage
 	results   []json.RawMessage
 	expires   time.Time
@@ -63,7 +64,7 @@ const mixedTurnMaxBytes = 512 << 10
 
 // PrepareLocal injects only the tools granted to this authenticated client.
 func (g *Gateway) PrepareLocal(ctx context.Context, principal string, payload []byte) ([]byte, *LocalTools) {
-	if g == nil || g.manager == nil || capabilityPolicy(g.config(), principal) == nil {
+	if g == nil || g.manager == nil || principal == "" {
 		return payload, nil
 	}
 	doc := ojson.NewDoc(payload)
@@ -75,13 +76,26 @@ func (g *Gateway) PrepareLocal(ctx context.Context, principal string, payload []
 	if existing.Exists() && !existing.IsArray() {
 		return payload, nil
 	}
-	local := &LocalTools{gateway: g, principal: principal, targets: make(map[string]target)}
+	local := &LocalTools{gateway: g, principal: principal, targets: make(map[string]mcpgateway.BoundTool)}
 	local.restoreMixed(doc)
 	names := make(map[string]bool)
 	for _, entry := range doc.Get("tools").Array() {
 		names[entry.Get("name").String()] = true
 	}
+	tools := g.CodexAccounts.BindTools(principal)
 	for _, entry := range g.tools(ctx, principal) {
+		tools = append(tools, mcpgateway.BoundTool{
+			Tool: entry.tool,
+			Authorized: func() bool {
+				_, token := g.authorizedTarget(principal, entry)
+				return token != ""
+			},
+			Call: func(callCtx context.Context, args map[string]json.RawMessage) (json.RawMessage, error) {
+				return g.invoke(callCtx, principal, entry, args)
+			},
+		})
+	}
+	for _, entry := range tools {
 		if names[entry.Name] {
 			continue
 		}
@@ -143,7 +157,7 @@ func (l *LocalTools) Resolve(ctx context.Context, payload, response []byte, allo
 	if !allowContinuation && len(clientIDs) == 0 {
 		return LocalTurn{}, fmt.Errorf("Claude connector tool round limit exceeded")
 	}
-	var executed []target
+	var executed []mcpgateway.BoundTool
 	for _, raw := range all {
 		block := ojson.ParseBytes(raw)
 		id := block.Get("id").String()
@@ -174,7 +188,7 @@ func (l *LocalTools) Resolve(ctx context.Context, payload, response []byte, allo
 	return turn, nil
 }
 
-func (l *LocalTools) result(ctx context.Context, id string, entry target, input ojson.Result) json.RawMessage {
+func (l *LocalTools) result(ctx context.Context, id string, entry mcpgateway.BoundTool, input ojson.Result) json.RawMessage {
 	var args map[string]json.RawMessage
 	var err error
 	var raw json.RawMessage
@@ -184,7 +198,7 @@ func (l *LocalTools) result(ctx context.Context, id string, entry target, input 
 	case input.Exists() && json.Unmarshal([]byte(input.Raw), &args) != nil:
 		err = fmt.Errorf("invalid Claude connector arguments")
 	default:
-		raw, err = l.gateway.invoke(ctx, l.principal, entry, args)
+		raw, err = entry.Call(ctx, args)
 	}
 	record := map[string]any{"type": "tool_result", "tool_use_id": id}
 	if err != nil {
@@ -248,7 +262,7 @@ func (l *LocalTools) mixedKey(ids []string) [32]byte {
 	return sha256.Sum256([]byte(l.principal + "\x00" + strings.Join(ids, "\x00")))
 }
 
-func (l *LocalTools) saveMixed(ids []string, assistant, results []json.RawMessage, targets []target) {
+func (l *LocalTools) saveMixed(ids []string, assistant, results []json.RawMessage, targets []mcpgateway.BoundTool) {
 	size := 0
 	for _, blocks := range [][]json.RawMessage{assistant, results} {
 		for _, block := range blocks {
@@ -311,7 +325,7 @@ func (l *LocalTools) restoreMixed(doc *ojson.Doc) {
 			}
 		}
 		for _, entry := range turn.targets {
-			if _, token := g.authorizedTarget(l.principal, entry); token == "" {
+			if !entry.Authorized() {
 				match = false
 				break
 			}

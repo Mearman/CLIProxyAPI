@@ -123,6 +123,33 @@ func (g *Gateway) targets(cfg *config.SDKConfig, principal string) []target {
 	return targets
 }
 
+// BindTools snapshots the advertised account identity for native tool loops.
+func (g *Gateway) BindTools(principal string) []mcpgateway.BoundTool {
+	if g == nil {
+		return nil
+	}
+	var tools []mcpgateway.BoundTool
+	for _, entry := range g.targets(g.config(), principal) {
+		name, epoch := entry.tool.Name, entry.credential.RegistrationEpoch
+		tools = append(tools, mcpgateway.BoundTool{
+			Tool: entry.tool,
+			Authorized: func() bool {
+				return g.hasTarget(principal, name, epoch)
+			},
+			Call: func(ctx context.Context, args map[string]json.RawMessage) (json.RawMessage, error) {
+				return g.callBound(ctx, principal, name, args, &epoch)
+			},
+		})
+	}
+	return tools
+}
+
+func (g *Gateway) hasTarget(principal, name string, epoch uint64) bool {
+	return slices.ContainsFunc(g.targets(g.config(), principal), func(current target) bool {
+		return current.tool.Name == name && current.credential.RegistrationEpoch == epoch
+	})
+}
+
 func (g *Gateway) ServeClient(w http.ResponseWriter, r *http.Request, principal string) {
 	if len(g.targets(g.config(), principal)) == 0 {
 		w.WriteHeader(http.StatusForbidden)
@@ -140,6 +167,10 @@ func (g *Gateway) ServeClient(w http.ResponseWriter, r *http.Request, principal 
 }
 
 func (g *Gateway) call(ctx context.Context, principal, name string, args map[string]json.RawMessage) (json.RawMessage, error) {
+	return g.callBound(ctx, principal, name, args, nil)
+}
+
+func (g *Gateway) callBound(ctx context.Context, principal, name string, args map[string]json.RawMessage, epoch *uint64) (json.RawMessage, error) {
 	select {
 	case g.slots <- struct{}{}:
 		defer func() { <-g.slots }()
@@ -148,7 +179,7 @@ func (g *Gateway) call(ctx context.Context, principal, name string, args map[str
 	}
 	cfg := g.config()
 	for _, entry := range g.targets(cfg, principal) {
-		if entry.tool.Name != name {
+		if entry.tool.Name != name || (epoch != nil && entry.credential.RegistrationEpoch != *epoch) {
 			continue
 		}
 		params, err := entry.operation.requestParams(args)
@@ -159,9 +190,7 @@ func (g *Gateway) call(ctx context.Context, principal, name string, args map[str
 		if err != nil {
 			return nil, err
 		}
-		if !slices.ContainsFunc(g.targets(g.config(), principal), func(current target) bool {
-			return current.tool.Name == name && current.credential.RegistrationEpoch == entry.credential.RegistrationEpoch
-		}) {
+		if !g.hasTarget(principal, name, entry.credential.RegistrationEpoch) {
 			return nil, mcpgateway.ErrUnknownTool
 		}
 		return json.Marshal(map[string]any{

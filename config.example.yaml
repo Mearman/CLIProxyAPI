@@ -196,6 +196,7 @@ access:
 # Grant codex.apps.discover to list the account's ChatGPT apps on the same endpoint.
 # Set an absolute path to the Codex CLI to enable these reads. CLIProxyAPI
 # starts the app server with ephemeral auth and does not create agent sessions.
+# The same granted tools are injected into native Claude Messages requests.
 # codex-account-app-server: "/usr/local/bin/codex"
 # Codex Realtime uses the sole granted account when one is available. Clients with
 # multiple Realtime grants select an account using the X-CLIProxy-Account header.

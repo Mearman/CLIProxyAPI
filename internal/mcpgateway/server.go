@@ -21,6 +21,13 @@ type Tool struct {
 	Annotations json.RawMessage `json:"annotations,omitempty"`
 }
 
+// BoundTool is a tool discovered for a particular principal and account.
+type BoundTool struct {
+	Tool
+	Authorized func() bool
+	Call       func(context.Context, map[string]json.RawMessage) (json.RawMessage, error)
+}
+
 func Serve(w http.ResponseWriter, r *http.Request, serverName string, catalog func(context.Context) []Tool, call func(context.Context, string, map[string]json.RawMessage) (json.RawMessage, error)) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
