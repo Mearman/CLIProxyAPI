@@ -239,6 +239,10 @@ access:
 # Grant claude.cloud.ultrareview.launch and claude.cloud.ultrareview.read separately to start a hosted
 # multi-agent review of a GitHub pull request and read its findings. Each launch uses one free review of
 # the selected account and the proxy refuses any launch that would bill overage.
+# Grant claude.cloud.ultrareview.post to post a finished review's findings as one comment on its pull
+# request from the selected account's GitHub identity. Grant claude.cloud.pull_requests.subscribe and
+# unsubscribe separately to let a cloud session receive a pull request's activity (auto-fix); the
+# session's agent may then push commits to the pull request branch.
 # Grant claude.cloud.sessions.create_from_repository separately to start a cloud session
 # with a GitHub repository checked out through the selected account's own GitHub authorisation.
 # Grant claude.cloud.sessions.create_from_bundle separately to upload a caller-provided

@@ -54,6 +54,9 @@ const (
 	cloudEnvironmentDeleteShared
 	cloudUltrareviewLaunch
 	cloudUltrareviewResult
+	cloudUltrareviewPost
+	cloudPullRequestSubscribe
+	cloudPullRequestUnsubscribe
 	cloudEnvironmentsURL = "https://api.anthropic.com/v1/environments"
 	cloudSessionsURL     = "https://api.anthropic.com/v1/code/sessions"
 )
@@ -83,6 +86,10 @@ func (read cloudOperation) inputSchema() json.RawMessage {
 		return cloudRepositoryLaunchSchema
 	case cloudUltrareviewLaunch:
 		return cloudUltrareviewLaunchSchema
+	case cloudUltrareviewPost:
+		return cloudUltrareviewPostSchema
+	case cloudPullRequestSubscribe, cloudPullRequestUnsubscribe:
+		return cloudPullRequestSchema
 	case cloudSessionCreate:
 		return json.RawMessage(`{"type":"object","additionalProperties":false,"required":["environment_id","title","text"],"properties":{"environment_id":{"type":"string"},"title":{"type":"string","minLength":1,"maxLength":256},"text":{"type":"string","minLength":1,"maxLength":262144},"model":{"type":"string","maxLength":128}}}`)
 	case cloudSessionList:
@@ -224,6 +231,10 @@ func invokeCloudSession(ctx context.Context, client *http.Client, auth *coreauth
 	switch read {
 	case cloudUltrareviewLaunch:
 		return launchCloudUltrareview(ctx, client, auth, token, args, stillAuthorized)
+	case cloudUltrareviewPost:
+		return postCloudUltrareview(ctx, client, auth, token, args, stillAuthorized)
+	case cloudPullRequestSubscribe, cloudPullRequestUnsubscribe:
+		return changeCloudPullRequestSubscription(ctx, client, auth, token, read, args, stillAuthorized)
 	case cloudUltrareviewResult:
 		return readCloudUltrareview(ctx, client, auth, token, args, stillAuthorized)
 	case cloudSessionCreate, cloudSessionCreateFromBundle, cloudSessionCreateFromRepository:
