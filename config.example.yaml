@@ -229,6 +229,10 @@ access:
 # Grant claude.cloud.routines.clear_connectors to remove all connectors from
 # a disabled task without changing its other settings.
 # Grant claude.cloud.runner_pools.list for self-hosted runner-pool inventory.
+# Grant claude.voice.transcribe for Claude subscription speech-to-text via the
+# /api/ws/speech_to_text/voice_stream WebSocket (16 kHz mono signed 16-bit PCM).
+# Send X-CLIProxy-Account when the client can use more than one speech account.
+# Claude Code 2.1.311 uses the OAuth service origin for its built-in /voice.
 # Codex account reads are available through /v1/codex/account/mcp with the
 # codex.account.profile, codex.account.limits, or codex.account.usage grants.
 # Grant codex.realtime for conversation and transcription over /v1/realtime.

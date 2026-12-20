@@ -13,6 +13,7 @@ import (
 
 	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
+	"github.com/gorilla/websocket"
 	codexaccount "github.com/router-for-me/CLIProxyAPI/v8/internal/client/codex/account"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/mcpgateway"
@@ -52,6 +53,7 @@ type Gateway struct {
 	manager       *coreauth.Manager
 	config        func() *config.SDKConfig
 	client        *http.Client
+	voiceDial     func(context.Context, string, string, http.Header) (*websocket.Conn, *http.Response, error)
 	mu            sync.Mutex
 	mixed         map[[32]byte]mixedTurn
 	catalogs      map[string]accountCatalog
@@ -59,8 +61,9 @@ type Gateway struct {
 
 func New(manager *coreauth.Manager, currentConfig func() *config.SDKConfig) *Gateway {
 	return &Gateway{
-		manager: manager,
-		config:  currentConfig,
+		manager:   manager,
+		config:    currentConfig,
+		voiceDial: dialClaudeVoice,
 		client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}},

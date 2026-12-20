@@ -25,6 +25,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	managementHandlers "github.com/router-for-me/CLIProxyAPI/v8/internal/api/handlers/management"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/claudeconnectors"
 	claudemodels "github.com/router-for-me/CLIProxyAPI/v8/internal/client/claude/models"
 	codexmodels "github.com/router-for-me/CLIProxyAPI/v8/internal/client/codex/models"
 	proxyconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
@@ -782,6 +783,29 @@ func TestHealthzAccessLogging(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestClaudeVoiceRouteRequiresAccountGrant(t *testing.T) {
+	server := newTestServer(t)
+	for _, test := range []struct {
+		key  string
+		want int
+	}{
+		{"", http.StatusUnauthorized},
+		{"test-key", http.StatusForbidden},
+	} {
+		req := httptest.NewRequest(http.MethodGet, claudeconnectors.VoicePath, nil)
+		req.Header.Set("Connection", "Upgrade")
+		req.Header.Set("Upgrade", "websocket")
+		if test.key != "" {
+			req.Header.Set("Authorization", "Bearer "+test.key)
+		}
+		rec := httptest.NewRecorder()
+		server.engine.ServeHTTP(rec, req)
+		if rec.Code != test.want {
+			t.Fatalf("Claude speech handshake returned HTTP %d, want %d", rec.Code, test.want)
+		}
 	}
 }
 

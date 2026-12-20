@@ -111,6 +111,14 @@ func (s *Server) setupRoutes() {
 		v1.GET("/live/:call_id", s.codexLiveHandler.HandleSideband)
 	}
 
+	s.engine.GET(claudeconnectors.VoicePath, AuthMiddleware(s.accessManager), func(c *gin.Context) {
+		if !coreusage.IsNativeAccessProvider(c.GetString("accessProvider")) {
+			c.Status(http.StatusForbidden)
+			return
+		}
+		connectorGateway.ServeVoice(c.Writer, c.Request, c.GetString("userApiKey"))
+	})
+
 	s.engine.GET("/v1/tunnel", s.handleWebsocketTunnel)
 	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodTrace, http.MethodConnect} {
 		s.engine.Handle(method, "/v1/tunnel", s.handleWebsocketTunnel)
