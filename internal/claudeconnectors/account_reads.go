@@ -16,19 +16,29 @@ import (
 type accountRead struct {
 	grant, name, description string
 	usage                    bool
+	cloud                    cloudRead
 }
 
 const usageURL = "https://api.anthropic.com/api/oauth/usage"
 
 var accountReads = []accountRead{
-	{"claude.account.profile", "claude_account_profile", "Read the Claude account and subscription plan", false},
-	{"claude.account.usage", "claude_account_usage", "Read Claude subscription usage, limits, and extra usage", true},
+	{grant: "claude.account.profile", name: "claude_account_profile", description: "Read the Claude account and subscription plan"},
+	{grant: "claude.account.usage", name: "claude_account_usage", description: "Read Claude subscription usage, limits, and extra usage", usage: true},
+	{grant: "claude.cloud.sessions.list", name: "claude_cloud_sessions", description: "List Claude Code cloud sessions with pagination", cloud: cloudSessionList},
+	{grant: "claude.cloud.sessions.read", name: "claude_cloud_session", description: "Read metadata for a Claude Code cloud session by ID", cloud: cloudSessionDetail},
+	{grant: "claude.cloud.sessions.events", name: "claude_cloud_session_events", description: "Read conversation messages and activity from a Claude Code cloud session", cloud: cloudSessionEvents},
 }
 
 func accountReadTarget(auth *coreauth.Auth, read accountRead) target {
-	entry := namedTarget(auth, "\x00subscription", "Claude Subscription", tool{
+	namespace, label := "\x00subscription", "Claude Subscription"
+	schema := json.RawMessage(`{"type":"object","additionalProperties":false}`)
+	if read.cloud != 0 {
+		namespace, label = "\x00cloud", "Claude Code Cloud"
+		schema = read.cloud.inputSchema()
+	}
+	entry := namedTarget(auth, namespace, label, tool{
 		Name: read.name, Description: read.description,
-		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false}`),
+		InputSchema: schema,
 		Annotations: json.RawMessage(`{"readOnlyHint":true,"destructiveHint":false}`),
 	}, false)
 	entry.accountRead = read
@@ -58,17 +68,31 @@ func fetchSubscriptionJSON(ctx context.Context, client *http.Client, token, endp
 	return body, nil
 }
 
-func readAccount(ctx context.Context, client *http.Client, auth *coreauth.Auth, token string, read accountRead) (json.RawMessage, error) {
+func verifySubscriptionProfile(ctx context.Context, client *http.Client, auth *coreauth.Auth, token string) (claudeauth.OAuthProfile, error) {
+	var profile claudeauth.OAuthProfile
 	body, err := fetchSubscriptionJSON(ctx, client, token, claudeauth.ProfileURL)
 	if err != nil {
-		return nil, err
+		return profile, err
 	}
-	var profile claudeauth.OAuthProfile
 	subject, _ := auth.Metadata["account_uuid"].(string)
 	organization, _ := auth.Metadata["organization_uuid"].(string)
 	if err := json.Unmarshal(body, &profile); err != nil || profile.Account.UUID == "" || profile.Organization.UUID == "" ||
 		profile.Account.UUID != subject || profile.Organization.UUID != organization {
-		return nil, fmt.Errorf("Claude subscription profile does not match the granted account")
+		return profile, fmt.Errorf("Claude subscription profile does not match the granted account")
+	}
+	return profile, nil
+}
+
+func readAccount(ctx context.Context, client *http.Client, auth *coreauth.Auth, token string, read accountRead, args map[string]json.RawMessage) (json.RawMessage, error) {
+	if read.cloud != 0 {
+		return readCloudSession(ctx, client, auth, token, read.cloud, args)
+	}
+	if len(args) != 0 {
+		return nil, fmt.Errorf("Claude subscription reads do not accept arguments")
+	}
+	profile, err := verifySubscriptionProfile(ctx, client, auth, token)
+	if err != nil {
+		return nil, err
 	}
 	var result any = profile
 	if read.usage {
@@ -94,6 +118,10 @@ func readAccount(ctx context.Context, client *http.Client, auth *coreauth.Auth, 
 		}
 		result = usage
 	}
+	return accountReadResult(result)
+}
+
+func accountReadResult(result any) (json.RawMessage, error) {
 	payload, err := json.Marshal(result)
 	if err != nil {
 		return nil, err

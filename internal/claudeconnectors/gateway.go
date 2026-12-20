@@ -325,10 +325,7 @@ func (g *Gateway) invoke(ctx context.Context, principal string, entry target, ar
 	}
 	client := g.clientFor(ctx, auth)
 	if entry.accountRead.grant != "" {
-		if len(arguments) != 0 {
-			return nil, fmt.Errorf("Claude account reads do not accept arguments")
-		}
-		result, err := readAccount(ctx, client, auth, token, entry.accountRead)
+		result, err := readAccount(ctx, client, auth, token, entry.accountRead, arguments)
 		if err != nil {
 			return nil, err
 		}

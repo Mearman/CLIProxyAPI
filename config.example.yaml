@@ -203,6 +203,8 @@ access:
 # claude.connectors grants all unattended connector operations on that account.
 # Grant claude.account.profile or claude.account.usage for subscription reads
 # in native Messages or through /v1/claude/connectors/mcp.
+# Grant claude.cloud.sessions.list, claude.cloud.sessions.read, or
+# claude.cloud.sessions.events for cloud session lists, metadata, or transcripts.
 # Codex account reads are available through /v1/codex/account/mcp with the
 # codex.account.profile, codex.account.limits, or codex.account.usage grants.
 # Grant codex.realtime for conversation and transcription over /v1/realtime.
