@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pion/interceptor"
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
@@ -198,6 +197,11 @@ func TestPionMediaRelayBridgesAudioAndDataChannel(t *testing.T) {
 	if errRelay != nil {
 		t.Fatalf("create media relay: %v", errRelay)
 	}
+	// All peers are in this process. Use loopback candidates so the bridge
+	// assertion does not depend on the host's LAN and VPN interfaces.
+	localRelay := relay.(*pionMediaRelay)
+	localRelay.downstreamAPI = newTestWebRTCAPI(t)
+	localRelay.upstreamAPI = newTestWebRTCAPI(t)
 	session, relayOffer, errSession := relay.NewSession(context.Background(), clientOffer, mediaSessionRoute{
 		credential: "Voice credential",
 		authIndex:  "auth-index",
@@ -406,21 +410,11 @@ func offerCandidatesAreLoopback(t *testing.T, offer string) bool {
 
 func newTestWebRTCAPI(t *testing.T) *webrtc.API {
 	t.Helper()
-	mediaEngine := &webrtc.MediaEngine{}
-	if errRegister := mediaEngine.RegisterCodec(webrtc.RTPCodecParameters{
-		RTPCodecCapability: opusCodec,
-		PayloadType:        111,
-	}, webrtc.RTPCodecTypeAudio); errRegister != nil {
-		t.Fatalf("register test Opus codec: %v", errRegister)
+	api, err := newPionAPIWithOptions(config.CodexLiveMediaRelayConfig{}, false, true)
+	if err != nil {
+		t.Fatalf("create loopback WebRTC API: %v", err)
 	}
-	interceptorRegistry := &interceptor.Registry{}
-	if errRegister := webrtc.RegisterDefaultInterceptors(mediaEngine, interceptorRegistry); errRegister != nil {
-		t.Fatalf("register test interceptors: %v", errRegister)
-	}
-	return webrtc.NewAPI(
-		webrtc.WithMediaEngine(mediaEngine),
-		webrtc.WithInterceptorRegistry(interceptorRegistry),
-	)
+	return api
 }
 
 func completeOffer(t *testing.T, connection *webrtc.PeerConnection) string {
