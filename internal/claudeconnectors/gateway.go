@@ -325,9 +325,23 @@ func (g *Gateway) invoke(ctx context.Context, principal string, entry target, ar
 	}
 	client := g.clientFor(ctx, auth)
 	if entry.accountTool.grant != "" {
+		switch entry.accountTool.cloud {
+		case cloudEnvironmentUpdateSetup, cloudEnvironmentUpdate, cloudEnvironmentArchive, cloudEnvironmentDelete:
+			var id string
+			if json.Unmarshal(arguments["environment_id"], &id) == nil && validCloudResourceID(id, "env_", "ccpool_") {
+				unlock, err := lockCloudEnvironment(ctx, id)
+				if err != nil {
+					return nil, err
+				}
+				defer unlock()
+			}
+		}
 		stillAuthorized := func() bool {
 			_, currentToken := g.authorizedTarget(principal, entry)
 			return currentToken == token
+		}
+		if !stillAuthorized() {
+			return nil, fmt.Errorf("Claude account changed or access was revoked")
 		}
 		result, err := invokeAccountTool(ctx, client, auth, token, entry.accountTool, arguments, stillAuthorized)
 		if err != nil {

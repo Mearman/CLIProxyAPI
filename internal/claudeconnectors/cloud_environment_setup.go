@@ -11,7 +11,8 @@ import (
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
-const cloudEnvironmentSetupURL = "https://api.anthropic.com/v1/environment_providers/cloud/create"
+const cloudEnvironmentProvidersURL = "https://api.anthropic.com/v1/environment_providers"
+const cloudEnvironmentSetupURL = cloudEnvironmentProvidersURL + "/cloud/create"
 
 var cloudEnvironmentSetupSchema = json.RawMessage(`{
 	"type":"object","additionalProperties":false,"required":["name"],
@@ -45,8 +46,7 @@ func createCloudEnvironmentWithSetup(ctx context.Context, client *http.Client, a
 	if !validCloudResourceID(id, "env_") {
 		return nil, fmt.Errorf("Claude cloud did not return a valid new environment ID")
 	}
-	if owner := created.Get("owner_account_uuid"); owner.Exists() && owner.Type != ojson.Null &&
-		(owner.Type != ojson.String || owner.String() != profile.Account.UUID) {
+	if !cloudEnvironmentOwnerMatches(created, profile.Account.UUID) {
 		return nil, fmt.Errorf("Claude cloud returned an environment owned by a different account")
 	}
 	if !stillAuthorized() {
@@ -60,6 +60,11 @@ func createCloudEnvironmentWithSetup(ctx context.Context, client *http.Client, a
 		return nil, fmt.Errorf("Claude cloud did not confirm the new environment is account-private")
 	}
 	return accountToolResult(cloudEnvironmentSettings(detail))
+}
+
+func cloudEnvironmentOwnerMatches(environment ojson.Result, subject string) bool {
+	owner := environment.Get("owner_account_uuid")
+	return !owner.Exists() || owner.Type == ojson.Null || (owner.Type == ojson.String && owner.String() == subject)
 }
 
 func encodeCloudEnvironmentSetup(args map[string]json.RawMessage) ([]byte, error) {

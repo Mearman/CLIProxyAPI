@@ -213,6 +213,8 @@ access:
 # claude.cloud.environments.archive, and claude.cloud.environments.delete separately.
 # Grant claude.cloud.environments.create_with_setup for private Claude Code environments
 # with startup scripts and worker-readable environment variables.
+# Grant claude.cloud.environments.update_setup to edit startup settings on
+# existing private environments.
 # Grant claude.cloud.sessions.create to start a session in a selected environment.
 # Grant claude.cloud.sessions.rename, claude.cloud.sessions.restore,
 # or claude.cloud.sessions.delete separately for each session operation.
