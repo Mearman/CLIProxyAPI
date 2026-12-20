@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/MoeForge/moego/json"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
@@ -27,23 +28,43 @@ type operation struct {
 	params      any
 }
 
-const listAppsMethod = "app/list"
+const (
+	listAppsMethod = "app/list"
+	readAppsMethod = "app/read"
+)
 
 var operations = []operation{
 	{"codex.account.profile", "account_profile", "account/read", "Read the ChatGPT account profile and plan", map[string]bool{"refreshToken": false}},
 	{"codex.account.limits", "account_limits", "account/rateLimits/read", "Read Codex rate-limit windows and available credits", nil},
 	{"codex.account.usage", "account_usage", "account/usage/read", "Read ChatGPT account token usage and daily buckets", nil},
 	{"codex.apps.discover", "list_apps", listAppsMethod, "Discover ChatGPT app metadata, availability, and enabled state", nil},
+	{"codex.apps.inspect", "app_metadata", readAppsMethod, "Read metadata and tool summaries for selected ChatGPT apps", nil},
+	{"codex.apps.inspect", "installed_apps", "app/installed", "Read installed ChatGPT apps and their effective callable state", map[string]bool{"forceRefresh": true}},
 }
 
 func (op operation) inputSchema() json.RawMessage {
-	if op.method == listAppsMethod {
+	switch op.method {
+	case readAppsMethod:
+		return json.RawMessage(`{"type":"object","additionalProperties":false,"required":["appIds"],"properties":{"appIds":{"type":"array","minItems":1,"maxItems":100,"items":{"type":"string","minLength":1,"maxLength":256}}}}`)
+	case listAppsMethod:
 		return json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"cursor":{"type":"string","description":"Page cursor returned for this account","maxLength":4096},"limit":{"type":"integer","minimum":1,"maximum":100,"default":50}}}`)
 	}
 	return json.RawMessage(`{"type":"object","additionalProperties":false}`)
 }
 
 func (op operation) requestParams(args map[string]json.RawMessage) (any, error) {
+	if op.method == readAppsMethod {
+		var ids []string
+		if len(args) != 1 || json.Unmarshal(args["appIds"], &ids) != nil || len(ids) == 0 || len(ids) > 100 {
+			return nil, fmt.Errorf("provide 1 to 100 Codex app IDs")
+		}
+		for _, id := range ids {
+			if len(id) > 256 || strings.TrimSpace(id) == "" {
+				return nil, fmt.Errorf("invalid Codex app ID")
+			}
+		}
+		return map[string]any{"appIds": ids, "includeTools": true}, nil
+	}
 	if op.method != listAppsMethod {
 		if len(args) != 0 {
 			return nil, fmt.Errorf("Codex account tool does not accept arguments")

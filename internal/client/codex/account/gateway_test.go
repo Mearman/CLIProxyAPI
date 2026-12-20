@@ -134,3 +134,36 @@ func TestCodexAppDiscoveryRestrictsProviderParameters(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexAppInspectionForcesMetadataScope(t *testing.T) {
+	var metadata, installed operation
+	for _, candidate := range operations {
+		switch candidate.method {
+		case readAppsMethod:
+			metadata = candidate
+		case "app/installed":
+			installed = candidate
+		}
+	}
+	got, err := metadata.requestParams(map[string]json.RawMessage{"appIds": json.RawMessage(`["app-one","app-two"]`)})
+	params, ok := got.(map[string]any)
+	if err != nil || !ok || params["includeTools"] != true || len(params["appIds"].([]string)) != 2 {
+		t.Fatalf("metadata query did not request tool summaries: %v %v", got, err)
+	}
+	for _, args := range []map[string]json.RawMessage{
+		{"appIds": json.RawMessage(`[]`)},
+		{"appIds": json.RawMessage(`["app"]`), "threadId": json.RawMessage(`"another-thread"`)},
+		{"appIds": json.RawMessage(`["  "]`)},
+	} {
+		if _, err := metadata.requestParams(args); err == nil {
+			t.Fatalf("accepted invalid app metadata arguments %v", args)
+		}
+	}
+	if _, err := installed.requestParams(map[string]json.RawMessage{"threadId": json.RawMessage(`"another-thread"`)}); err == nil {
+		t.Fatal("installed app query accepted a caller-chosen thread")
+	}
+	got, err = installed.requestParams(nil)
+	if err != nil || !got.(map[string]bool)["forceRefresh"] {
+		t.Fatal("installed app query did not request the current runtime state")
+	}
+}
