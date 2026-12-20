@@ -37,6 +37,10 @@ func artifactBuiltinCapability(name string) string {
 		return "claude.artifacts.create"
 	case "publish_version":
 		return artifactCreateContentCapability
+	case artifactCreateFilesTool:
+		return artifactFilesCreateCapability
+	case artifactPublishFilesTool:
+		return artifactFilesUpdateCapability
 	default:
 		return artifactCollaborationCapability(name)
 	}

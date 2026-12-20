@@ -193,6 +193,8 @@ access:
 # for individual mutations on threads already activated for Claude upstream.
 # Add claude.artifacts.create to allow creation from a template on a selected account.
 # Add claude.artifacts.create-content to create a new private Artifact from HTML.
+# Grant claude.artifacts.files.create or claude.artifacts.files.update to
+# publish client-supplied text or binary files with the selected Artifact account.
 # Use claude.connectors/<connector-id>/<tool-name> to grant specific connector operations.
 # claude.connectors grants all unattended connector operations on that account.
 # Grant claude.account.profile or claude.account.usage for subscription reads

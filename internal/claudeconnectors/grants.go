@@ -77,7 +77,7 @@ func (a accountGrant) discoversArtifacts() bool {
 	return slices.ContainsFunc(a.allowed, func(capability string) bool {
 		switch capability {
 		case "claude.artifacts.read", "claude.artifacts.edit", "claude.artifacts.create",
-			artifactCreateContentCapability, artifactInspectCapability,
+			artifactCreateContentCapability, artifactFilesCreateCapability, artifactFilesUpdateCapability, artifactInspectCapability,
 			artifactCommentReplyCapability, artifactCommentResolveCapability:
 			return true
 		default:

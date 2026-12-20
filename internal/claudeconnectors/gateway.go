@@ -188,7 +188,22 @@ func (g *Gateway) accountTools(ctx context.Context, auth *coreauth.Auth, token s
 	if artifacts {
 		s := session{endpoint: artifactsURL}
 		if entries, errArtifacts := s.tools(ctx, client, token); errArtifacts == nil {
+			canUpload := slices.ContainsFunc(entries, func(entry tool) bool {
+				return entry.Name == "authorize_upload" && len(entry.InputSchema) != 0
+			})
 			for _, entry := range entries {
+				if entry.Name == artifactCreateFilesTool {
+					continue
+				}
+				if entry.Name == artifactPublishFilesTool {
+					if !canUpload || len(entry.InputSchema) == 0 {
+						continue
+					}
+					create := entry
+					create.Name = artifactCreateFilesTool
+					catalog = append(catalog, namedTarget(auth, "", "Claude Artifacts", artifactFileTool(create), true))
+					entry = artifactFileTool(entry)
+				}
 				if len(entry.InputSchema) != 0 && (artifactBuiltinCapability(entry.Name) != "" || artifactInspectTool(entry)) {
 					catalog = append(catalog, namedTarget(auth, "", "Claude Artifacts", entry, true))
 				}
@@ -319,6 +334,10 @@ func (g *Gateway) invoke(ctx context.Context, principal string, entry target, ar
 			return nil, fmt.Errorf("Claude account changed or access was revoked")
 		}
 		return result, nil
+	}
+
+	if entry.artifact && (entry.upstreamName == artifactCreateFilesTool || entry.upstreamName == artifactPublishFilesTool) {
+		return g.publishArtifactFiles(ctx, client, principal, entry, token, arguments)
 	}
 
 	s := connectorSession(entry.connectorID)
