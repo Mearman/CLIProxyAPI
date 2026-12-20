@@ -15,7 +15,8 @@ func accountToolAnnotations(operation cloudOperation) json.RawMessage {
 	switch operation {
 	case cloudSessionMessage, cloudSessionCreate, cloudEnvironmentCreate:
 		return json.RawMessage(`{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":true}`)
-	case cloudSessionArchive, cloudEnvironmentUpdate, cloudEnvironmentArchive, cloudEnvironmentDelete:
+	case cloudSessionArchive, cloudSessionRename, cloudSessionRestore, cloudSessionDelete,
+		cloudEnvironmentUpdate, cloudEnvironmentArchive, cloudEnvironmentDelete:
 		return json.RawMessage(`{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":true}`)
 	default:
 		return json.RawMessage(`{"readOnlyHint":true,"destructiveHint":false}`)
@@ -27,21 +28,42 @@ func writeCloudSession(ctx context.Context, client *http.Client, auth *coreauth.
 	if json.Unmarshal(args["session_id"], &id) != nil || !validCloudSessionID(id) {
 		return nil, fmt.Errorf("invalid Claude cloud session ID")
 	}
-	endpoint := cloudSessionsURL + "/" + id
+	method, endpoint := http.MethodPost, cloudSessionsURL+"/"+id
 	body := []byte(`{}`)
-	messageID := ""
-	if operation == cloudSessionMessage {
-		var err error
+	var messageID, title string
+	var err error
+	switch operation {
+	case cloudSessionMessage:
 		messageID, body, err = buildCloudMessage(id, args)
 		if err != nil {
 			return nil, err
 		}
 		endpoint += "/events"
-	} else {
-		if len(args) != 1 {
-			return nil, fmt.Errorf("Claude cloud archive accepts only a session ID")
+	case cloudSessionRename:
+		if len(args) != 2 {
+			return nil, fmt.Errorf("Claude cloud rename accepts only the session ID and title")
 		}
-		endpoint += "/archive"
+		title, err = cloudSessionTitle(args["title"])
+		if err != nil {
+			return nil, err
+		}
+		method = http.MethodPut
+		body, err = json.Marshal(map[string]string{"title": title})
+		if err != nil {
+			return nil, err
+		}
+	default:
+		if len(args) != 1 {
+			return nil, fmt.Errorf("Claude cloud session operation accepts only a session ID")
+		}
+		switch operation {
+		case cloudSessionArchive:
+			endpoint += "/archive"
+		case cloudSessionRestore:
+			endpoint += "/unarchive"
+		case cloudSessionDelete:
+			method, body = http.MethodDelete, nil
+		}
 	}
 	profile, err := verifySubscriptionProfile(ctx, client, auth, token)
 	if err != nil {
@@ -50,12 +72,22 @@ func writeCloudSession(ctx context.Context, client *http.Client, auth *coreauth.
 	if !stillAuthorized() {
 		return nil, fmt.Errorf("Claude cloud access was revoked")
 	}
-	result, err := fetchCloudJSON(ctx, client, operation, http.MethodPost, endpoint, token, profile.Organization.UUID, body)
+	result, err := fetchCloudJSON(ctx, client, operation, method, endpoint, token, profile.Organization.UUID, body)
 	if err != nil {
 		return nil, err
 	}
-	if operation == cloudSessionArchive {
+	switch operation {
+	case cloudSessionArchive:
 		return accountToolResult(map[string]any{"session_id": id, "archived": true})
+	case cloudSessionDelete:
+		return accountToolResult(map[string]any{"session_id": id, "deleted": true})
+	case cloudSessionRename, cloudSessionRestore:
+		session := result.Get("session")
+		if session.Get("id").String() != id ||
+			(operation == cloudSessionRename && session.Get("title").String() != title) {
+			return nil, fmt.Errorf("Claude cloud response did not confirm the requested session change")
+		}
+		return accountToolResult(cloudSessionFields(session))
 	}
 	resultEvent := result.Get("results.0")
 	eventID := resultEvent.Get("event_id").String()
@@ -66,6 +98,14 @@ func writeCloudSession(ctx context.Context, client *http.Client, auth *coreauth.
 		"session_id": id, "message_id": messageID, "event_id": eventID, "queued": true,
 		"sequence_num": resultEvent.Get("sequence_num").String(), "duplicate": resultEvent.Get("duplicate").Bool(),
 	})
+}
+
+func cloudSessionTitle(raw json.RawMessage) (string, error) {
+	var title string
+	if json.Unmarshal(raw, &title) != nil || strings.TrimSpace(title) == "" || len(title) > 256 {
+		return "", fmt.Errorf("Claude cloud session title must contain 1 to 256 bytes")
+	}
+	return title, nil
 }
 
 func buildCloudMessage(sessionID string, args map[string]json.RawMessage) (string, []byte, error) {

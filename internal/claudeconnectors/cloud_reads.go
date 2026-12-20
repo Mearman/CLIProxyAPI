@@ -25,6 +25,9 @@ const (
 	cloudSessionArchive
 	cloudEnvironmentList
 	cloudSessionCreate
+	cloudSessionRename
+	cloudSessionRestore
+	cloudSessionDelete
 	cloudEnvironmentDetail
 	cloudEnvironmentCreate
 	cloudEnvironmentUpdate
@@ -51,8 +54,10 @@ func (read cloudOperation) inputSchema() json.RawMessage {
 		return json.RawMessage(`{"type":"object","additionalProperties":false,"required":["environment_id","title","text"],"properties":{"environment_id":{"type":"string"},"title":{"type":"string","minLength":1,"maxLength":256},"text":{"type":"string","minLength":1,"maxLength":262144},"model":{"type":"string","maxLength":128}}}`)
 	case cloudSessionList:
 		return json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{` + cloudPaginationProperties + `}}`)
-	case cloudSessionDetail, cloudSessionArchive:
+	case cloudSessionDetail, cloudSessionArchive, cloudSessionRestore, cloudSessionDelete:
 		return json.RawMessage(`{"type":"object","additionalProperties":false,"required":["session_id"],"properties":{"session_id":{"type":"string"}}}`)
+	case cloudSessionRename:
+		return json.RawMessage(`{"type":"object","additionalProperties":false,"required":["session_id","title"],"properties":{"session_id":{"type":"string"},"title":{"type":"string","minLength":1,"maxLength":256}}}`)
 	case cloudSessionMessage:
 		return json.RawMessage(`{"type":"object","additionalProperties":false,"required":["session_id","text"],"properties":{"session_id":{"type":"string"},"text":{"type":"string","minLength":1,"maxLength":262144},"message_id":{"type":"string","format":"uuid","description":"Reuse this UUID when retrying the same message"}}}`)
 	default:
@@ -160,7 +165,7 @@ func fetchCloudJSON(ctx context.Context, client *http.Client, operation cloudOpe
 		return ojson.Result{}, fmt.Errorf("Claude cloud request failed with HTTP %d", response.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
-	if len(raw) == 0 && method == http.MethodPost && response.StatusCode == http.StatusNoContent {
+	if err == nil && len(raw) == 0 && (operation == cloudSessionDelete || (method == http.MethodPost && response.StatusCode == http.StatusNoContent)) {
 		return ojson.Parse("{}"), nil
 	}
 	if err != nil || len(raw) > maxResponseBytes || !json.Valid(raw) {
@@ -180,10 +185,10 @@ func invokeCloudSession(ctx context.Context, client *http.Client, auth *coreauth
 	if read.isEnvironmentManagement() {
 		return invokeCloudEnvironment(ctx, client, auth, token, read, args, stillAuthorized)
 	}
-	if read == cloudSessionCreate {
+	switch read {
+	case cloudSessionCreate:
 		return launchCloudSession(ctx, client, auth, token, args, stillAuthorized)
-	}
-	if read == cloudSessionMessage || read == cloudSessionArchive {
+	case cloudSessionMessage, cloudSessionArchive, cloudSessionRename, cloudSessionRestore, cloudSessionDelete:
 		return writeCloudSession(ctx, client, auth, token, read, args, stillAuthorized)
 	}
 	endpoint, identifier, err := read.endpoint(args)

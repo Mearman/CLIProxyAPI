@@ -42,12 +42,13 @@ func buildCloudLaunch(args map[string]json.RawMessage) ([]byte, error) {
 			return nil, fmt.Errorf("unsupported Claude cloud launch argument %q", field)
 		}
 	}
-	var environment, title string
+	var environment string
 	if json.Unmarshal(args["environment_id"], &environment) != nil || !validCloudResourceID(environment, "env_", "ccpool_") {
 		return nil, fmt.Errorf("valid Claude cloud environment ID is required")
 	}
-	if json.Unmarshal(args["title"], &title) != nil || strings.TrimSpace(title) == "" || len(title) > 256 {
-		return nil, fmt.Errorf("Claude cloud session title must contain 1 to 256 bytes")
+	title, err := cloudSessionTitle(args["title"])
+	if err != nil {
+		return nil, err
 	}
 	text, err := cloudText(args["text"])
 	if err != nil {

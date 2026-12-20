@@ -23,8 +23,12 @@ func TestClaudeCloudWritesRequireSeparateGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 	grants := []config.OAuthCapabilityGrant{
-		{ClientKey: "operator", Accounts: map[string][]string{"team": {"claude.cloud.sessions.message", "claude.cloud.sessions.archive"}}},
+		{ClientKey: "operator", Accounts: map[string][]string{"team": {
+			"claude.cloud.sessions.message", "claude.cloud.sessions.archive",
+			"claude.cloud.sessions.rename", "claude.cloud.sessions.restore", "claude.cloud.sessions.delete",
+		}}},
 		{ClientKey: "reader", Accounts: map[string][]string{"team": {"claude.cloud.sessions.events"}}},
+		{ClientKey: "archiver", Accounts: map[string][]string{"team": {"claude.cloud.sessions.archive"}}},
 	}
 	cfg := &config.SDKConfig{OAuthCapabilityGrants: &grants, OAuthCapabilityAccounts: map[string]config.OAuthCapabilityAccount{
 		"team": {Provider: "claude", CredentialID: "workspace", Subject: "subject", Organization: "org"},
@@ -44,7 +48,7 @@ func TestClaudeCloudWritesRequireSeparateGrants(t *testing.T) {
 				delete(grants[0].Accounts, "team")
 			}
 		} else {
-			if r.Method != http.MethodPost || r.Header.Get("X-Organization-UUID") != "org" {
+			if r.Header.Get("X-Organization-UUID") != "org" {
 				t.Fatal("cloud write did not use its selected workspace")
 			}
 			writes = append(writes, r.URL.Path)
@@ -52,19 +56,30 @@ func TestClaudeCloudWritesRequireSeparateGrants(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			switch r.URL.Path {
-			case "/v1/code/sessions/cse_same/events":
+			switch r.Method + " " + r.URL.Path {
+			case "POST /v1/code/sessions/cse_same/events":
 				event := ojson.GetBytes(input, "events.0.payload")
 				if event.Get("uuid").String() != idempotency || event.Get("type").String() != "user" ||
 					event.Get("message.role").String() != "user" || event.Get("message.content.0.text").String() != "test message" {
 					t.Fatal("cloud message did not keep the caller's text and idempotency UUID")
 				}
 				body = `{"results":[{"event_id":"evt_one","sequence_num":"1","duplicate":false}],"resume_token":"hidden"}`
-			case "/v1/code/sessions/cse_same/archive":
+			case "POST /v1/code/sessions/cse_same/archive":
 				if string(input) != "{}" {
 					t.Fatal("archive forwarded unexpected arguments")
 				}
 				body = `{"resume_token":"hidden"}`
+			case "PUT /v1/code/sessions/cse_same":
+				if string(input) != `{"title":"Renamed fixture"}` {
+					t.Fatal("rename forwarded unexpected arguments")
+				}
+				body = `{"session":{"id":"cse_same","title":"Renamed fixture","resume_token":"hidden"}}`
+			case "POST /v1/code/sessions/cse_same/unarchive":
+				body = `{"session":{"id":"cse_same","status":"idle","worker_jwt":"hidden"}}`
+			case "DELETE /v1/code/sessions/cse_same":
+				if len(input) != 0 {
+					t.Fatal("delete forwarded an unexpected request body")
+				}
 			default:
 				t.Fatal("unexpected upstream mutation")
 			}
@@ -95,12 +110,31 @@ func TestClaudeCloudWritesRequireSeparateGrants(t *testing.T) {
 		t.Fatalf("unexpected queue receipt: %v", err)
 	}
 	archive := map[string]json.RawMessage{"session_id": input["session_id"]}
+	if _, err := g.invoke(ctx, "archiver", entries[cloudSessionDelete], archive); err == nil || len(writes) != 1 {
+		t.Fatal("archive grant authorized permanent deletion")
+	}
 	result, err = g.invoke(ctx, "operator", entries[cloudSessionArchive], archive)
 	if err != nil || !ojson.GetBytes(result, "structuredContent.archived").Bool() || strings.Contains(string(result), "hidden") {
 		t.Fatalf("unexpected archive receipt: %v", err)
 	}
+	result, err = g.invoke(ctx, "operator", entries[cloudSessionRename], map[string]json.RawMessage{
+		"session_id": input["session_id"], "title": json.RawMessage(`"Renamed fixture"`),
+	})
+	if err != nil || ojson.GetBytes(result, "structuredContent.title").String() != "Renamed fixture" || strings.Contains(string(result), "hidden") {
+		t.Fatalf("unexpected rename receipt: %v", err)
+	}
+	result, err = g.invoke(ctx, "operator", entries[cloudSessionRestore], archive)
+	if err != nil || ojson.GetBytes(result, "structuredContent.status").String() != "idle" || strings.Contains(string(result), "hidden") {
+		t.Fatalf("unexpected restore receipt: %v", err)
+	}
 	revokeOnProfile = true
-	if _, err := g.invoke(ctx, "operator", entries[cloudSessionMessage], input); err == nil || len(writes) != 2 {
+	if _, err := g.invoke(ctx, "operator", entries[cloudSessionDelete], archive); err == nil || len(writes) != 4 {
 		t.Fatal("a session mutation reached upstream after the grant was revoked")
+	}
+	revokeOnProfile = false
+	grants[0].Accounts["team"] = []string{"claude.cloud.sessions.delete"}
+	result, err = g.invoke(ctx, "operator", entries[cloudSessionDelete], archive)
+	if err != nil || !ojson.GetBytes(result, "structuredContent.deleted").Bool() || len(writes) != 5 {
+		t.Fatalf("unexpected delete receipt: %v", err)
 	}
 }
