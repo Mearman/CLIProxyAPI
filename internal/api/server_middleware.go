@@ -596,6 +596,7 @@ func realtimeAuthMiddleware(manager *sdkaccess.Manager, handler *codexlive.Handl
 		c.Request = c.Request.WithContext(reqCtx)
 		c.Set(codexlive.ClientSecretSessionContextKey, authorization.Session)
 		c.Set(codexlive.ClientSecretPrincipalContextKey, authorization.Principal)
+		c.Set(codexlive.ClientSecretAccountContextKey, authorization.AccountScope)
 		middleware.CaptureAuthenticatedRequestBody(c)
 		if c.IsAborted() {
 			return

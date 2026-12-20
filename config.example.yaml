@@ -157,7 +157,7 @@ access:
 #   client-key: "a-dedicated-key-listed-under-access"
 #   artifacts: true # Allow listing, reading, and editing existing native Artifacts.
 
-# Account-scoped grants for Claude Messages tools and /v1/claude/connectors/mcp.
+# Account-scoped grants for Claude Messages and MCP tools and Codex Realtime.
 # When configured, these grants replace the legacy connector key above. Use [] to deny all.
 # Each client key must also be listed under access.api-keys.
 # Claude subjects and organizations match account_uuid and organization_uuid in the OAuth record.
@@ -168,6 +168,11 @@ access:
 #     credential-id: "stored-team-auth-id"
 #     subject: "team-account-uuid"
 #     organization: "team-organization-uuid"
+#   voice:
+#     provider: codex
+#     credential-id: "stored-codex-auth-id"
+#     subject: "person@example.com" # OAuth record email
+#     organization: "chatgpt-account-id" # OAuth record account_id
 #   personal:
 #     provider: claude
 #     credential-id: "stored-personal-auth-id"
@@ -178,11 +183,15 @@ access:
 #     accounts:
 #       team: [claude.artifacts.read, claude.artifacts.edit]
 #       personal: [claude.connectors]
+#       voice: [codex.realtime]
 #   - client-key: "your-api-key-2"
 #     accounts:
 #       team: [claude.artifacts.read]
 # Use claude.connectors/<connector-id>/<tool-name> to grant specific connector operations.
 # claude.connectors grants all unattended connector operations on that account.
+# Codex Realtime uses the sole granted account when one is available. Clients with
+# multiple Realtime grants select an account using the X-CLIProxy-Account header.
+# A Realtime client secret or call retains its account for subsequent requests.
 
 # Optional credential concurrency and observation contracts.
 

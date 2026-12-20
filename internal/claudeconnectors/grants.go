@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/oauthcapabilities"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
@@ -39,14 +40,7 @@ func capabilityPolicy(cfg *config.SDKConfig, principal string) *policy {
 		return p
 	}
 	p.aliases = cfg.OAuthCapabilityAccounts
-	p.grants = make(map[string][]string)
-	for _, grant := range *cfg.OAuthCapabilityGrants {
-		if matches(grant.ClientKey) {
-			for alias, capabilities := range grant.Accounts {
-				p.grants[alias] = append(p.grants[alias], capabilities...)
-			}
-		}
-	}
+	p.grants = oauthcapabilities.ForPrincipal(cfg, principal)
 	if len(p.grants) == 0 {
 		return nil
 	}
@@ -61,16 +55,11 @@ func (p *policy) accounts(auth *coreauth.Auth) []accountGrant {
 		}
 		return []accountGrant{{allowed: allowed}}
 	}
-	subject, _ := auth.Metadata["account_uuid"].(string)
-	org, _ := auth.Metadata["organization_uuid"].(string)
-	if subject == "" || org == "" {
-		return nil
-	}
+
 	var accounts []accountGrant
 	for alias, capabilities := range p.grants {
 		account := p.aliases[alias]
-		if alias == "" || len(capabilities) == 0 || account.Provider != auth.Provider ||
-			account.CredentialID != auth.ID || account.Subject != subject || account.Organization != org {
+		if alias == "" || len(capabilities) == 0 || !oauthcapabilities.Matches(account, auth) {
 			continue
 		}
 		accounts = append(accounts, accountGrant{alias: alias, allowed: capabilities})

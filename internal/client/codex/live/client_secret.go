@@ -39,6 +39,7 @@ type ClientSecretAuthorization struct {
 	Principal       string
 	IssuerPrincipal string
 	IssuerProvider  string
+	AccountScope    accountScope
 	Session         json.RawMessage
 }
 
@@ -74,7 +75,7 @@ func newClientSecretStore() *clientSecretStore {
 	}
 }
 
-func (s *clientSecretStore) create(session json.RawMessage, lifetime time.Duration, issuerPrincipal, issuerProvider string) (string, ClientSecretAuthorization, time.Time, error) {
+func (s *clientSecretStore) create(session json.RawMessage, lifetime time.Duration, issuerPrincipal, issuerProvider string, scope accountScope) (string, ClientSecretAuthorization, time.Time, error) {
 	if s == nil {
 		return "", ClientSecretAuthorization{}, time.Time{}, errors.New("Realtime client secret store unavailable")
 	}
@@ -90,6 +91,7 @@ func (s *clientSecretStore) create(session json.RawMessage, lifetime time.Durati
 		Principal:       sessionID,
 		IssuerPrincipal: strings.TrimSpace(issuerPrincipal),
 		IssuerProvider:  strings.TrimSpace(issuerProvider),
+		AccountScope:    scope,
 		Session:         append(json.RawMessage(nil), session...),
 	}
 	now := s.currentTime()
@@ -270,7 +272,12 @@ func (h *Handler) createClientSecret(c *gin.Context, session json.RawMessage, ex
 	issuerProvider, _ := c.Get("accessProvider")
 	issuerPrincipalValue, _ := issuerPrincipal.(string)
 	issuerProviderValue, _ := issuerProvider.(string)
-	token, authorization, expiresAt, errCreate := h.clientSecrets.create(upstreamSession, lifetime, issuerPrincipalValue, issuerProviderValue)
+	scope, errScope := h.resolveAccountScope(c, accountScope{})
+	if errScope != nil {
+		writeSelectionError(c, errScope)
+		return
+	}
+	token, authorization, expiresAt, errCreate := h.clientSecrets.create(upstreamSession, lifetime, issuerPrincipalValue, issuerProviderValue, scope)
 	if errCreate != nil {
 		if errors.Is(errCreate, errClientSecretCapacity) {
 			c.Header("Retry-After", "1")
@@ -380,6 +387,7 @@ func liveSelectionHeaders(c *gin.Context) http.Header {
 		return make(http.Header)
 	}
 	headers := c.Request.Header.Clone()
+	headers.Del(realtimeAccountHeader)
 	if _, ok := c.Get(ClientSecretPrincipalContextKey); ok {
 		headers.Del("Authorization")
 		headers.Del("Proxy-Authorization")

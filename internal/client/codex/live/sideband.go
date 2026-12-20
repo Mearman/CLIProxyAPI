@@ -45,6 +45,7 @@ var (
 type liveSession struct {
 	callID                string
 	authID                string
+	accountScope          accountScope
 	model                 string
 	sessionID             string
 	parentSessionID       string
@@ -355,6 +356,11 @@ func (h *Handler) HandleSideband(c *gin.Context) {
 		h.sessions.release(session)
 	}()
 
+	scope, errScope := h.resolveAccountScope(c, session.accountScope)
+	if errScope != nil || scope != session.accountScope {
+		writeSelectionError(c, accountGrantDenied())
+		return
+	}
 	ctx := context.WithValue(c.Request.Context(), "gin", c)
 	ctx = coreexecutor.WithDownstreamWebsocket(ctx)
 	ctx = handlers.EnrichContextWithSessionHierarchy(ctx, c.Request.Header, nil, map[string]any{
@@ -391,6 +397,14 @@ func (h *Handler) HandleSideband(c *gin.Context) {
 		writeSelectionError(c, errSelect)
 		return
 	}
+	if selected != nil && !scope.allows(selected) {
+		if selection != nil && selection != session.homeSelection {
+			selection.End("account_grant_mismatch")
+		}
+		writeSelectionError(c, accountGrantDenied())
+		return
+	}
+
 	if selection != nil && selection.CanonicalSessionID != "" {
 		meta := logging.GetClientRequestMetadata(ctx)
 		meta.SessionID = selection.CanonicalSessionID

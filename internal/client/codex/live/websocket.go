@@ -57,10 +57,23 @@ func (h *Handler) HandleDirectWebsocket(c *gin.Context) {
 	ctx := context.WithValue(c.Request.Context(), "gin", c)
 	ctx = coreexecutor.WithDownstreamWebsocket(ctx)
 	selectionOpts := coreexecutor.Options{Headers: liveSelectionHeaders(c)}
+	scope, errScope := h.resolveAccountScope(c, accountScope{})
+	if errScope != nil {
+		writeSelectionError(c, errScope)
+		return
+	}
+	scope.pin(&selectionOpts)
 	ctx = handlers.EnrichContextWithSessionHierarchy(ctx, selectionOpts.Headers, nil, nil)
 	selection, selected, errSelect := h.selectOAuth(ctx, selectionModel, selectionOpts)
 	if errSelect != nil {
 		writeSelectionError(c, errSelect)
+		return
+	}
+	if selected != nil && !scope.allows(selected) {
+		if selection != nil {
+			selection.End("account_grant_mismatch")
+		}
+		writeSelectionError(c, accountGrantDenied())
 		return
 	}
 	if selected == nil {

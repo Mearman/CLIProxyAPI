@@ -60,6 +60,11 @@ func (h *Handler) HandleHangup(c *gin.Context) {
 		return
 	}
 
+	scope, errScope := h.resolveAccountScope(c, session.accountScope)
+	if errScope != nil || scope != session.accountScope {
+		writeSelectionError(c, accountGrantDenied())
+		return
+	}
 	ctx := context.WithValue(c.Request.Context(), "gin", c)
 	ctx = handlers.EnrichContextWithSessionHierarchy(ctx, liveSelectionHeaders(c), nil, map[string]any{
 		coreexecutor.ExecutionSessionMetadataKey: callID,
@@ -106,6 +111,14 @@ func (h *Handler) HandleHangup(c *gin.Context) {
 		selected = selectedAuth
 		temporarySelection = selection != nil
 	}
+	if selected != nil && !scope.allows(selected) {
+		if temporarySelection {
+			activeSelection.End("account_grant_mismatch")
+		}
+		writeSelectionError(c, accountGrantDenied())
+		return
+	}
+
 	var selectionRelease func()
 	if activeSelection != nil {
 		attemptCtx, releaseAttempt, errAttempt := activeSelection.AttemptContext(ctx)

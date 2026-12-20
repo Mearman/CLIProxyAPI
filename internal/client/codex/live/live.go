@@ -243,10 +243,23 @@ func (h *Handler) Handle(c *gin.Context) {
 		Headers:         liveSelectionHeaders(c),
 		OriginalRequest: body,
 	}
+	scope, errScope := h.resolveAccountScope(c, accountScope{})
+	if errScope != nil {
+		writeSelectionError(c, errScope)
+		return
+	}
+	scope.pin(&selectionOpts)
 	ctx = handlers.EnrichContextWithSessionHierarchy(ctx, selectionOpts.Headers, body, nil)
 	selection, selected, errSelect := h.selectOAuth(ctx, model, selectionOpts)
 	if errSelect != nil {
 		writeSelectionError(c, errSelect)
+		return
+	}
+	if selected != nil && !scope.allows(selected) {
+		if selection != nil {
+			selection.End("account_grant_mismatch")
+		}
+		writeSelectionError(c, accountGrantDenied())
 		return
 	}
 	if selected == nil {
@@ -443,6 +456,7 @@ func (h *Handler) Handle(c *gin.Context) {
 			clientMeta := logging.GetClientRequestMetadata(ctx)
 			session := liveSession{
 				authID:          selected.ID,
+				accountScope:    scope,
 				model:           model,
 				media:           mediaSession,
 				sessionID:       clientMeta.SessionID,
