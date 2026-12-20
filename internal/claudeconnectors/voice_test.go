@@ -164,3 +164,15 @@ func TestClaudeVoiceGrantRoutesAndRevokesStreams(t *testing.T) {
 		_ = conn.Close()
 	}
 }
+
+func TestClaudeVoiceNormalizesControlFrames(t *testing.T) {
+	normalized, ok := voiceFrame(websocket.TextMessage, []byte(`{"type":"Unsupported","Type":"CloseStream"}`))
+	if !ok || string(normalized) != `{"type":"CloseStream"}` {
+		t.Fatal("speech control did not produce a single upstream action")
+	}
+	for _, invalid := range []string{`{"type":"KeepAlive","account":"other"}`, `{"type":"Unsupported"}`, `{"type":"KeepAlive"}{}`} {
+		if _, ok := voiceFrame(websocket.TextMessage, []byte(invalid)); ok {
+			t.Fatalf("speech relay accepted an unsupported control: %s", invalid)
+		}
+	}
+}

@@ -257,7 +257,11 @@ func relayVoice(ctx context.Context, client, upstream *websocket.Conn, stillAuth
 	}()
 	for {
 		kind, data, err := client.ReadMessage()
-		if err != nil || !stillAuthorized() || !validVoiceFrame(kind, data) || upstream.WriteMessage(kind, data) != nil {
+		if err != nil || !stillAuthorized() {
+			break
+		}
+		frame, ok := voiceFrame(kind, data)
+		if !ok || upstream.WriteMessage(kind, frame) != nil {
 			break
 		}
 	}
@@ -265,18 +269,27 @@ func relayVoice(ctx context.Context, client, upstream *websocket.Conn, stillAuth
 	<-done
 }
 
-func validVoiceFrame(kind int, data []byte) bool {
+func voiceFrame(kind int, data []byte) ([]byte, bool) {
 	if kind == websocket.BinaryMessage {
-		return len(data) > 0 && len(data)%2 == 0
+		return data, len(data) > 0 && len(data)%2 == 0
+	}
+	if kind != websocket.TextMessage || !json.Valid(data) {
+		return nil, false
 	}
 	var control struct {
 		Type string `json:"type"`
 	}
-	if kind != websocket.TextMessage {
-		return false
-	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
-	return json.Valid(data) && decoder.Decode(&control) == nil &&
-		(control.Type == "KeepAlive" || control.Type == "CloseStream")
+	if decoder.Decode(&control) != nil {
+		return nil, false
+	}
+	switch control.Type {
+	case "KeepAlive":
+		return []byte(`{"type":"KeepAlive"}`), true
+	case "CloseStream":
+		return []byte(`{"type":"CloseStream"}`), true
+	default:
+		return nil, false
+	}
 }
