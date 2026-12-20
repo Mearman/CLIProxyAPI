@@ -44,3 +44,21 @@ func TestConnectorStreamKeepsClientToolAndReindexesAfterInternalCall(t *testing.
 		t.Fatal("accepted incomplete stream containing a connector call")
 	}
 }
+
+func TestConnectorStreamHandlesEmptyToolInputDelta(t *testing.T) {
+	var wire []byte
+	for _, raw := range []string{
+		`{"type":"message_start","message":{"id":"msg_empty","content":[]}}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"internal","name":"connector_tool","input":{}}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":""}}`,
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"message_delta","delta":{"stop_reason":"tool_use"}}`,
+		`{"type":"message_stop"}`,
+	} {
+		wire = common.AppendSSEEventString(wire, ojson.Get(raw, "type").String(), raw, 2)
+	}
+	_, reply, err := parseConnectorStream(wire, func(name string) bool { return name == "connector_tool" })
+	if err != nil || ojson.GetBytes(reply, "content.0.input").Raw != "{}" {
+		t.Fatalf("empty input delta did not preserve the starter input object: %v", err)
+	}
+}

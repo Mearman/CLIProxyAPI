@@ -121,7 +121,9 @@ func (a *ClaudeContentStream) observeBlockDelta(root ojson.Result) {
 		a.appendBlockText(block, &block.signature, &block.signatureInitialized, "signature", delta.Get("signature").String())
 	case "input_json_delta":
 		suffix := delta.Get("partial_json").String()
-		if a.reserveBytes(len(suffix)) {
+		// Anthropic can send an empty delta for a tool with no arguments.
+		// Retain the tool start's input object if no bytes follow.
+		if suffix != "" && a.reserveBytes(len(suffix)) {
 			block.input.WriteString(suffix)
 			block.hasInputDelta = true
 		}
