@@ -124,7 +124,8 @@ func (g *Gateway) tools(ctx context.Context, principal string) []target {
 				}
 			}
 			artifacts = artifacts || account.discoversArtifacts() ||
-				(account.allows(artifactImportCapability) && policy.hasArtifactImportSource(account.alias))
+				(account.allows(artifactImportCapability) && policy.hasArtifactImportSource(account.alias, "claude.artifacts.read")) ||
+				(account.allows(artifactAssetImportCapability) && policy.hasArtifactImportSource(account.alias, artifactAssetReadGrant))
 			connectors = connectors || account.discoversConnectors()
 		}
 		if !artifacts && !connectors {
@@ -133,8 +134,9 @@ func (g *Gateway) tools(ctx context.Context, principal string) []target {
 		group.Go(func() error {
 			for _, entry := range g.accountTools(ctx, auth, token, artifacts, connectors) {
 				for _, account := range accounts {
+					sourceCapability := artifactImportSourceCapability(entry.upstreamName)
 					if account.allows(entry.capability()) &&
-						(entry.upstreamName != artifactImportTool || policy.hasArtifactImportSource(account.alias)) {
+						(sourceCapability == "" || policy.hasArtifactImportSource(account.alias, sourceCapability)) {
 						results[i] = append(results[i], entry.forAlias(account.alias))
 					}
 				}
@@ -215,6 +217,15 @@ func (g *Gateway) accountTools(ctx context.Context, auth *coreauth.Auth, token s
 						create := entry
 						create.Name = artifactCreateFilesTool
 						catalog = append(catalog, namedTarget(auth, "", "Claude Artifacts", artifactFileTool(create), true))
+					}
+					if entry.Name == artifactUploadAssetsTool {
+						copyTool := tool{
+							Name:        artifactAssetImportTool,
+							Description: "Copy assets from another granted Claude account into a private Artifact.",
+							InputSchema: json.RawMessage(artifactAssetImportSchema),
+							Annotations: entry.Annotations,
+						}
+						catalog = append(catalog, namedTarget(auth, "", "Claude Artifacts", copyTool, true))
 					}
 					entry = artifactFileTool(entry)
 				}
@@ -365,8 +376,13 @@ func (g *Gateway) invoke(ctx context.Context, principal string, entry target, ar
 		return result, nil
 	}
 
-	if entry.artifact && entry.upstreamName == artifactImportTool {
-		return g.importArtifactFiles(ctx, principal, entry, arguments)
+	if entry.artifact {
+		switch entry.upstreamName {
+		case artifactImportTool:
+			return g.importArtifactFiles(ctx, principal, entry, arguments)
+		case artifactAssetImportTool:
+			return g.importArtifactAssets(ctx, principal, entry, arguments)
+		}
 	}
 	if entry.artifact && (entry.upstreamName == artifactCreateFilesTool || entry.upstreamName == artifactPublishFilesTool || entry.upstreamName == artifactUploadAssetsTool) {
 		return g.publishArtifactFiles(ctx, client, principal, entry, token, arguments)

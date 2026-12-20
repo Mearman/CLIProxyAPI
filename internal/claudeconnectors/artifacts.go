@@ -43,6 +43,8 @@ func artifactBuiltinCapability(name string) string {
 		return artifactFilesUpdateCapability
 	case artifactImportTool:
 		return artifactImportCapability
+	case artifactAssetImportTool:
+		return artifactAssetImportCapability
 	case "copy_file":
 		return artifactFileCopyCapability
 	case artifactUploadAssetsTool:

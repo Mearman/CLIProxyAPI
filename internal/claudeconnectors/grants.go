@@ -88,13 +88,13 @@ func (a accountGrant) discoversArtifacts() bool {
 	})
 }
 
-func (p *policy) hasArtifactImportSource(destinationAlias string) bool {
+func (p *policy) hasArtifactImportSource(destinationAlias, sourceCapability string) bool {
 	destination := p.aliases[destinationAlias]
 	for alias, capabilities := range p.grants {
 		source := p.aliases[alias]
 		if alias != destinationAlias && source.Provider == "claude" && source.Subject != "" &&
 			(source.Subject != destination.Subject || source.Organization != destination.Organization) &&
-			slices.Contains(capabilities, "claude.artifacts.read") {
+			(accountGrant{allowed: capabilities}).allows(sourceCapability) {
 			return true
 		}
 	}
@@ -131,11 +131,20 @@ func (t target) forAlias(alias string) target {
 }
 
 func (g *Gateway) authorizedTarget(principal string, entry target) (*coreauth.Auth, string) {
+	if entry.artifact && artifactBuiltinCapability(entry.upstreamName) == "" && !artifactReadOnlyHint(entry.Annotations) {
+		return nil, ""
+	}
+	return g.authorizedTargetAccount(principal, entry)
+}
+
+// authorizedTargetAccount checks the credential and grant. Callers that use a
+// discovered read-only tool must independently verify its provider annotations.
+func (g *Gateway) authorizedTargetAccount(principal string, entry target) (*coreauth.Auth, string) {
 	policy := capabilityPolicy(g.config(), principal)
 	auth, found := g.manager.GetByID(entry.authID)
 	token := tokenOf(auth)
 	if policy == nil || !found || token == "" || auth.RegistrationEpoch != entry.epoch ||
-		entry.accountLogin != artifactIdentity(auth, token) || (entry.artifact && artifactBuiltinCapability(entry.upstreamName) == "" && !artifactReadOnlyHint(entry.Annotations)) {
+		entry.accountLogin != artifactIdentity(auth, token) {
 		return nil, ""
 	}
 	for _, account := range policy.accounts(auth) {

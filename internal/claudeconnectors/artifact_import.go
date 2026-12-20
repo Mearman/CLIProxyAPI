@@ -10,6 +10,7 @@ import (
 	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/oauthcapabilities"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
 const (
@@ -147,36 +148,20 @@ func (g *Gateway) importArtifactFiles(ctx context.Context, principal string, des
 	if err != nil {
 		return nil, err
 	}
-	policy := capabilityPolicy(g.config(), principal)
-	if policy == nil || policy.legacy {
-		return nil, fmt.Errorf("Artifact import requires explicit account grants")
+	accounts, err := g.artifactImportAccounts(principal, args.fromAccount, "read_file", destination)
+	if err != nil {
+		return nil, err
 	}
-	sourceAccount := policy.aliases[args.fromAccount]
-	sourceAuth, found := g.manager.GetByID(sourceAccount.CredentialID)
-	if !found || !oauthcapabilities.Matches(sourceAccount, sourceAuth) {
-		return nil, fmt.Errorf("Artifact import source account is unavailable or not granted")
-	}
-	source := namedTarget(sourceAuth, "", "Claude Artifacts", tool{Name: "read_file"}, true).forAlias(args.fromAccount)
-	_, sourceToken := g.authorizedTarget(principal, source)
-	destAuth, destToken := g.authorizedTarget(principal, destination)
-	if sourceToken == "" || destToken == "" || source.accountLogin == destination.accountLogin {
-		return nil, fmt.Errorf("Artifact import requires grants on two distinct accounts")
-	}
-	stillAuthorized := func() bool {
-		_, currentSource := g.authorizedTarget(principal, source)
-		_, currentDest := g.authorizedTarget(principal, destination)
-		return currentSource == sourceToken && currentDest == destToken
-	}
-	if !stillAuthorized() {
+	if !accounts.stillAuthorized() {
 		return nil, fmt.Errorf("Artifact import access was revoked")
 	}
 
-	destinationClient := g.clientFor(ctx, destAuth)
+	destinationClient := g.clientFor(ctx, accounts.destination)
 	destSession := session{endpoint: artifactsURL}
-	if err := destSession.initialize(ctx, destinationClient, destToken); err != nil || !stillAuthorized() {
+	if err := destSession.initialize(ctx, destinationClient, accounts.destToken); err != nil || !accounts.stillAuthorized() {
 		return nil, fmt.Errorf("Artifact import destination is unavailable")
 	}
-	detail, _, err := destSession.request(ctx, destinationClient, destToken, "tools/call", map[string]any{
+	detail, _, err := destSession.request(ctx, destinationClient, accounts.destToken, "tools/call", map[string]any{
 		"name": "get_artifact", "arguments": map[string]string{"slug": args.slug},
 	})
 	current := artifactToolMetadata(ojson.ParseBytes(detail))
@@ -185,15 +170,15 @@ func (g *Gateway) importArtifactFiles(ctx context.Context, principal string, des
 		return nil, fmt.Errorf("Artifact import requires a private destination at the selected base version")
 	}
 
-	sourceClient := g.clientFor(ctx, sourceAuth)
+	sourceClient := g.clientFor(ctx, accounts.source)
 	sourceSession := session{endpoint: artifactsURL}
-	if !stillAuthorized() {
+	if !accounts.stillAuthorized() {
 		return nil, fmt.Errorf("Artifact import access was revoked")
 	}
-	if err := sourceSession.initialize(ctx, sourceClient, sourceToken); err != nil || !stillAuthorized() {
+	if err := sourceSession.initialize(ctx, sourceClient, accounts.sourceToken); err != nil || !accounts.stillAuthorized() {
 		return nil, fmt.Errorf("Artifact import source is unavailable")
 	}
-	raw, _, err := sourceSession.request(ctx, sourceClient, sourceToken, "tools/call", map[string]any{
+	raw, _, err := sourceSession.request(ctx, sourceClient, accounts.sourceToken, "tools/call", map[string]any{
 		"name": "read_file", "arguments": map[string]any{"slug": args.fromSlug, "paths": args.paths},
 	})
 	if err != nil {
@@ -203,8 +188,8 @@ func (g *Gateway) importArtifactFiles(ctx context.Context, principal string, des
 	if err != nil {
 		return nil, err
 	}
-	result, err := publishStagedArtifactFiles(ctx, destinationClient, destToken, artifactPublishFilesTool,
-		map[string]any{"slug": args.slug, "base_version": args.baseVersion, "mode": "patch"}, files, stillAuthorized)
+	result, err := publishStagedArtifactFiles(ctx, destinationClient, accounts.destToken, artifactPublishFilesTool,
+		map[string]any{"slug": args.slug, "base_version": args.baseVersion, "mode": "patch"}, files, accounts.stillAuthorized)
 	if err != nil {
 		return nil, err
 	}
@@ -215,6 +200,50 @@ func (g *Gateway) importArtifactFiles(ctx context.Context, principal string, des
 		return nil, fmt.Errorf("Artifact import could not confirm the destination version")
 	}
 	return accountToolResult(map[string]any{"slug": args.slug, "version": version, "copied_files": len(files)})
+}
+
+func artifactImportSourceCapability(name string) string {
+	switch name {
+	case artifactImportTool:
+		return "claude.artifacts.read"
+	case artifactAssetImportTool:
+		return artifactAssetReadGrant
+	default:
+		return ""
+	}
+}
+
+type artifactImportSelection struct {
+	source, destination    *coreauth.Auth
+	sourceToken, destToken string
+	stillAuthorized        func() bool
+}
+
+func (g *Gateway) artifactImportAccounts(principal, sourceAlias, sourceTool string, destination target) (artifactImportSelection, error) {
+	policy := capabilityPolicy(g.config(), principal)
+	if policy == nil || policy.legacy {
+		return artifactImportSelection{}, fmt.Errorf("Artifact import requires explicit account grants")
+	}
+	account := policy.aliases[sourceAlias]
+	auth, found := g.manager.GetByID(account.CredentialID)
+	if !found || !oauthcapabilities.Matches(account, auth) {
+		return artifactImportSelection{}, fmt.Errorf("Artifact import source account is unavailable or not granted")
+	}
+	source := namedTarget(auth, "", "Claude Artifacts", tool{Name: sourceTool}, true).forAlias(sourceAlias)
+	sourceAuth, sourceToken := g.authorizedTargetAccount(principal, source)
+	destAuth, destToken := g.authorizedTarget(principal, destination)
+	if sourceToken == "" || destToken == "" || source.accountLogin == destination.accountLogin {
+		return artifactImportSelection{}, fmt.Errorf("Artifact import requires grants on two distinct accounts")
+	}
+	stillAuthorized := func() bool {
+		_, currentSource := g.authorizedTargetAccount(principal, source)
+		_, currentDest := g.authorizedTarget(principal, destination)
+		return currentSource == sourceToken && currentDest == destToken
+	}
+	return artifactImportSelection{
+		source: sourceAuth, destination: destAuth,
+		sourceToken: sourceToken, destToken: destToken, stillAuthorized: stillAuthorized,
+	}, nil
 }
 
 func isPrivateArtifactImportTarget(metadata ojson.Result) bool {

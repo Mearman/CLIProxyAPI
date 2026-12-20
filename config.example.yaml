@@ -206,6 +206,9 @@ access:
 # Grant claude.artifacts.assets.copy to copy assets or eligible served files
 # between Artifacts accessible through the selected account. Grant
 # claude.artifacts.assets.delete to remove an asset by its opaque ID.
+# Grant claude.artifacts.assets.import on a private destination account to
+# copy asset bytes from a distinct private source account. The client also needs
+# claude.artifacts.inspect/read_asset on the source.
 # Grant claude.artifacts.files.import on a destination account to copy selected
 # files into an exact private Artifact version. The same client also needs
 # claude.artifacts.read on the distinct source account.
