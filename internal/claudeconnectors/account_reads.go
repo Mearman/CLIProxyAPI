@@ -29,6 +29,8 @@ var accountToolsCatalog = []accountTool{
 	{grant: "claude.cloud.sessions.events", name: "claude_cloud_session_events", description: "Read conversation messages and activity from a Claude Code cloud session", cloud: cloudSessionEvents},
 	{grant: "claude.cloud.sessions.message", name: "claude_cloud_session_message", description: "Queue a user text message in a Claude Code cloud session", cloud: cloudSessionMessage},
 	{grant: "claude.cloud.sessions.archive", name: "claude_cloud_session_archive", description: "Archive a Claude Code cloud session", cloud: cloudSessionArchive},
+	{grant: "claude.cloud.environments.list", name: "claude_cloud_environments", description: "List cloud environments in the selected Claude workspace", cloud: cloudEnvironmentList},
+	{grant: "claude.cloud.sessions.create", name: "claude_cloud_session_create", description: "Start a new Claude Code session on a selected environment with a user prompt", cloud: cloudSessionCreate},
 }
 
 func accountToolTarget(auth *coreauth.Auth, read accountTool) target {

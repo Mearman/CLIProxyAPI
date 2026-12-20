@@ -13,7 +13,7 @@ import (
 
 func accountToolAnnotations(operation cloudOperation) json.RawMessage {
 	switch operation {
-	case cloudSessionMessage:
+	case cloudSessionMessage, cloudSessionCreate:
 		return json.RawMessage(`{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":true}`)
 	case cloudSessionArchive:
 		return json.RawMessage(`{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":true}`)
@@ -50,7 +50,7 @@ func writeCloudSession(ctx context.Context, client *http.Client, auth *coreauth.
 	if !stillAuthorized() {
 		return nil, fmt.Errorf("Claude cloud access was revoked")
 	}
-	result, err := fetchCloudJSON(ctx, client, http.MethodPost, endpoint, token, profile.Organization.UUID, body)
+	result, err := fetchCloudJSON(ctx, client, operation, http.MethodPost, endpoint, token, profile.Organization.UUID, body)
 	if err != nil {
 		return nil, err
 	}
@@ -74,9 +74,9 @@ func buildCloudMessage(sessionID string, args map[string]json.RawMessage) (strin
 			return "", nil, fmt.Errorf("unsupported Claude cloud message argument %q", field)
 		}
 	}
-	var userText string
-	if json.Unmarshal(args["text"], &userText) != nil || strings.TrimSpace(userText) == "" || len(userText) > 256<<10 {
-		return "", nil, fmt.Errorf("Claude cloud messages require nonempty text up to 256 KiB")
+	userText, err := cloudText(args["text"])
+	if err != nil {
+		return "", nil, err
 	}
 	messageID := uuid.NewString()
 	if raw, ok := args["message_id"]; ok {
@@ -90,13 +90,24 @@ func buildCloudMessage(sessionID string, args map[string]json.RawMessage) (strin
 		}
 		messageID = parsed.String()
 	}
-	payload := map[string]any{
+	body, err := json.Marshal(map[string]any{"session_id": sessionID, "events": []map[string]any{cloudUserEvent(messageID, userText)}})
+	return messageID, body, err
+}
+
+func cloudText(raw json.RawMessage) (string, error) {
+	var value string
+	if json.Unmarshal(raw, &value) != nil || strings.TrimSpace(value) == "" || len(value) > 256<<10 {
+		return "", fmt.Errorf("Claude cloud messages require nonempty text up to 256 KiB")
+	}
+	return value, nil
+}
+
+func cloudUserEvent(messageID, text string) map[string]any {
+	return map[string]any{"payload": map[string]any{
 		"type": "user",
 		"uuid": messageID,
 		"message": map[string]any{
-			"role": "user", "content": []map[string]string{{"type": "text", "text": userText}},
+			"role": "user", "content": []map[string]string{{"type": "text", "text": text}},
 		},
-	}
-	body, err := json.Marshal(map[string]any{"session_id": sessionID, "events": []map[string]any{{"payload": payload}}})
-	return messageID, body, err
+	}}
 }

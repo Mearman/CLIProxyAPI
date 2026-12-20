@@ -23,13 +23,20 @@ const (
 	cloudSessionEvents
 	cloudSessionMessage
 	cloudSessionArchive
-	cloudSessionsURL = "https://api.anthropic.com/v1/code/sessions"
+	cloudEnvironmentList
+	cloudSessionCreate
+	cloudEnvironmentsURL = "https://api.anthropic.com/v1/environments"
+	cloudSessionsURL     = "https://api.anthropic.com/v1/code/sessions"
 )
 
 const cloudPaginationProperties = `"limit":{"type":"integer","minimum":1,"maximum":100},"cursor":{"type":"string","maxLength":8192,"description":"Cursor from the previous page from the same account and tool"}`
 
 func (read cloudOperation) inputSchema() json.RawMessage {
 	switch read {
+	case cloudEnvironmentList:
+		return json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"include_archived":{"type":"boolean"},` + cloudPaginationProperties + `}}`)
+	case cloudSessionCreate:
+		return json.RawMessage(`{"type":"object","additionalProperties":false,"required":["environment_id","title","text"],"properties":{"environment_id":{"type":"string"},"title":{"type":"string","minLength":1,"maxLength":256},"text":{"type":"string","minLength":1,"maxLength":262144},"model":{"type":"string","maxLength":128}}}`)
 	case cloudSessionList:
 		return json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{` + cloudPaginationProperties + `}}`)
 	case cloudSessionDetail, cloudSessionArchive:
@@ -42,7 +49,11 @@ func (read cloudOperation) inputSchema() json.RawMessage {
 }
 
 func validCloudSessionID(id string) bool {
-	for _, prefix := range []string{"session_", "cse_"} {
+	return validCloudResourceID(id, "session_", "cse_")
+}
+
+func validCloudResourceID(id string, prefixes ...string) bool {
+	for _, prefix := range prefixes {
 		if suffix, found := strings.CutPrefix(id, prefix); found {
 			const valid = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
 			return suffix != "" && len(suffix) <= 128 && strings.Trim(suffix, valid) == ""
@@ -57,7 +68,7 @@ func (read cloudOperation) endpoint(args map[string]json.RawMessage) (string, st
 	for name, raw := range args {
 		switch name {
 		case "session_id":
-			if read == cloudSessionList || json.Unmarshal(raw, &identifier) != nil || !validCloudSessionID(identifier) {
+			if (read != cloudSessionDetail && read != cloudSessionEvents) || json.Unmarshal(raw, &identifier) != nil || !validCloudSessionID(identifier) {
 				return "", "", fmt.Errorf("invalid Claude cloud session ID")
 			}
 		case "limit":
@@ -71,13 +82,26 @@ func (read cloudOperation) endpoint(args map[string]json.RawMessage) (string, st
 			if read == cloudSessionDetail || json.Unmarshal(raw, &cursor) != nil || cursor == "" || len(cursor) > 8192 {
 				return "", "", fmt.Errorf("invalid Claude cloud page cursor")
 			}
-			query.Set("cursor", cursor)
+			parameter := "cursor"
+			if read == cloudEnvironmentList {
+				parameter = "page"
+			}
+			query.Set(parameter, cursor)
+		case "include_archived":
+			var include *bool
+			if read != cloudEnvironmentList || json.Unmarshal(raw, &include) != nil || include == nil {
+				return "", "", fmt.Errorf("invalid Claude cloud archived-environment filter")
+			}
+			query.Set("include_archived", strconv.FormatBool(*include))
 		default:
 			return "", "", fmt.Errorf("unsupported Claude cloud session argument %q", name)
 		}
 	}
 	endpoint := cloudSessionsURL
-	if read != cloudSessionList {
+	if read == cloudEnvironmentList {
+		endpoint = cloudEnvironmentsURL
+	}
+	if read == cloudSessionDetail || read == cloudSessionEvents {
 		if identifier == "" {
 			return "", "", fmt.Errorf("Claude cloud session ID is required")
 		}
@@ -95,7 +119,7 @@ func (read cloudOperation) endpoint(args map[string]json.RawMessage) (string, st
 	return endpoint, identifier, nil
 }
 
-func fetchCloudJSON(ctx context.Context, client *http.Client, method, endpoint, token, organization string, body []byte) (ojson.Result, error) {
+func fetchCloudJSON(ctx context.Context, client *http.Client, operation cloudOperation, method, endpoint, token, organization string, body []byte) (ojson.Result, error) {
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return ojson.Result{}, fmt.Errorf("could not build Claude cloud request")
@@ -107,6 +131,10 @@ func fetchCloudJSON(ctx context.Context, client *http.Client, method, endpoint, 
 	}
 	req.Header.Set("Anthropic-Version", "2023-06-01")
 	req.Header.Set("Anthropic-Beta", "ccr-byoc-2025-07-29")
+	if operation == cloudEnvironmentList {
+		req.Header.Set("Anthropic-Version", "2026-10-21")
+		req.Header.Set("Anthropic-Beta", "managed-agents-2026-04-01")
+	}
 	req.Header.Set("X-Organization-UUID", organization)
 	response, err := client.Do(req)
 	if err != nil {
@@ -131,6 +159,9 @@ func fetchCloudJSON(ctx context.Context, client *http.Client, method, endpoint, 
 }
 
 func invokeCloudSession(ctx context.Context, client *http.Client, auth *coreauth.Auth, token string, read cloudOperation, args map[string]json.RawMessage, stillAuthorized func() bool) (json.RawMessage, error) {
+	if read == cloudSessionCreate {
+		return launchCloudSession(ctx, client, auth, token, args, stillAuthorized)
+	}
 	if read == cloudSessionMessage || read == cloudSessionArchive {
 		return writeCloudSession(ctx, client, auth, token, read, args, stillAuthorized)
 	}
@@ -145,7 +176,7 @@ func invokeCloudSession(ctx context.Context, client *http.Client, auth *coreauth
 	if !stillAuthorized() {
 		return nil, fmt.Errorf("Claude cloud access was revoked")
 	}
-	doc, err := fetchCloudJSON(ctx, client, http.MethodGet, endpoint, token, profile.Organization.UUID, nil)
+	doc, err := fetchCloudJSON(ctx, client, read, http.MethodGet, endpoint, token, profile.Organization.UUID, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -171,27 +202,42 @@ func invokeCloudSession(ctx context.Context, client *http.Client, auth *coreauth
 			page = append(page, cloudSessionFields(item))
 		case cloudSessionEvents:
 			page = append(page, cloudEventFields(item))
+		case cloudEnvironmentList:
+			if !validCloudResourceID(item.Get("id").String(), "env_", "ccpool_") {
+				return nil, fmt.Errorf("Claude cloud returned an unexpected environment ID")
+			}
+			environment := cloudScalarFields(item, "id", "name", "description", "scope", "state", "created_at", "updated_at", "archived_at")
+			if kind := item.Get("config.type").String(); kind != "" {
+				environment["kind"] = kind
+			}
+			page = append(page, environment)
 		}
 	}
 	result := map[string]any{"data": page}
-	if cursor := doc.Get("next_cursor"); cursor.Type == ojson.String && cursor.String() != "" {
+	cursorField := "next_cursor"
+	if read == cloudEnvironmentList {
+		cursorField = "next_page"
+	}
+	if cursor := doc.Get(cursorField); cursor.Type == ojson.String && cursor.String() != "" {
 		result["next_cursor"] = cursor.String()
 	}
 	return accountToolResult(result)
 }
 
-func cloudSessionFields(session ojson.Result) map[string]any {
-	fields := map[string]any{}
-	for _, key := range []string{
-		"id", "title", "status", "status_bucket", "created_at", "updated_at", "last_event_at",
-		"environment_id", "environment_kind", "connection_status", "worker_status", "unread",
-		"foreground_active", "user_message_count",
-	} {
-		if value := session.Get(key); value.Exists() && !value.IsObject() && !value.IsArray() {
+func cloudScalarFields(record ojson.Result, keys ...string) map[string]any {
+	fields := make(map[string]any)
+	for _, key := range keys {
+		if value := record.Get(key); value.Exists() && !value.IsObject() && !value.IsArray() {
 			fields[key] = json.RawMessage(value.Raw)
 		}
 	}
 	return fields
+}
+
+func cloudSessionFields(session ojson.Result) map[string]any {
+	return cloudScalarFields(session, "id", "title", "status", "status_bucket", "created_at", "updated_at", "last_event_at",
+		"environment_id", "environment_kind", "connection_status", "worker_status", "unread",
+		"foreground_active", "user_message_count")
 }
 
 func cloudEventFields(event ojson.Result) map[string]any {
