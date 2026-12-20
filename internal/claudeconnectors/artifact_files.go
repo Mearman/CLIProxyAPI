@@ -234,12 +234,12 @@ func uploadArtifactFile(ctx context.Context, client *http.Client, upload artifac
 }
 
 func (g *Gateway) publishArtifactFiles(ctx context.Context, client *http.Client, principal string, entry target, token string, input map[string]json.RawMessage) (json.RawMessage, error) {
-	publishTool, nameField := artifactPublishFilesTool, "as"
+	publishTool := artifactPublishFilesTool
 	var params map[string]any
 	var files []artifactFile
 	var err error
 	if entry.upstreamName == artifactUploadAssetsTool {
-		publishTool, nameField = artifactUploadAssetsTool, "name"
+		publishTool = artifactUploadAssetsTool
 		params, files, err = artifactAssetUploadArgs(input)
 	} else {
 		params, files, err = artifactFilePublishArgs(entry.upstreamName, input)
@@ -250,6 +250,17 @@ func (g *Gateway) publishArtifactFiles(ctx context.Context, client *http.Client,
 	stillAuthorized := func() bool {
 		_, current := g.authorizedTarget(principal, entry)
 		return current == token
+	}
+	return publishStagedArtifactFiles(ctx, client, token, publishTool, params, files, stillAuthorized)
+}
+
+func publishStagedArtifactFiles(ctx context.Context, client *http.Client, token, publishTool string, params map[string]any, files []artifactFile, stillAuthorized func() bool) (json.RawMessage, error) {
+	nameField := "as"
+	if publishTool == artifactUploadAssetsTool {
+		nameField = "name"
+	}
+	if !stillAuthorized() {
+		return nil, fmt.Errorf("Claude Artifact file access was revoked")
 	}
 	session := session{endpoint: artifactsURL}
 	if err := session.initialize(ctx, client, token); err != nil {
