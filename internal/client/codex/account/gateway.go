@@ -29,8 +29,10 @@ type operation struct {
 }
 
 const (
-	listAppsMethod = "app/list"
-	readAppsMethod = "app/read"
+	listAppsMethod  = "app/list"
+	readAppsMethod  = "app/read"
+	listHostedReads = "cliproxy/apps/list-read-tools"
+	callHostedRead  = "cliproxy/apps/call-read-tool"
 )
 
 var operations = []operation{
@@ -40,10 +42,16 @@ var operations = []operation{
 	{"codex.apps.discover", "list_apps", listAppsMethod, "Discover ChatGPT app metadata, availability, and enabled state", nil},
 	{"codex.apps.inspect", "app_metadata", readAppsMethod, "Read metadata and tool summaries for selected ChatGPT apps", nil},
 	{"codex.apps.inspect", "installed_apps", "app/installed", "Read installed ChatGPT apps and their effective callable state", map[string]bool{"forceRefresh": true}},
+	{"codex.apps.read", "app_read_tools", listHostedReads, "Discover authorized read-only hosted app tools and their input schemas", nil},
+	{"codex.apps.read", "app_read_call", callHostedRead, "Call an authorized read-only hosted app tool by its discovered name", nil},
 }
 
 func (op operation) inputSchema() json.RawMessage {
 	switch op.method {
+	case listHostedReads:
+		return json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"query":{"type":"string","maxLength":256}}}`)
+	case callHostedRead:
+		return json.RawMessage(`{"type":"object","additionalProperties":false,"required":["tool","arguments"],"properties":{"tool":{"type":"string","minLength":1,"maxLength":256},"arguments":{"type":"object"}}}`)
 	case readAppsMethod:
 		return json.RawMessage(`{"type":"object","additionalProperties":false,"required":["appIds"],"properties":{"appIds":{"type":"array","minItems":1,"maxItems":100,"items":{"type":"string","minLength":1,"maxLength":256}}}}`)
 	case listAppsMethod:
@@ -53,6 +61,9 @@ func (op operation) inputSchema() json.RawMessage {
 }
 
 func (op operation) requestParams(args map[string]json.RawMessage) (any, error) {
+	if op.method == listHostedReads || op.method == callHostedRead {
+		return hostedReadParams(op.method, args)
+	}
 	if op.method == readAppsMethod {
 		var ids []string
 		if len(args) != 1 || json.Unmarshal(args["appIds"], &ids) != nil || len(ids) == 0 || len(ids) > 100 {
@@ -213,6 +224,9 @@ func (g *Gateway) callBound(ctx context.Context, principal, name string, args ma
 		}
 		if !g.hasTarget(principal, name, entry.credential.RegistrationEpoch) {
 			return nil, mcpgateway.ErrUnknownTool
+		}
+		if entry.operation.method == callHostedRead {
+			return result, nil
 		}
 		return json.Marshal(map[string]any{
 			"content":           []map[string]string{{"type": "text", "text": string(result)}},

@@ -42,7 +42,7 @@ func (r *appRPC) request(method string, params any) (json.RawMessage, error) {
 			// The app server can request token refresh. Account reads do not
 			// refresh credentials or switch accounts.
 			if err := r.input.Encode(map[string]any{"id": json.RawMessage(id.Raw), "error": map[string]any{
-				"code": -32000, "message": "Account query cannot refresh authorization",
+				"code": -32000, "message": "Account tool cannot refresh authorization or approve an input request",
 			}}); err != nil {
 				return nil, errAppServer
 			}
@@ -123,8 +123,16 @@ func queryAppServer(ctx context.Context, executable string, credential *coreauth
 		!strings.EqualFold(identity.Get("email").String(), expected) {
 		return nil, errAppServer
 	}
-	if method == "account/read" {
+	switch method {
+	case "account/read":
 		return profile, nil
+	case listHostedReads, callHostedRead:
+		request, ok := params.(hostedReadRequest)
+		if !ok {
+			return nil, errAppServer
+		}
+		return rpc.hostedRead(method, request)
+	default:
+		return rpc.request(method, params)
 	}
-	return rpc.request(method, params)
 }
