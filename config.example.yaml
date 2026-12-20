@@ -219,6 +219,7 @@ access:
 # Grant claude.cloud.environments.list to discover eligible environments.
 # Grant claude.account.skills.list to list account skill metadata.
 # Grant claude.account.skills.read separately to return an enabled skill's root manifest.
+# Grant claude.account.skills.files.read to list and read supporting files by byte range.
 # Grant claude.cloud.environments.read for environment configuration.
 # Grant claude.cloud.environments.create, claude.cloud.environments.update,
 # claude.cloud.environments.archive, and claude.cloud.environments.delete separately.

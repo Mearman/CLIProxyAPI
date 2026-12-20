@@ -27,14 +27,31 @@ const (
 
 var skillReadSchema = json.RawMessage(`{"type":"object","additionalProperties":false,"required":["skill_id"],"properties":{"skill_id":{"type":"string","minLength":1,"maxLength":160,"description":"Exact skill ID from the selected account's skill inventory"}}}`)
 
+func isAccountSkillGrant(grant string) bool {
+	return grant == claudeSkillsListGrant || grant == claudeSkillsReadGrant || grant == claudeSkillFilesGrant
+}
+
 func invokeAccountSkills(ctx context.Context, client *http.Client, auth *coreauth.Auth, token, grant string, args map[string]json.RawMessage, stillAuthorized func() bool) (json.RawMessage, error) {
 	var id string
-	if grant == claudeSkillsReadGrant {
-		if len(args) != 1 || json.Unmarshal(args["skill_id"], &id) != nil || !validAccountSkillID(id) {
+	var fileRequest skillFileRequest
+	switch grant {
+	case claudeSkillsReadGrant, claudeSkillFilesGrant:
+		if json.Unmarshal(args["skill_id"], &id) != nil || !validAccountSkillID(id) {
 			return nil, fmt.Errorf("a valid Claude account skill ID is required")
 		}
-	} else if len(args) != 0 {
-		return nil, fmt.Errorf("Claude account skill inventory does not accept arguments")
+		if grant == claudeSkillFilesGrant {
+			var err error
+			fileRequest, err = parseSkillFileRequest(args)
+			if err != nil {
+				return nil, err
+			}
+		} else if len(args) != 1 {
+			return nil, fmt.Errorf("Claude skill manifest reads accept only a skill ID")
+		}
+	case claudeSkillsListGrant:
+		if len(args) != 0 {
+			return nil, fmt.Errorf("Claude account skill inventory does not accept arguments")
+		}
 	}
 	profile, err := verifySubscriptionProfile(ctx, client, auth, token)
 	if err != nil {
@@ -90,7 +107,19 @@ func invokeAccountSkills(ctx context.Context, client *http.Client, auth *coreaut
 	if !stillAuthorized() {
 		return nil, fmt.Errorf("Claude skill access was revoked")
 	}
-	manifest, err := downloadAccountSkillManifest(ctx, client, token, endpoint+url.PathEscape(id)+"/download")
+	data, err := downloadAccountSkillArchive(ctx, client, token, endpoint+url.PathEscape(id)+"/download")
+	if err != nil {
+		return nil, err
+	}
+	if grant == claudeSkillFilesGrant {
+		result, err := skillSupportingFiles(data, fileRequest)
+		if err != nil {
+			return nil, err
+		}
+		result["skill_id"] = id
+		return accountToolResult(result)
+	}
+	manifest, err := accountSkillManifest(data)
 	if err != nil {
 		return nil, err
 	}
@@ -119,48 +148,58 @@ func accountSkillFields(row ojson.Result) map[string]json.RawMessage {
 	return fields
 }
 
-func downloadAccountSkillManifest(ctx context.Context, client *http.Client, token, endpoint string) (string, error) {
+func downloadAccountSkillArchive(ctx context.Context, client *http.Client, token, endpoint string) ([]byte, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return "", fmt.Errorf("invalid Claude skill download request")
+		return nil, fmt.Errorf("invalid Claude skill download request")
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Anthropic-Beta", "oauth-2025-04-20")
 	request.Header.Set("Accept", "application/zip")
 	response, err := client.Do(request)
 	if err != nil {
-		return "", fmt.Errorf("Claude skill download failed")
+		return nil, fmt.Errorf("Claude skill download failed")
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("Claude skill download failed with HTTP %d", response.StatusCode)
+		return nil, fmt.Errorf("Claude skill download failed with HTTP %d", response.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(response.Body, maxSkillArchiveBytes+1))
 	if err != nil || len(raw) > maxSkillArchiveBytes {
-		return "", fmt.Errorf("invalid Claude skill archive size")
+		return nil, fmt.Errorf("invalid Claude skill archive size")
 	}
-	return accountSkillManifest(raw)
+	return raw, nil
 }
 
-func accountSkillManifest(raw []byte) (string, error) {
+func openAccountSkillArchive(raw []byte) (*zip.Reader, *zip.File, error) {
 	archive, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	if err != nil {
-		return "", fmt.Errorf("invalid Claude skill archive")
+		return nil, nil, fmt.Errorf("invalid Claude skill archive")
 	}
 	var manifest *zip.File
 	for _, file := range archive.File {
 		name := file.Name
-		if !file.Mode().IsRegular() || path.Clean(name) != name || strings.HasPrefix(name, "../") ||
-			strings.ContainsAny(name, "\\:") || strings.HasPrefix(name, "/") || strings.Count(name, "/") > 1 ||
+		if !file.Mode().IsRegular() || !validSkillFilePath(name) || strings.Count(name, "/") > 1 ||
 			path.Base(name) != "SKILL.md" || strings.HasPrefix(name, "__MACOSX/") {
 			continue
 		}
 		if manifest != nil {
-			return "", fmt.Errorf("Claude skill archive has multiple root manifests")
+			return nil, nil, fmt.Errorf("Claude skill archive has multiple root manifests")
 		}
 		manifest = file
 	}
-	if manifest == nil || manifest.UncompressedSize64 > maxSkillManifestBytes {
+	if manifest == nil {
+		return nil, nil, fmt.Errorf("Claude skill archive has no supported root manifest")
+	}
+	return archive, manifest, nil
+}
+
+func accountSkillManifest(raw []byte) (string, error) {
+	_, manifest, err := openAccountSkillArchive(raw)
+	if err != nil {
+		return "", err
+	}
+	if manifest.UncompressedSize64 > maxSkillManifestBytes {
 		return "", fmt.Errorf("Claude skill archive has no supported root manifest")
 	}
 	reader, err := manifest.Open()

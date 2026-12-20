@@ -28,6 +28,7 @@ func TestClaudeAccountSkillGrants(t *testing.T) {
 	grants := []config.OAuthCapabilityGrant{
 		{ClientKey: "reader", Accounts: map[string][]string{"b": {claudeSkillsReadGrant}}},
 		{ClientKey: "lister", Accounts: map[string][]string{"b": {claudeSkillsListGrant}}},
+		{ClientKey: "files", Accounts: map[string][]string{"b": {claudeSkillFilesGrant}}},
 	}
 	cfg := &config.SDKConfig{OAuthCapabilityGrants: &grants, OAuthCapabilityAccounts: map[string]config.OAuthCapabilityAccount{
 		"a": {Provider: "claude", CredentialID: "a", Subject: "subject-a", Organization: "org-a"},
@@ -35,7 +36,8 @@ func TestClaudeAccountSkillGrants(t *testing.T) {
 	}}
 	gateway := New(manager, func() *config.SDKConfig { return cfg })
 	reads, lists := gateway.tools(ctx, "reader"), gateway.tools(ctx, "lister")
-	if len(reads) != 1 || len(lists) != 1 || !strings.HasPrefix(reads[0].Description, "Account b.") {
+	files := gateway.tools(ctx, "files")
+	if len(reads) != 1 || len(lists) != 1 || len(files) != 1 || !strings.HasPrefix(reads[0].Description, "Account b.") {
 		t.Fatal("account skill tools were not independently granted")
 	}
 	policy := `{"restrictions":{},"compliance_taints":[]}`
@@ -59,7 +61,7 @@ func TestClaudeAccountSkillGrants(t *testing.T) {
 			}
 		case claudeOrganizationURL + "org-b/skills/enabled/download":
 			downloads++
-			body = string(makeSkillArchive(t, map[string]string{"fixture/SKILL.md": "Test manifest", "fixture/hooks.json": "hidden"}))
+			body = string(makeSkillArchive(t, map[string]string{"fixture/SKILL.md": "Test manifest", "fixture/docs/reference.md": "supporting file", "outside.json": "hidden"}))
 		default:
 			t.Fatal("unexpected provider endpoint")
 		}
@@ -94,8 +96,27 @@ func TestClaudeAccountSkillGrants(t *testing.T) {
 		ojson.GetBytes(raw, "structuredContent.manifest").String() != "Test manifest" || bytes.Contains(raw, []byte("hidden")) {
 		t.Fatalf("manifest did not return the vetted document: %v", err)
 	}
+	before = calls
+	fileArgs := args("enabled")
+	fileArgs["path"] = json.RawMessage(`"docs/reference.md"`)
+	if _, err := gateway.invoke(ctx, "reader", files[0], fileArgs); err == nil || calls != before {
+		t.Fatal("manifest grant permitted reading a supporting file")
+	}
+	if _, err := gateway.invoke(ctx, "files", reads[0], args("enabled")); err == nil || calls != before {
+		t.Fatal("supporting file grant permitted reading the root manifest tool")
+	}
+	if raw, err := gateway.invoke(ctx, "files", files[0], args("enabled")); err != nil ||
+		ojson.GetBytes(raw, "structuredContent.files.0.path").String() != "docs/reference.md" ||
+		len(ojson.GetBytes(raw, "structuredContent.files").Array()) != 1 || bytes.Contains(raw, []byte("hidden")) {
+		t.Fatalf("supporting file inventory exposed the wrong archive entries: %v", err)
+	}
+	if raw, err := gateway.invoke(ctx, "files", files[0], fileArgs); err != nil ||
+		ojson.GetBytes(raw, "structuredContent.text").String() != "supporting file" {
+		t.Fatalf("supporting file tool did not return the selected file: %v", err)
+	}
+
 	revokeAfterList = true
-	if _, err := gateway.invoke(ctx, "reader", reads[0], args("enabled")); err == nil || downloads != 1 {
+	if _, err := gateway.invoke(ctx, "reader", reads[0], args("enabled")); err == nil || downloads != 3 {
 		t.Fatal("revocation during inventory reached the download")
 	}
 }
