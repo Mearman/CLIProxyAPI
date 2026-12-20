@@ -79,6 +79,9 @@ func (a accountGrant) allows(capability string) bool {
 }
 
 func (t target) capability() string {
+	if t.accountRead.grant != "" {
+		return t.accountRead.grant
+	}
 	if !t.artifact {
 		return "claude.connectors/" + t.connectorID + "/" + t.upstreamName
 	}

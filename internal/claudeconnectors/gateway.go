@@ -32,6 +32,7 @@ type target struct {
 	connectorID  string
 	artifact     bool
 	accountLogin [32]byte
+	accountRead  accountRead
 	alias        string
 	upstreamName string
 }
@@ -113,6 +114,11 @@ func (g *Gateway) tools(ctx context.Context, principal string) []target {
 		}
 		artifacts, connectors := false, false
 		for _, account := range accounts {
+			for _, read := range accountReads {
+				if account.allows(read.grant) {
+					results[i] = append(results[i], accountReadTarget(auth, read).forAlias(account.alias))
+				}
+			}
 			artifacts = artifacts || account.allows("claude.artifacts.read") || account.allows("claude.artifacts.edit") || account.allows("claude.artifacts.create") || account.allows(artifactCreateContentCapability) || account.allows(artifactInspectCapability)
 			connectors = connectors || account.discoversConnectors()
 		}
@@ -293,6 +299,20 @@ func (g *Gateway) invoke(ctx context.Context, principal string, entry target, ar
 		return nil, fmt.Errorf("Claude connector account is unavailable or access was revoked")
 	}
 	client := g.clientFor(ctx, auth)
+	if entry.accountRead.grant != "" {
+		if len(arguments) != 0 {
+			return nil, fmt.Errorf("Claude account reads do not accept arguments")
+		}
+		result, err := readAccount(ctx, client, auth, token, entry.accountRead)
+		if err != nil {
+			return nil, err
+		}
+		if _, currentToken := g.authorizedTarget(principal, entry); currentToken != token {
+			return nil, fmt.Errorf("Claude account changed or access was revoked")
+		}
+		return result, nil
+	}
+
 	s := connectorSession(entry.connectorID)
 	if entry.artifact {
 		if artifactBuiltinCapability(entry.upstreamName) != "" {

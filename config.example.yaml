@@ -192,6 +192,8 @@ access:
 # Add claude.artifacts.create-content to create a new private Artifact from HTML.
 # Use claude.connectors/<connector-id>/<tool-name> to grant specific connector operations.
 # claude.connectors grants all unattended connector operations on that account.
+# Grant claude.account.profile or claude.account.usage for subscription reads
+# in native Messages or through /v1/claude/connectors/mcp.
 # Codex account reads are available through /v1/codex/account/mcp with the
 # codex.account.profile, codex.account.limits, or codex.account.usage grants.
 # Grant codex.apps.discover to list the account's ChatGPT apps on the same endpoint.
