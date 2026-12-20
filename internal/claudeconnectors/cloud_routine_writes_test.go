@@ -40,8 +40,9 @@ func TestClaudeCloudRoutineWriteGrants(t *testing.T) {
 		{ClientKey: "reader", Accounts: map[string][]string{"b": {"claude.cloud.routines.read"}}},
 		{ClientKey: "operator", Accounts: map[string][]string{"b": {
 			"claude.cloud.routines.create", "claude.cloud.routines.update", "claude.cloud.routines.set_enabled",
-			"claude.cloud.routines.run", "claude.cloud.routines.delete",
+			"claude.cloud.routines.run", "claude.cloud.routines.delete", "claude.cloud.routines.update_prompt",
 		}}},
+		{ClientKey: "scheduler", Accounts: map[string][]string{"b": {"claude.cloud.routines.update"}}},
 	}
 	cfg := &config.SDKConfig{OAuthCapabilityGrants: &grants, OAuthCapabilityAccounts: map[string]config.OAuthCapabilityAccount{
 		"b": {Provider: "claude", CredentialID: "b", Subject: "subject-b", Organization: "org-b"},
@@ -66,7 +67,7 @@ func TestClaudeCloudRoutineWriteGrants(t *testing.T) {
 		case "GET " + cloudEnvironmentsURL + "/env_fixture":
 			body = `{"id":"env_fixture"}`
 		case "GET " + cloudRoutinesURL + "/trig_fixture":
-			body = routine
+			body = `{"trigger":{"id":"trig_fixture","job_config":{"ccr":{"environment_id":"env_fixture","session_context":{"model":"unchanged"},"events":[{"data":{"type":"user","uuid":"old","message":{"role":"user","content":"hidden"}}}]}}}}`
 			if foreign {
 				status, body = http.StatusNotFound, `{}`
 			}
@@ -94,7 +95,14 @@ func TestClaudeCloudRoutineWriteGrants(t *testing.T) {
 			case `{"enabled":true}`:
 				body = `{"trigger":{"id":"trig_fixture","enabled":true}}`
 			default:
-				t.Fatal("unexpected scheduled task update fields")
+				doc := ojson.ParseBytes(raw)
+				if doc.Get("job_config.ccr.environment_id").String() != "env_fixture" ||
+					doc.Get("job_config.ccr.session_context.model").String() != "unchanged" ||
+					doc.Get("job_config.ccr.events.0.data.message.content").String() != "Replacement" ||
+					doc.Get("job_config.ccr.events.0.data.uuid").String() == "old" {
+					t.Fatal("prompt change did not preserve the scheduled task configuration")
+				}
+				body = routine
 			}
 		case "POST " + cloudRoutinesURL + "/trig_fixture/run":
 			body = `{"trigger":{"id":"trig_fixture"},"session_id":"cse_run","conversation_id":"hidden"}`
@@ -109,7 +117,7 @@ func TestClaudeCloudRoutineWriteGrants(t *testing.T) {
 	for _, entry := range g.tools(ctx, "operator") {
 		tools[entry.accountTool.cloud] = entry
 	}
-	if len(tools) != 5 {
+	if len(tools) != 6 {
 		t.Fatal("scheduled task writes did not expose independent grants")
 	}
 	create := map[string]json.RawMessage{
@@ -119,8 +127,12 @@ func TestClaudeCloudRoutineWriteGrants(t *testing.T) {
 	}
 	id := json.RawMessage(`"trig_fixture"`)
 	selected := map[string]json.RawMessage{"trigger_id": id}
+	prompt := map[string]json.RawMessage{"trigger_id": id, "text": json.RawMessage(`"Replacement"`)}
 	if _, err := g.invoke(ctx, "reader", tools[cloudRoutineRun], selected); err == nil || calls != 0 {
 		t.Fatal("read grant authorized starting a task")
+	}
+	if _, err := g.invoke(ctx, "scheduler", tools[cloudRoutineUpdatePrompt], prompt); err == nil || calls != 0 {
+		t.Fatal("schedule update authorized changing the prompt")
 	}
 	create["enabled"] = json.RawMessage(`true`)
 	if _, err := g.invoke(ctx, "operator", tools[cloudRoutineCreate], create); err == nil || calls != 0 {
@@ -137,6 +149,7 @@ func TestClaudeCloudRoutineWriteGrants(t *testing.T) {
 		{cloudRoutineUpdate, map[string]json.RawMessage{"trigger_id": id, "name": json.RawMessage(`"Renamed"`)}, "name", "Renamed"},
 		{cloudRoutineSetEnabled, map[string]json.RawMessage{"trigger_id": id, "enabled": json.RawMessage(`true`)}, "enabled", "true"},
 		{cloudRoutineRun, selected, "session_id", "cse_run"},
+		{cloudRoutineUpdatePrompt, prompt, "id", "trig_fixture"},
 		{cloudRoutineDelete, selected, "deleted", "true"},
 	} {
 		raw, err := g.invoke(ctx, "operator", tools[test.op], test.args)
@@ -145,11 +158,11 @@ func TestClaudeCloudRoutineWriteGrants(t *testing.T) {
 		}
 	}
 	foreign = true
-	if _, err := g.invoke(ctx, "operator", tools[cloudRoutineDelete], selected); err == nil || writes != 5 {
+	if _, err := g.invoke(ctx, "operator", tools[cloudRoutineDelete], selected); err == nil || writes != 6 {
 		t.Fatal("a scheduled task outside the selected account reached deletion")
 	}
 	foreign, revoke = false, true
-	if _, err := g.invoke(ctx, "operator", tools[cloudRoutineRun], selected); err == nil || writes != 5 {
+	if _, err := g.invoke(ctx, "operator", tools[cloudRoutineRun], selected); err == nil || writes != 6 {
 		t.Fatal("a scheduled task started after grant revocation")
 	}
 }

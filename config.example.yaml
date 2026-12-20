@@ -223,6 +223,7 @@ access:
 # Grant claude.cloud.routines.create, claude.cloud.routines.update,
 # claude.cloud.routines.set_enabled, claude.cloud.routines.run, and
 # claude.cloud.routines.delete separately for scheduled-task writes.
+# Grant claude.cloud.routines.update_prompt to edit the prompt for future runs.
 # Grant claude.cloud.runner_pools.list for self-hosted runner-pool inventory.
 # Codex account reads are available through /v1/codex/account/mcp with the
 # codex.account.profile, codex.account.limits, or codex.account.usage grants.

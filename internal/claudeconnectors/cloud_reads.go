@@ -44,6 +44,7 @@ const (
 	cloudRoutineSetEnabled
 	cloudRoutineRun
 	cloudRoutineDelete
+	cloudRoutineUpdatePrompt
 	cloudEnvironmentsURL = "https://api.anthropic.com/v1/environments"
 	cloudSessionsURL     = "https://api.anthropic.com/v1/code/sessions"
 )
@@ -52,7 +53,7 @@ const cloudPaginationProperties = `"limit":{"type":"integer","minimum":1,"maximu
 
 func (read cloudOperation) inputSchema() json.RawMessage {
 	switch read {
-	case cloudRoutineCreate, cloudRoutineUpdate, cloudRoutineSetEnabled, cloudRoutineRun, cloudRoutineDelete:
+	case cloudRoutineCreate, cloudRoutineUpdate, cloudRoutineSetEnabled, cloudRoutineRun, cloudRoutineDelete, cloudRoutineUpdatePrompt:
 		return read.routineWriteSchema()
 	case cloudEnvironmentCreateWithSetup:
 		return cloudEnvironmentSetupSchema

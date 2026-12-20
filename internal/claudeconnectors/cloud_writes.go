@@ -17,7 +17,7 @@ func accountToolAnnotations(operation cloudOperation) json.RawMessage {
 		return json.RawMessage(`{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":true}`)
 	case cloudSessionArchive, cloudSessionRename, cloudSessionRestore, cloudSessionDelete,
 		cloudEnvironmentUpdate, cloudEnvironmentArchive, cloudEnvironmentDelete, cloudEnvironmentUpdateSetup,
-		cloudRoutineUpdate, cloudRoutineSetEnabled, cloudRoutineDelete:
+		cloudRoutineUpdate, cloudRoutineSetEnabled, cloudRoutineDelete, cloudRoutineUpdatePrompt:
 		return json.RawMessage(`{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":true}`)
 	default:
 		return json.RawMessage(`{"readOnlyHint":true,"destructiveHint":false}`)

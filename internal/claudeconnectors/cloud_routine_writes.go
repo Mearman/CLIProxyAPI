@@ -4,16 +4,18 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/MoeForge/moego/json"
+	"github.com/MoeForge/moego/ojson"
 	"github.com/google/uuid"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
 func (op cloudOperation) isRoutineWrite() bool {
-	return op >= cloudRoutineCreate && op <= cloudRoutineDelete
+	return op >= cloudRoutineCreate && op <= cloudRoutineUpdatePrompt
 }
 
 func (op cloudOperation) routineWriteSchema() json.RawMessage {
@@ -25,6 +27,8 @@ func (op cloudOperation) routineWriteSchema() json.RawMessage {
 		return json.RawMessage(`{"type":"object","additionalProperties":false,"required":["name","environment_id","text"],"properties":{` + name + `,` + schedule + `,"environment_id":{"type":"string"},"text":{"type":"string"},"model":{"type":"string"}}}`)
 	case cloudRoutineUpdate:
 		return json.RawMessage(`{"type":"object","additionalProperties":false,"required":["trigger_id"],"properties":{` + id + `,` + name + `,` + schedule + `}}`)
+	case cloudRoutineUpdatePrompt:
+		return json.RawMessage(`{"type":"object","additionalProperties":false,"required":["trigger_id","text"],"properties":{` + id + `,"text":{"type":"string","description":"Replacement prompt for future scheduled runs"}}}`)
 	case cloudRoutineSetEnabled:
 		return json.RawMessage(`{"type":"object","additionalProperties":false,"required":["trigger_id","enabled"],"properties":{` + id + `,"enabled":{"type":"boolean"}}}`)
 	default:
@@ -52,11 +56,6 @@ func writeCloudRoutine(ctx context.Context, client *http.Client, auth *coreauth.
 	var body []byte
 	if op == cloudRoutineDelete {
 		method = http.MethodDelete
-	} else {
-		body, err = json.Marshal(fields)
-		if err != nil {
-			return nil, err
-		}
 	}
 
 	profile, err := verifySubscriptionProfile(ctx, client, auth, token)
@@ -75,6 +74,14 @@ func writeCloudRoutine(ctx context.Context, client *http.Client, auth *coreauth.
 		if current.Get("trigger.id").String() != id {
 			return nil, fmt.Errorf("Claude scheduled task response did not match the requested ID")
 		}
+		if op == cloudRoutineUpdatePrompt {
+			prompt, _ := fields["text"].(string)
+			job, err := patchCloudRoutinePrompt(current.Get("trigger.job_config"), prompt)
+			if err != nil {
+				return nil, err
+			}
+			fields = map[string]any{"job_config": job}
+		}
 	} else {
 		detail, err := fetchCloudJSON(ctx, client, cloudEnvironmentDetail, http.MethodGet, cloudEnvironmentsURL+"/"+environment, token, org, nil)
 		if err != nil {
@@ -89,6 +96,12 @@ func writeCloudRoutine(ctx context.Context, client *http.Client, auth *coreauth.
 	}
 	if op == cloudRoutineRun {
 		endpoint += "/run"
+	}
+	if method == http.MethodPost {
+		body, err = json.Marshal(fields)
+		if err != nil {
+			return nil, err
+		}
 	}
 	doc, err := fetchCloudJSON(ctx, client, op, method, endpoint, token, org, body)
 	if err != nil {
@@ -126,6 +139,14 @@ func cloudRoutineWriteFields(op cloudOperation, args map[string]json.RawMessage,
 				continue
 			}
 		case "environment_id", "text", "model":
+			if op == cloudRoutineUpdatePrompt && key == "text" {
+				value, err := cloudText(raw)
+				if err != nil {
+					return nil, err
+				}
+				fields["text"] = value
+				continue
+			}
 			if op == cloudRoutineCreate {
 				if key == "model" && (json.Unmarshal(raw, &model) != nil || strings.TrimSpace(model) == "" || len(model) > 128) {
 					return nil, fmt.Errorf("invalid Claude scheduled task model")
@@ -174,7 +195,7 @@ func cloudRoutineWriteFields(op cloudOperation, args map[string]json.RawMessage,
 	if (cron && once) || (op == cloudRoutineCreate && !cron && !once) {
 		return nil, fmt.Errorf("choose one Claude scheduled task schedule")
 	}
-	if (op == cloudRoutineUpdate || op == cloudRoutineSetEnabled) && len(fields) == 0 {
+	if (op == cloudRoutineUpdate || op == cloudRoutineSetEnabled || op == cloudRoutineUpdatePrompt) && len(fields) == 0 {
 		return nil, fmt.Errorf("Claude scheduled task update requires a change")
 	}
 	if op != cloudRoutineCreate {
@@ -200,4 +221,29 @@ func cloudRoutineWriteFields(op cloudOperation, args map[string]json.RawMessage,
 		}}},
 	}}
 	return fields, nil
+}
+
+func patchCloudRoutinePrompt(job ojson.Result, prompt string) (json.RawMessage, error) {
+	index := -1
+	for i, event := range job.Get("ccr.events").Array() {
+		data := event.Get("data")
+		if data.Get("type").String() == "user" && data.Get("message.role").String() == "user" {
+			if index != -1 {
+				return nil, fmt.Errorf("Claude scheduled task has multiple saved user messages")
+			}
+			index = i
+		}
+	}
+	if index == -1 {
+		return nil, fmt.Errorf("Claude scheduled task did not expose a saved user prompt")
+	}
+	doc := ojson.NewDocString(job.Raw)
+	path := "ccr.events." + strconv.Itoa(index) + ".data."
+	if err := doc.Set(path+"message.content", prompt); err != nil {
+		return nil, fmt.Errorf("could not update Claude scheduled task prompt")
+	}
+	if err := doc.Set(path+"uuid", uuid.NewString()); err != nil {
+		return nil, fmt.Errorf("could not update Claude scheduled task event ID")
+	}
+	return json.RawMessage(doc.Bytes()), nil
 }
