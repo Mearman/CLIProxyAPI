@@ -195,13 +195,15 @@ func (g *Gateway) accountTools(ctx context.Context, auth *coreauth.Auth, token s
 				if entry.Name == artifactCreateFilesTool {
 					continue
 				}
-				if entry.Name == artifactPublishFilesTool {
+				if entry.Name == artifactPublishFilesTool || entry.Name == artifactUploadAssetsTool {
 					if !canUpload || len(entry.InputSchema) == 0 {
 						continue
 					}
-					create := entry
-					create.Name = artifactCreateFilesTool
-					catalog = append(catalog, namedTarget(auth, "", "Claude Artifacts", artifactFileTool(create), true))
+					if entry.Name == artifactPublishFilesTool {
+						create := entry
+						create.Name = artifactCreateFilesTool
+						catalog = append(catalog, namedTarget(auth, "", "Claude Artifacts", artifactFileTool(create), true))
+					}
 					entry = artifactFileTool(entry)
 				}
 				if len(entry.InputSchema) != 0 && (artifactBuiltinCapability(entry.Name) != "" || artifactInspectTool(entry)) {
@@ -336,7 +338,7 @@ func (g *Gateway) invoke(ctx context.Context, principal string, entry target, ar
 		return result, nil
 	}
 
-	if entry.artifact && (entry.upstreamName == artifactCreateFilesTool || entry.upstreamName == artifactPublishFilesTool) {
+	if entry.artifact && (entry.upstreamName == artifactCreateFilesTool || entry.upstreamName == artifactPublishFilesTool || entry.upstreamName == artifactUploadAssetsTool) {
 		return g.publishArtifactFiles(ctx, client, principal, entry, token, arguments)
 	}
 

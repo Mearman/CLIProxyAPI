@@ -61,7 +61,7 @@ func TestArtifactFilePublishUsesGrantedAccount(t *testing.T) {
 			case "notifications/initialized":
 				status = http.StatusAccepted
 			case "tools/list":
-				body = `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"authorize_upload","inputSchema":{"type":"object"}},{"name":"publish_files","inputSchema":{"type":"object"}}]}}`
+				body = `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"authorize_upload","inputSchema":{"type":"object"}},{"name":"publish_files","inputSchema":{"type":"object"}},{"name":"copy_file","inputSchema":{"type":"object"}},{"name":"upload_asset","inputSchema":{"type":"object"}},{"name":"declare_capabilities","inputSchema":{"type":"object"}}]}}`
 			case "tools/call":
 				if r.Header.Get("Authorization") != "Bearer sk-ant-oat-b" {
 					t.Fatal("staging or publication used the wrong account's bearer")
@@ -130,7 +130,7 @@ func TestArtifactFilePublishRejectsUntrustedUploadAndFileReferences(t *testing.T
 		`[{"path":"index.html","text":"data","base64":"ZGF0YQ=="}]`,
 		`[{"path":"index.html","text":null}]`,
 	} {
-		if _, err := decodeArtifactFiles(json.RawMessage(payload)); err == nil {
+		if _, err := decodeArtifactFiles(json.RawMessage(payload), false); err == nil {
 			t.Fatalf("accepted invalid file payload %s", payload)
 		}
 	}
@@ -146,6 +146,43 @@ func TestArtifactFilePublishRejectsUntrustedUploadAndFileReferences(t *testing.T
 		}}`, base)
 		if _, err := parseArtifactUpload(ojson.Parse(raw), artifactFile{digest: "digest"}, "fixture"); err == nil {
 			t.Fatalf("accepted invalid upload endpoint %s", base)
+		}
+	}
+}
+
+func TestArtifactAssetAndDeclarationArgumentBoundaries(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		wire string
+	}{
+		{"declare_capabilities", `{"slug":"target","base_version":"v1","capabilities":{"assets":{}}}`},
+		{artifactUploadAssetsTool, `{"slug":"target","files":[{"name":"file.txt","text":"hello","origin":"person"}]}`},
+	} {
+		var input map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(test.wire), &input); err != nil {
+			t.Fatal(err)
+		}
+		if test.name == artifactUploadAssetsTool {
+			if _, files, err := artifactAssetUploadArgs(input); err != nil || len(files) != 1 || files[0].origin != "person" {
+				t.Fatalf("ordinary asset upload failed: %v", err)
+			}
+			input["files"] = json.RawMessage(`[{"name":"file.txt","uri":"artifact-file://other/file.txt"}]`)
+			if _, _, err := artifactAssetUploadArgs(input); err == nil {
+				t.Fatal("the asset tool accepted a client-supplied staged file URI")
+			}
+			continue
+		}
+		if err := validateArtifactCall(test.name, input); err != nil {
+			t.Fatalf("ordinary %s failed: %v", test.name, err)
+		}
+		input["shared_live"] = json.RawMessage(`"external"`)
+		if err := validateArtifactCall(test.name, input); err == nil {
+			t.Fatalf("%s accepted an invalid sharing scope", test.name)
+		}
+		delete(input, "shared_live")
+		input["capabilities"] = json.RawMessage(`null`)
+		if err := validateArtifactCall(test.name, input); err == nil {
+			t.Fatalf("%s accepted an invalid payload", test.name)
 		}
 	}
 }

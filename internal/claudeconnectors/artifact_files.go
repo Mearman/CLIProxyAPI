@@ -17,13 +17,15 @@ import (
 )
 
 const (
-	artifactFilesCreateCapability = "claude.artifacts.files.create"
-	artifactFilesUpdateCapability = "claude.artifacts.files.update"
-	artifactCreateFilesTool       = "create_from_files"
-	artifactPublishFilesTool      = "publish_files"
-	artifactUploadPath            = "/api/artifacts/mcp/upload/"
-	maxArtifactFiles              = 256
-	maxArtifactFileBytes          = 4 << 20
+	artifactFilesCreateCapability  = "claude.artifacts.files.create"
+	artifactFilesUpdateCapability  = "claude.artifacts.files.update"
+	artifactAssetsUploadCapability = "claude.artifacts.assets.upload"
+	artifactUploadAssetsTool       = "upload_asset"
+	artifactCreateFilesTool        = "create_from_files"
+	artifactPublishFilesTool       = "publish_files"
+	artifactUploadPath             = "/api/artifacts/mcp/upload/"
+	maxArtifactFiles               = 256
+	maxArtifactFileBytes           = 4 << 20
 )
 
 const artifactFilesSchema = `{"type":"array","maxItems":256,"description":"Files to publish, with up to 4 MiB of total decoded content.","items":{"type":"object","additionalProperties":false,"required":["path"],"properties":{"path":{"type":"string","description":"Relative path served by the Artifact"},"text":{"type":"string","description":"UTF-8 file content"},"base64":{"type":"string","description":"Base64-encoded file bytes"}},"oneOf":[{"required":["text"]},{"required":["base64"]}]}}`
@@ -37,6 +39,9 @@ func artifactFileTool(entry tool) tool {
 	case artifactPublishFilesTool:
 		entry.Description = "Publish changes to an existing Artifact's files from an exact base version."
 		schema = `{"type":"object","additionalProperties":false,"required":["slug","base_version","files"],"properties":{"slug":{"type":"string"},"base_version":{"type":"string"},"mode":{"enum":["patch","replace"]},"remove":{"type":"array","maxItems":256,"items":{"type":"string"}},"shared_live":{"enum":["users","org","public"]},"artifact_title":{"type":"string"},"contract":{"type":"string"},"label":{"type":"string"},"files":` + artifactFilesSchema + `}}`
+	case artifactUploadAssetsTool:
+		entry.Description = "Upload supplied assets to an Artifact where the assets capability is declared."
+		schema = `{"type":"object","additionalProperties":false,"required":["slug","files"],"properties":{"slug":{"type":"string"},"shared_live":{"enum":["users","org","public"]},"artifact_title":{"type":"string"},"files":{"type":"array","minItems":1,"maxItems":25,"items":{"type":"object","additionalProperties":false,"required":["name"],"properties":{"name":{"type":"string"},"text":{"type":"string"},"base64":{"type":"string"},"origin":{"enum":["person"]}},"oneOf":[{"required":["text"]},{"required":["base64"]}]}}}}`
 	default:
 		return entry
 	}
@@ -48,6 +53,7 @@ type artifactFile struct {
 	path   string
 	data   []byte
 	digest string
+	origin string
 }
 
 func validArtifactPath(name string) bool {
@@ -56,23 +62,35 @@ func validArtifactPath(name string) bool {
 		!strings.ContainsRune(name, '\\') && strings.IndexFunc(name, unicode.IsControl) < 0 && path.Clean(name) == name
 }
 
-func decodeArtifactFiles(raw json.RawMessage) ([]artifactFile, error) {
+func decodeArtifactFiles(raw json.RawMessage, assets bool) ([]artifactFile, error) {
+	nameKey, limit := "path", maxArtifactFiles
+	if assets {
+		nameKey, limit = "name", 25
+	}
 	var inputs []map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &inputs); err != nil || inputs == nil || len(inputs) > maxArtifactFiles {
-		return nil, fmt.Errorf("provide a files array with at most %d entries", maxArtifactFiles)
+	if err := json.Unmarshal(raw, &inputs); err != nil || inputs == nil || len(inputs) > limit {
+		return nil, fmt.Errorf("provide a files array with at most %d entries", limit)
 	}
 	files := make([]artifactFile, 0, len(inputs))
 	paths := make(map[string]bool, len(inputs))
 	total := 0
 	for _, input := range inputs {
 		var name string
-		if err := json.Unmarshal(input["path"], &name); err != nil || !validArtifactPath(name) || paths[name] {
+		if err := json.Unmarshal(input[nameKey], &name); err != nil || !validArtifactPath(name) || paths[name] || (assets && path.Base(name) != name) {
 			return nil, fmt.Errorf("each Artifact file requires a unique relative path")
 		}
 		paths[name] = true
 		encoded, isBinary := input["base64"]
 		text, isText := input["text"]
-		if len(input) != 2 || isBinary == isText {
+		var origin string
+		expectedFields := 2
+		if assets && input["origin"] != nil {
+			if err := json.Unmarshal(input["origin"], &origin); err != nil || origin != "person" {
+				return nil, fmt.Errorf("invalid Artifact asset origin")
+			}
+			expectedFields++
+		}
+		if len(input) != expectedFields || isBinary == isText {
 			return nil, fmt.Errorf("each Artifact file requires either text or base64")
 		}
 		rawContent := text
@@ -95,7 +113,7 @@ func decodeArtifactFiles(raw json.RawMessage) ([]artifactFile, error) {
 		if total > maxArtifactFileBytes {
 			return nil, fmt.Errorf("Artifact files exceed the 4 MiB decoded limit")
 		}
-		files = append(files, artifactFile{path: name, data: data, digest: fmt.Sprintf("%x", sha256.Sum256(data))})
+		files = append(files, artifactFile{path: name, data: data, digest: fmt.Sprintf("%x", sha256.Sum256(data)), origin: origin})
 	}
 	return files, nil
 }
@@ -131,15 +149,12 @@ func artifactFilePublishArgs(name string, input map[string]json.RawMessage) (map
 		default:
 			return nil, nil, fmt.Errorf("unsupported Artifact file argument %q", key)
 		}
-		var value string
-		if err := json.Unmarshal(raw, &value); err != nil || strings.TrimSpace(value) == "" {
-			return nil, nil, fmt.Errorf("Artifact file argument %q requires a nonempty string", key)
+		value, err := artifactStringArgument(key, raw)
+		if err != nil {
+			return nil, nil, err
 		}
 		if key == "mode" && value != "patch" && value != "replace" {
 			return nil, nil, fmt.Errorf("invalid Artifact file publish mode")
-		}
-		if key == "shared_live" && value != "users" && value != "org" && value != "public" {
-			return nil, nil, fmt.Errorf("invalid Artifact sharing scope")
 		}
 		params[key] = value
 	}
@@ -154,7 +169,7 @@ func artifactFilePublishArgs(name string, input map[string]json.RawMessage) (map
 	if !create && (params["slug"] == nil || params["base_version"] == nil) {
 		return nil, nil, fmt.Errorf("Artifact file updates require a slug and base version")
 	}
-	files, err := decodeArtifactFiles(input["files"])
+	files, err := decodeArtifactFiles(input["files"], false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -211,7 +226,16 @@ func uploadArtifactFile(ctx context.Context, client *http.Client, upload artifac
 }
 
 func (g *Gateway) publishArtifactFiles(ctx context.Context, client *http.Client, principal string, entry target, token string, input map[string]json.RawMessage) (json.RawMessage, error) {
-	params, files, err := artifactFilePublishArgs(entry.upstreamName, input)
+	publishTool, nameField := artifactPublishFilesTool, "as"
+	var params map[string]any
+	var files []artifactFile
+	var err error
+	if entry.upstreamName == artifactUploadAssetsTool {
+		publishTool, nameField = artifactUploadAssetsTool, "name"
+		params, files, err = artifactAssetUploadArgs(input)
+	} else {
+		params, files, err = artifactFilePublishArgs(entry.upstreamName, input)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -229,7 +253,7 @@ func (g *Gateway) publishArtifactFiles(ctx context.Context, client *http.Client,
 		for i, file := range files {
 			manifest[i] = map[string]any{"name": file.path, "size": len(file.data), "sha256": file.digest}
 		}
-		authorization := map[string]any{"for_tool": artifactPublishFilesTool, "files": manifest}
+		authorization := map[string]any{"for_tool": publishTool, "files": manifest}
 		if slug, ok := params["slug"]; ok {
 			authorization["slug"] = slug
 		}
@@ -266,14 +290,18 @@ func (g *Gateway) publishArtifactFiles(ctx context.Context, client *http.Client,
 			if err := uploadArtifactFile(ctx, client, uploads[i], file.data); err != nil {
 				return nil, err
 			}
-			publishedFiles = append(publishedFiles, map[string]string{"as": file.path, "uri": uploads[i].uri})
+			published := map[string]string{nameField: file.path, "uri": uploads[i].uri}
+			if file.origin != "" {
+				published["origin"] = file.origin
+			}
+			publishedFiles = append(publishedFiles, published)
 		}
 	}
 	if !stillAuthorized() {
 		return nil, fmt.Errorf("Claude Artifact file access was revoked")
 	}
 	params["files"] = publishedFiles
-	result, _, err := session.request(ctx, client, token, "tools/call", map[string]any{"name": artifactPublishFilesTool, "arguments": params})
+	result, _, err := session.request(ctx, client, token, "tools/call", map[string]any{"name": publishTool, "arguments": params})
 	if err != nil {
 		return nil, fmt.Errorf("Claude Artifact file publish failed")
 	}

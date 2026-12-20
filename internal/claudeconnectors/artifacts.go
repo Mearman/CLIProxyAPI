@@ -43,6 +43,10 @@ func artifactBuiltinCapability(name string) string {
 		return artifactFilesUpdateCapability
 	case "copy_file":
 		return artifactFileCopyCapability
+	case artifactUploadAssetsTool:
+		return artifactAssetsUploadCapability
+	case "declare_capabilities":
+		return artifactDeclarationWriteCapability
 	default:
 		return artifactCollaborationCapability(name)
 	}
@@ -94,6 +98,9 @@ func validateArtifactCall(name string, arguments map[string]json.RawMessage) err
 			return fmt.Errorf("creating a Claude Artifact requires a template slug")
 		}
 		return fmt.Errorf("Claude Artifact requires the slug from the selected account's list")
+	}
+	if name == "declare_capabilities" {
+		return validateArtifactDeclaration(arguments)
 	}
 	if name == "copy_file" {
 		return validateArtifactFileCopy(arguments)
