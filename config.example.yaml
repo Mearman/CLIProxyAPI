@@ -160,6 +160,7 @@ access:
 # Account-scoped grants for Claude Messages and MCP tools and Codex Realtime.
 # When configured, these grants replace the legacy connector key above. Use [] to deny all.
 # Each client key must also be listed under access.api-keys.
+# Both keys belong under access: in the v8 layout. A top-level copy still loads and is moved there on the next save.
 # Claude subjects and organizations match account_uuid and organization_uuid in the OAuth record.
 # Credential IDs are the proxy's stored auth IDs. Use aliases to identify accounts in tool listings.
 # oauth-capability-accounts:
