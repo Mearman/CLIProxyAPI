@@ -203,6 +203,9 @@ access:
 # claude.connectors grants all unattended connector operations on that account.
 # Grant claude.account.profile or claude.account.usage for subscription reads
 # in native Messages or through /v1/claude/connectors/mcp.
+# Grant claude.artifacts.files.import on a destination account to copy selected
+# files into an exact private Artifact version. The same client also needs
+# claude.artifacts.read on the distinct source account.
 # Grant claude.cloud.sessions.list, claude.cloud.sessions.read, or
 # claude.cloud.sessions.events for cloud session lists, metadata, or transcripts.
 # Use separate claude.cloud.sessions.message and claude.cloud.sessions.archive

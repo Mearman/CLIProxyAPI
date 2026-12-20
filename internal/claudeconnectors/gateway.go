@@ -123,7 +123,8 @@ func (g *Gateway) tools(ctx context.Context, principal string) []target {
 					results[i] = append(results[i], accountToolTarget(auth, read).forAlias(account.alias))
 				}
 			}
-			artifacts = artifacts || account.discoversArtifacts()
+			artifacts = artifacts || account.discoversArtifacts() ||
+				(account.allows(artifactImportCapability) && policy.hasArtifactImportSource(account.alias))
 			connectors = connectors || account.discoversConnectors()
 		}
 		if !artifacts && !connectors {
@@ -132,7 +133,8 @@ func (g *Gateway) tools(ctx context.Context, principal string) []target {
 		group.Go(func() error {
 			for _, entry := range g.accountTools(ctx, auth, token, artifacts, connectors) {
 				for _, account := range accounts {
-					if account.allows(entry.capability()) {
+					if account.allows(entry.capability()) &&
+						(entry.upstreamName != artifactImportTool || policy.hasArtifactImportSource(account.alias)) {
 						results[i] = append(results[i], entry.forAlias(account.alias))
 					}
 				}
@@ -203,6 +205,13 @@ func (g *Gateway) accountTools(ctx context.Context, auth *coreauth.Auth, token s
 						continue
 					}
 					if entry.Name == artifactPublishFilesTool {
+						copyTool := tool{
+							Name:        artifactImportTool,
+							Description: "Copy files from a version on another granted Claude account into a private Artifact patch.",
+							InputSchema: json.RawMessage(artifactImportSchema),
+							Annotations: entry.Annotations,
+						}
+						catalog = append(catalog, namedTarget(auth, "", "Claude Artifacts", copyTool, true))
 						create := entry
 						create.Name = artifactCreateFilesTool
 						catalog = append(catalog, namedTarget(auth, "", "Claude Artifacts", artifactFileTool(create), true))
@@ -356,6 +365,9 @@ func (g *Gateway) invoke(ctx context.Context, principal string, entry target, ar
 		return result, nil
 	}
 
+	if entry.artifact && entry.upstreamName == artifactImportTool {
+		return g.importArtifactFiles(ctx, principal, entry, arguments)
+	}
 	if entry.artifact && (entry.upstreamName == artifactCreateFilesTool || entry.upstreamName == artifactPublishFilesTool || entry.upstreamName == artifactUploadAssetsTool) {
 		return g.publishArtifactFiles(ctx, client, principal, entry, token, arguments)
 	}

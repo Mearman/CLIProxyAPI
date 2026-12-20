@@ -87,6 +87,19 @@ func (a accountGrant) discoversArtifacts() bool {
 	})
 }
 
+func (p *policy) hasArtifactImportSource(destinationAlias string) bool {
+	destination := p.aliases[destinationAlias]
+	for alias, capabilities := range p.grants {
+		source := p.aliases[alias]
+		if alias != destinationAlias && source.Provider == "claude" && source.Subject != "" &&
+			(source.Subject != destination.Subject || source.Organization != destination.Organization) &&
+			slices.Contains(capabilities, "claude.artifacts.read") {
+			return true
+		}
+	}
+	return false
+}
+
 func (a accountGrant) allows(capability string) bool {
 	return slices.Contains(a.allowed, capability) ||
 		(strings.HasPrefix(capability, "claude.connectors/") && slices.Contains(a.allowed, "claude.connectors")) ||
