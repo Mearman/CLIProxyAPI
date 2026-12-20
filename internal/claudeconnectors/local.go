@@ -1,0 +1,317 @@
+package claudeconnectors
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/MoeForge/moego/json"
+	"github.com/MoeForge/moego/ojson"
+)
+
+type LocalTools struct {
+	gateway   *Gateway
+	principal string
+	targets   map[string]target
+}
+
+type wireToolsKey struct{}
+
+type WireTools struct {
+	names atomic.Value
+}
+
+func TrackWireTools(ctx context.Context) context.Context {
+	return context.WithValue(ctx, wireToolsKey{}, &WireTools{})
+}
+
+// ObserveWireTools records the final tool list after user payload rules.
+func ObserveWireTools(ctx context.Context, doc *ojson.Doc, native bool) {
+	tracker, ok := ctx.Value(wireToolsKey{}).(*WireTools)
+	if !ok {
+		return
+	}
+	names := make(map[string]bool)
+	if native {
+		for _, entry := range doc.Get("tools").Array() {
+			names[entry.Get("name").String()] = true
+		}
+	}
+	tracker.names.Store(names)
+}
+
+type mixedTurn struct {
+	assistant []json.RawMessage
+	results   []json.RawMessage
+	expires   time.Time
+}
+
+type LocalTurn struct {
+	Continue []byte
+	Response []byte
+	Hidden   map[string]bool
+}
+
+const mixedTurnLimit = 32
+const mixedTurnMaxBytes = 512 << 10
+
+// PrepareLocal injects only the tools granted to this authenticated client.
+func (g *Gateway) PrepareLocal(ctx context.Context, principal string, payload []byte) ([]byte, *LocalTools) {
+	if g == nil || g.manager == nil || g.authorizedConfig(principal) == nil {
+		return payload, nil
+	}
+	doc := ojson.NewDoc(payload)
+	// A provider-managed thread owns its message history and continuation IDs.
+	if !doc.Get("messages").IsArray() || doc.Get("thread").Exists() {
+		return payload, nil
+	}
+	existing := doc.Get("tools")
+	if existing.Exists() && !existing.IsArray() {
+		return payload, nil
+	}
+	local := &LocalTools{gateway: g, principal: principal, targets: make(map[string]target)}
+	local.restoreMixed(doc)
+	names := make(map[string]bool)
+	for _, entry := range doc.Get("tools").Array() {
+		names[entry.Get("name").String()] = true
+	}
+	for _, entry := range g.tools(ctx) {
+		if names[entry.Name] {
+			continue
+		}
+		if err := doc.Set("tools.-1", map[string]any{
+			"name": entry.Name, "description": entry.Description, "input_schema": entry.InputSchema,
+		}); err == nil {
+			local.targets[entry.Name] = entry
+			names[entry.Name] = true
+		}
+	}
+	if len(local.targets) == 0 {
+		return doc.Bytes(), nil
+	}
+	return doc.Bytes(), local
+}
+
+func (l *LocalTools) Owns(name string) bool {
+	_, ok := l.targets[name]
+	return ok
+}
+
+// Resolve runs a completed tool turn and either builds a continuation or returns
+// a response containing only the tools owned by the requesting client.
+func (l *LocalTools) Resolve(ctx context.Context, payload, response []byte, allowContinuation bool) (LocalTurn, error) {
+	reply := ojson.ParseBytes(response)
+	turn := LocalTurn{Response: response, Hidden: make(map[string]bool)}
+	var all, visible, results []json.RawMessage
+	allIDs := make(map[string]bool)
+	for _, block := range reply.Get("content").Array() {
+		raw := json.RawMessage(block.Raw)
+		all = append(all, raw)
+		_, own := l.targets[block.Get("name").String()]
+		if block.Get("type").String() != "tool_use" {
+			visible = append(visible, raw)
+			continue
+		}
+		id := block.Get("id").String()
+		if id == "" || allIDs[id] {
+			return LocalTurn{}, fmt.Errorf("invalid Claude connector tool call ID")
+		}
+		allIDs[id] = true
+		if !own {
+			visible = append(visible, raw)
+			continue
+		}
+		turn.Hidden[id] = true
+	}
+	if len(turn.Hidden) == 0 {
+		return turn, nil
+	}
+	if reply.Get("stop_reason").String() != "tool_use" {
+		return LocalTurn{}, fmt.Errorf("incomplete Claude connector tool turn")
+	}
+	doc := ojson.NewDoc(payload)
+	if !doc.Get("messages").IsArray() {
+		return LocalTurn{}, fmt.Errorf("cannot continue Claude connector tool call without messages")
+	}
+	clientIDs := clientToolIDs(ojson.ParseBytes(marshal(visible)))
+	if !allowContinuation && len(clientIDs) == 0 {
+		return LocalTurn{}, fmt.Errorf("Claude connector tool round limit exceeded")
+	}
+	for _, raw := range all {
+		block := ojson.ParseBytes(raw)
+		id := block.Get("id").String()
+		if block.Get("type").String() != "tool_use" || !turn.Hidden[id] {
+			continue
+		}
+		entry := l.targets[block.Get("name").String()]
+		results = append(results, l.result(ctx, id, entry, block.Get("input")))
+	}
+	if len(clientIDs) != 0 {
+		out := ojson.NewDoc(response)
+		if err := out.Set("content", visible); err != nil {
+			return LocalTurn{}, err
+		}
+		l.saveMixed(clientIDs, all, results)
+		turn.Response = out.Bytes()
+		return turn, nil
+	}
+	if err := doc.Set("messages.-1", map[string]any{"role": "assistant", "content": all}); err != nil {
+		return LocalTurn{}, err
+	}
+	if err := doc.Set("messages.-1", map[string]any{"role": "user", "content": results}); err != nil {
+		return LocalTurn{}, err
+	}
+	turn.Continue = doc.Bytes()
+	turn.Response = nil
+	return turn, nil
+}
+
+func (l *LocalTools) result(ctx context.Context, id string, entry target, input ojson.Result) json.RawMessage {
+	var args map[string]json.RawMessage
+	var err error
+	var raw json.RawMessage
+	switch {
+	case l.gateway.authorizedConfig(l.principal) == nil:
+		err = fmt.Errorf("Claude connector access was revoked")
+	case !wireToolAllowed(ctx, entry.Name):
+		err = fmt.Errorf("Claude connector tool was excluded from the upstream request")
+	case input.Exists() && json.Unmarshal([]byte(input.Raw), &args) != nil:
+		err = fmt.Errorf("invalid Claude connector arguments")
+	default:
+		raw, err = l.gateway.invoke(ctx, entry, args)
+	}
+	record := map[string]any{"type": "tool_result", "tool_use_id": id}
+	if err != nil {
+		record["is_error"] = true
+		record["content"] = err.Error()
+	} else {
+		reply := ojson.ParseBytes(raw)
+		var content []any
+		for _, item := range reply.Get("content").Array() {
+			switch item.Get("type").String() {
+			case "text":
+				content = append(content, map[string]any{"type": "text", "text": item.Get("text").String()})
+			case "image":
+				content = append(content, map[string]any{"type": "image", "source": map[string]any{
+					"type": "base64", "media_type": item.Get("mimeType").String(), "data": item.Get("data").String(),
+				}})
+			default:
+				content = append(content, map[string]any{"type": "text", "text": item.Raw})
+			}
+		}
+		if len(content) > 0 {
+			record["content"] = content
+		} else if structured := reply.Get("structuredContent"); structured.Exists() {
+			record["content"] = structured.Raw
+		} else {
+			record["content"] = "Connector returned no content."
+		}
+		if reply.Get("isError").Bool() {
+			record["is_error"] = true
+		}
+	}
+	return marshal(record)
+}
+
+func wireToolAllowed(ctx context.Context, name string) bool {
+	tracker, ok := ctx.Value(wireToolsKey{}).(*WireTools)
+	if !ok {
+		return false
+	}
+	names, _ := tracker.names.Load().(map[string]bool)
+	return names[name]
+}
+
+func marshal(value any) json.RawMessage {
+	raw, _ := json.Marshal(value)
+	return raw
+}
+
+func clientToolIDs(content ojson.Result) []string {
+	var ids []string
+	for _, block := range content.Array() {
+		if block.Get("type").String() == "tool_use" && block.Get("id").String() != "" {
+			ids = append(ids, block.Get("id").String())
+		}
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+func (l *LocalTools) mixedKey(ids []string) [32]byte {
+	return sha256.Sum256([]byte(l.principal + "\x00" + strings.Join(ids, "\x00")))
+}
+
+func (l *LocalTools) saveMixed(ids []string, assistant, results []json.RawMessage) {
+	size := 0
+	for _, blocks := range [][]json.RawMessage{assistant, results} {
+		for _, block := range blocks {
+			size += len(block)
+		}
+	}
+	if size > mixedTurnMaxBytes {
+		return
+	}
+	now := time.Now()
+	g := l.gateway
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var oldestKey [32]byte
+	var oldest time.Time
+	for key, turn := range g.mixed {
+		if now.After(turn.expires) {
+			delete(g.mixed, key)
+		} else if oldest.IsZero() || turn.expires.Before(oldest) {
+			oldestKey, oldest = key, turn.expires
+		}
+	}
+	if len(g.mixed) >= mixedTurnLimit {
+		delete(g.mixed, oldestKey)
+	}
+	g.mixed[l.mixedKey(ids)] = mixedTurn{assistant: assistant, results: results, expires: now.Add(15 * time.Minute)}
+}
+
+func (l *LocalTools) restoreMixed(doc *ojson.Doc) {
+	messages := doc.Get("messages").Array()
+	for i := 0; i+1 < len(messages); i++ {
+		assistant, user := messages[i], messages[i+1]
+		if assistant.Get("role").String() != "assistant" || user.Get("role").String() != "user" {
+			continue
+		}
+		ids := clientToolIDs(assistant.Get("content"))
+		if len(ids) == 0 {
+			continue
+		}
+		g := l.gateway
+		g.mu.Lock()
+		turn, found := g.mixed[l.mixedKey(ids)]
+		g.mu.Unlock()
+		if !found || time.Now().After(turn.expires) {
+			continue
+		}
+		answered := make(map[string]bool)
+		var trailing []json.RawMessage
+		for _, block := range user.Get("content").Array() {
+			if block.Get("type").String() == "tool_result" {
+				answered[block.Get("tool_use_id").String()] = true
+			}
+			trailing = append(trailing, json.RawMessage(block.Raw))
+		}
+		match := true
+		for _, id := range ids {
+			if !answered[id] {
+				match = false
+				break
+			}
+		}
+		if match {
+			_ = doc.Set("messages."+strconv.Itoa(i)+".content", turn.assistant)
+			_ = doc.Set("messages."+strconv.Itoa(i+1)+".content", append(append([]json.RawMessage(nil), turn.results...), trailing...))
+		}
+	}
+}

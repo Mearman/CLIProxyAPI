@@ -96,6 +96,8 @@ type SDKConfig struct {
 	// ClaudeCode configures Claude Code compatibility behavior.
 	ClaudeCode ClaudeCodeConfig `yaml:"claude-code" json:"claude-code"`
 
+	ClaudeOAuthConnectors ClaudeOAuthConnectorsConfig `yaml:"claude-oauth-connectors,omitempty" json:"claude-oauth-connectors,omitempty"`
+
 	// APIKeys is a list of keys for authenticating clients to this proxy server.
 	APIKeys []string `yaml:"api-keys" json:"api-keys"`
 
@@ -109,6 +111,12 @@ type SDKConfig struct {
 	// NonStreamKeepAliveInterval controls how often blank lines are emitted for non-streaming responses.
 	// <= 0 disables keep-alives. Value is in seconds.
 	NonStreamKeepAliveInterval int `yaml:"nonstream-keepalive-interval,omitempty" json:"nonstream-keepalive-interval,omitempty"`
+}
+
+// ClaudeOAuthConnectorsConfig grants one authenticated client key access to
+// connectors from the enabled Claude OAuth accounts.
+type ClaudeOAuthConnectorsConfig struct {
+	ClientKey string `yaml:"client-key" json:"-"`
 }
 
 // TLSHandshakeTimeout returns the configured upstream TLS handshake bound

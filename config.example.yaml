@@ -148,6 +148,14 @@ access:
     - "your-api-key-2"
     - "your-api-key-3"
 
+# Optionally inject Claude-hosted connectors from all enabled Claude OAuth accounts.
+# Only requests authenticated with this native access key receive the toolset.
+# The same key can also access the MCP catalog at /v1/claude/connectors/mcp.
+# Standard Messages requests execute these tools inside CLIProxyAPI.
+# Tools must allow unattended calls under the owning account's connector policy.
+# claude-oauth-connectors:
+#   client-key: "a-dedicated-key-listed-under-access"
+
 # Optional credential concurrency and observation contracts.
 
 # credentials:
