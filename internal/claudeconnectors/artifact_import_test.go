@@ -89,7 +89,7 @@ func TestArtifactImportBindsSourceAndDestinationAccounts(t *testing.T) {
 				if sharedDestination {
 					audience = "public"
 				}
-				result = artifactImportTestResult(fmt.Sprintf(`{"slug":"dest-slug","version":"dest-v1","folder_audience":%q}`, audience))
+				result = artifactImportTestResult(fmt.Sprintf(`{"slug":"dest-slug","version":"dest-v1","folder_audience":"owner","read":%q}`, audience))
 			case "read_file":
 				if args.Get("paths.0").String() != "index.html" || len(args.Get("paths").Array()) != 1 {
 					t.Fatal("unexpected source read arguments")
@@ -123,7 +123,7 @@ func TestArtifactImportBindsSourceAndDestinationAccounts(t *testing.T) {
 					args.Get("files.0.as").String() != "pages/copied.html" || args.Get("shared_live").Exists() {
 					t.Fatal("unexpected destination publication")
 				}
-				result = artifactImportTestResult(`{"slug":"dest-slug","version":"dest-v2","appliedOver":"dest-v1","folder_audience":"owner"}`)
+				result = artifactImportTestResult(`{"slug":"dest-slug","version":"dest-v2","appliedOver":"dest-v1","folder_audience":"owner","read":"owner"}`)
 			default:
 				t.Fatal("unexpected Artifact import operation")
 			}

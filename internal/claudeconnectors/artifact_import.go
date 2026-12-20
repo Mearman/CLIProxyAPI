@@ -181,7 +181,7 @@ func (g *Gateway) importArtifactFiles(ctx context.Context, principal string, des
 	})
 	current := artifactToolMetadata(ojson.ParseBytes(detail))
 	if err != nil || current.Get("slug").String() != args.slug ||
-		current.Get("version").String() != args.baseVersion || current.Get("folder_audience").String() != "owner" {
+		current.Get("version").String() != args.baseVersion || !isPrivateArtifactImportTarget(current) {
 		return nil, fmt.Errorf("Artifact import requires a private destination at the selected base version")
 	}
 
@@ -210,9 +210,13 @@ func (g *Gateway) importArtifactFiles(ctx context.Context, principal string, des
 	}
 	receipt := artifactToolMetadata(ojson.ParseBytes(result))
 	version := receipt.Get("version").String()
-	if receipt.Get("slug").String() != args.slug || receipt.Get("folder_audience").String() != "owner" ||
+	if receipt.Get("slug").String() != args.slug || !isPrivateArtifactImportTarget(receipt) ||
 		receipt.Get("appliedOver").String() != args.baseVersion || version == "" || version == args.baseVersion {
 		return nil, fmt.Errorf("Artifact import could not confirm the destination version")
 	}
 	return accountToolResult(map[string]any{"slug": args.slug, "version": version, "copied_files": len(files)})
+}
+
+func isPrivateArtifactImportTarget(metadata ojson.Result) bool {
+	return metadata.Get("read").String() == "owner" && metadata.Get("folder_audience").String() == "owner"
 }
