@@ -19,7 +19,11 @@ func artifactIdentity(auth *coreauth.Auth, token string) [32]byte {
 	return sha256.Sum256([]byte("token\x00" + token))
 }
 
-const artifactInspectCapability = "claude.artifacts.inspect"
+const (
+	artifactInspectCapability       = "claude.artifacts.inspect"
+	artifactCreateContentCapability = "claude.artifacts.create-content"
+	privateArtifactInputSchema      = `{"type":"object","required":["content"],"additionalProperties":false,"properties":{"content":{"type":"string","minLength":1,"description":"HTML content for a new private Artifact"},"title":{"type":"string","description":"Title of the new Artifact"}}}`
+)
 
 func artifactBuiltinCapability(name string) string {
 	switch name {
@@ -29,6 +33,8 @@ func artifactBuiltinCapability(name string) string {
 		return "claude.artifacts.edit"
 	case "create_from_type":
 		return "claude.artifacts.create"
+	case "publish_version":
+		return artifactCreateContentCapability
 	default:
 		return ""
 	}
@@ -52,6 +58,17 @@ func validateArtifactCall(name string, arguments map[string]json.RawMessage) err
 	hasString := func(key string) bool {
 		var value string
 		return json.Unmarshal(arguments[key], &value) == nil && strings.TrimSpace(value) != ""
+	}
+	if name == "publish_version" {
+		if !hasString("content") {
+			return fmt.Errorf("creating a private Claude Artifact requires content")
+		}
+		for field := range arguments {
+			if field != "content" && (field != "title" || !hasString("title")) {
+				return fmt.Errorf("private Artifact creation accepts only content and an optional title")
+			}
+		}
+		return nil
 	}
 	if !hasString("slug") {
 		if name == "create_from_type" {

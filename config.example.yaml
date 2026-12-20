@@ -189,6 +189,7 @@ access:
 #       team: [claude.artifacts.read]
 # claude.artifacts.inspect adds tools the Artifact service advertises as read-only.
 # Add claude.artifacts.create to allow creation from a template on a selected account.
+# Add claude.artifacts.create-content to create a new private Artifact from HTML.
 # Use claude.connectors/<connector-id>/<tool-name> to grant specific connector operations.
 # claude.connectors grants all unattended connector operations on that account.
 # Codex account reads are available through /v1/codex/account/mcp with the

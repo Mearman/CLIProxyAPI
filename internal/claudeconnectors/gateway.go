@@ -113,7 +113,7 @@ func (g *Gateway) tools(ctx context.Context, principal string) []target {
 		}
 		artifacts, connectors := false, false
 		for _, account := range accounts {
-			artifacts = artifacts || account.allows("claude.artifacts.read") || account.allows("claude.artifacts.edit") || account.allows("claude.artifacts.create") || account.allows(artifactInspectCapability)
+			artifacts = artifacts || account.allows("claude.artifacts.read") || account.allows("claude.artifacts.edit") || account.allows("claude.artifacts.create") || account.allows(artifactCreateContentCapability) || account.allows(artifactInspectCapability)
 			connectors = connectors || account.discoversConnectors()
 		}
 		if !artifacts && !connectors {
@@ -197,6 +197,10 @@ func (g *Gateway) accountTools(ctx context.Context, auth *coreauth.Auth, token s
 }
 
 func namedTarget(auth *coreauth.Auth, connectorID, label string, entry tool, artifact bool) target {
+	if artifact && entry.Name == "publish_version" {
+		entry.Description = "Create a new private Claude Artifact from HTML content."
+		entry.InputSchema = json.RawMessage(privateArtifactInputSchema)
+	}
 	exposed := entry
 	// Artifact targets use the empty connector ID. Real connectors require a nonempty ID.
 	id := sha256.Sum256([]byte(auth.ID + "\x00" + connectorID + "\x00" + entry.Name))

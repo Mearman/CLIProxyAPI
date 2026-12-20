@@ -89,3 +89,21 @@ func TestArtifactInspectionRequiresCurrentReadOnlyAnnotation(t *testing.T) {
 	}
 
 }
+
+func TestPrivateArtifactCreationRejectsUpdatesAndSharing(t *testing.T) {
+	payload := map[string]json.RawMessage{"content": json.RawMessage(`"<p>test</p>"`), "title": json.RawMessage(`"Private fixture"`)}
+	if err := validateArtifactCall("publish_version", payload); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"slug", "base_version", "shared_live"} {
+		payload[field] = json.RawMessage(`"outside-grant"`)
+		if err := validateArtifactCall("publish_version", payload); err == nil {
+			t.Fatalf("private creation allowed %s", field)
+		}
+		delete(payload, field)
+	}
+	delete(payload, "content")
+	if err := validateArtifactCall("publish_version", payload); err == nil {
+		t.Fatal("private creation accepted an empty artifact")
+	}
+}
