@@ -18,7 +18,7 @@ func (op cloudOperation) isRoutineWrite() bool {
 
 func (op cloudOperation) routineWriteSchema() json.RawMessage {
 	const name = `"name":{"type":"string","minLength":1,"maxLength":256}`
-	const schedule = `"cron_expression":{"type":"string","description":"Five-field UTC cron"},"run_once_at":{"type":"string","format":"date-time"}`
+	const schedule = `"cron_expression":{"type":"string","description":"Five-field cron, UTC by default, or prefix with CRON_TZ=Region/City"},"run_once_at":{"type":"string","format":"date-time"}`
 	const id = `"trigger_id":{"type":"string"}`
 	switch op {
 	case cloudRoutineCreate:
@@ -140,8 +140,12 @@ func cloudRoutineWriteFields(op cloudOperation, args map[string]json.RawMessage,
 				}
 				switch key {
 				case "cron_expression":
-					if len(strings.Fields(value)) != 5 {
-						return nil, fmt.Errorf("Claude scheduled task cron must contain five fields")
+					parts := strings.Fields(value)
+					if len(parts) == 6 && strings.HasPrefix(parts[0], "CRON_TZ=") && len(parts[0]) > len("CRON_TZ=") {
+						parts = parts[1:]
+					}
+					if len(parts) != 5 || strings.Contains(parts[0], "=") {
+						return nil, fmt.Errorf("Claude scheduled task cron requires five fields and an optional CRON_TZ prefix")
 					}
 				case "run_once_at":
 					at, err := time.Parse(time.RFC3339, value)

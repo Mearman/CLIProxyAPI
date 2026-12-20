@@ -14,6 +14,19 @@ import (
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
+func TestClaudeCloudRoutineTimezoneCron(t *testing.T) {
+	for _, expr := range []string{"0 7 * * 1", "CRON_TZ=Europe/London 0 7 * * 1"} {
+		raw, err := json.Marshal(expr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields, err := cloudRoutineWriteFields(cloudRoutineUpdate, map[string]json.RawMessage{"cron_expression": raw}, "")
+		if err != nil || fields["cron_expression"] != expr {
+			t.Fatalf("schedule did not preserve %q: %v", expr, err)
+		}
+	}
+}
+
 func TestClaudeCloudRoutineWriteGrants(t *testing.T) {
 	ctx := t.Context()
 	manager := coreauth.NewManager(nil, nil, nil)
