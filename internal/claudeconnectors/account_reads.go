@@ -35,6 +35,7 @@ var accountToolsCatalog = []accountTool{
 	{grant: "claude.cloud.environments.list", name: "claude_cloud_environments", description: "List cloud environments in the selected Claude workspace", cloud: cloudEnvironmentList},
 	{grant: "claude.cloud.environments.read", name: "claude_cloud_environment", description: "Read the selected Claude cloud environment and its network and package configuration", cloud: cloudEnvironmentDetail},
 	{grant: "claude.cloud.environments.create", name: "claude_cloud_environment_create", description: "Create an account-private Claude cloud environment", cloud: cloudEnvironmentCreate},
+	{grant: "claude.cloud.environments.create_with_setup", name: "claude_cloud_environment_setup", description: "Create an account-private Claude Code environment with a startup script and environment variables", cloud: cloudEnvironmentCreateWithSetup},
 	{grant: "claude.cloud.environments.update", name: "claude_cloud_environment_update", description: "Update the name, description, networking, or packages of a Claude cloud environment", cloud: cloudEnvironmentUpdate},
 	{grant: "claude.cloud.environments.archive", name: "claude_cloud_environment_archive", description: "Archive a Claude cloud environment", cloud: cloudEnvironmentArchive},
 	{grant: "claude.cloud.environments.delete", name: "claude_cloud_environment_delete", description: "Permanently delete a Claude cloud environment", cloud: cloudEnvironmentDelete},

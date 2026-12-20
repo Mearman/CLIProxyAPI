@@ -36,6 +36,7 @@ const (
 	cloudRoutineList
 	cloudRoutineDetail
 	cloudRoutineRuns
+	cloudEnvironmentCreateWithSetup
 	cloudEnvironmentsURL = "https://api.anthropic.com/v1/environments"
 	cloudSessionsURL     = "https://api.anthropic.com/v1/code/sessions"
 )
@@ -44,6 +45,8 @@ const cloudPaginationProperties = `"limit":{"type":"integer","minimum":1,"maximu
 
 func (read cloudOperation) inputSchema() json.RawMessage {
 	switch read {
+	case cloudEnvironmentCreateWithSetup:
+		return cloudEnvironmentSetupSchema
 	case cloudRoutineList, cloudRoutineDetail, cloudRoutineRuns:
 		return read.routineSchema()
 	case cloudEnvironmentDetail, cloudEnvironmentCreate, cloudEnvironmentUpdate, cloudEnvironmentArchive, cloudEnvironmentDelete:
@@ -188,6 +191,8 @@ func invokeCloudSession(ctx context.Context, client *http.Client, auth *coreauth
 	switch read {
 	case cloudSessionCreate:
 		return launchCloudSession(ctx, client, auth, token, args, stillAuthorized)
+	case cloudEnvironmentCreateWithSetup:
+		return createCloudEnvironmentWithSetup(ctx, client, auth, token, args, stillAuthorized)
 	case cloudSessionMessage, cloudSessionArchive, cloudSessionRename, cloudSessionRestore, cloudSessionDelete:
 		return writeCloudSession(ctx, client, auth, token, read, args, stillAuthorized)
 	}
