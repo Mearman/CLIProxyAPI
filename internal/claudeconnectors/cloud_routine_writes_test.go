@@ -43,13 +43,14 @@ func TestClaudeCloudRoutineWriteGrants(t *testing.T) {
 			"claude.cloud.routines.run", "claude.cloud.routines.delete", "claude.cloud.routines.update_prompt",
 		}}},
 		{ClientKey: "scheduler", Accounts: map[string][]string{"b": {"claude.cloud.routines.update"}}},
+		{ClientKey: "connector-admin", Accounts: map[string][]string{"b": {"claude.cloud.routines.clear_connectors"}}},
 	}
 	cfg := &config.SDKConfig{OAuthCapabilityGrants: &grants, OAuthCapabilityAccounts: map[string]config.OAuthCapabilityAccount{
 		"b": {Provider: "claude", CredentialID: "b", Subject: "subject-b", Organization: "org-b"},
 	}}
 	g := New(manager, func() *config.SDKConfig { return cfg })
 	var calls, writes int
-	var foreign, revoke, unverifiedCreate bool
+	var foreign, revoke, unverifiedCreate, active bool
 	connections := `[]`
 	const routine = `{"trigger":{"id":"trig_fixture","enabled":false,"mcp_connections":[],"api_token_hint":"hidden"}}`
 	g.client.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
@@ -69,6 +70,13 @@ func TestClaudeCloudRoutineWriteGrants(t *testing.T) {
 			body = `{"id":"env_fixture"}`
 		case "GET " + cloudRoutinesURL + "/trig_fixture":
 			body = `{"trigger":{"id":"trig_fixture","mcp_connections":` + connections + `,"job_config":{"ccr":{"environment_id":"env_fixture","session_context":{"model":"unchanged"},"events":[{"data":{"type":"user","uuid":"old","message":{"role":"user","content":"hidden"}}}]}}}}`
+			if !active {
+				doc := ojson.NewDocString(body)
+				if err := doc.Set("trigger.enabled", false); err != nil {
+					t.Fatal(err)
+				}
+				body = doc.String()
+			}
 			if foreign {
 				status, body = http.StatusNotFound, `{}`
 			}
@@ -97,6 +105,8 @@ func TestClaudeCloudRoutineWriteGrants(t *testing.T) {
 			switch string(raw) {
 			case `{"name":"Renamed"}`:
 				body = `{"trigger":{"id":"trig_fixture","name":"Renamed"}}`
+			case `{"clear_mcp_connections":true}`:
+				body = routine
 			case `{"enabled":false}`:
 				body = routine
 			case `{"enabled":true}`:
@@ -194,8 +204,24 @@ func TestClaudeCloudRoutineWriteGrants(t *testing.T) {
 	if _, err := g.invoke(ctx, "operator", tools[cloudRoutineCreate], create); err == nil || writes != 8 {
 		t.Fatal("provider creation without confirmed connector isolation returned success")
 	}
+	adminTools := g.tools(ctx, "connector-admin")
+	if len(adminTools) != 1 || adminTools[0].accountTool.cloud != cloudRoutineClearConnectors {
+		t.Fatal("connector removal did not have a separate grant")
+	}
+	if _, err := g.invoke(ctx, "operator", adminTools[0], selected); err == nil || writes != 8 {
+		t.Fatal("routine operator grant allowed connector removal")
+	}
+	active = true
+	if _, err := g.invoke(ctx, "connector-admin", adminTools[0], selected); err == nil || writes != 8 {
+		t.Fatal("connector removal modified a task without verified disabled state")
+	}
+	active = false
+	if raw, err := g.invoke(ctx, "connector-admin", adminTools[0], selected); err != nil ||
+		writes != 9 || ojson.GetBytes(raw, "structuredContent.id").String() != "trig_fixture" {
+		t.Fatalf("connector admin could not clear a disabled task: %v", err)
+	}
 	connections, revoke = `[]`, true
-	if _, err := g.invoke(ctx, "operator", tools[cloudRoutineRun], selected); err == nil || writes != 8 {
+	if _, err := g.invoke(ctx, "operator", tools[cloudRoutineRun], selected); err == nil || writes != 9 {
 		t.Fatal("a scheduled task started after grant revocation")
 	}
 }

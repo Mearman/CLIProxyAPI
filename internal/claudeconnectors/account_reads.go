@@ -47,6 +47,7 @@ var accountToolsCatalog = []accountTool{
 	{grant: "claude.cloud.routines.create", name: "claude_cloud_routine_create", description: "Create a disabled Claude Code scheduled task on the selected account", cloud: cloudRoutineCreate},
 	{grant: "claude.cloud.routines.update", name: "claude_cloud_routine_update", description: "Change a scheduled task's name or schedule", cloud: cloudRoutineUpdate},
 	{grant: "claude.cloud.routines.update_prompt", name: "claude_cloud_routine_update_prompt", description: "Replace the saved user prompt of an existing Claude Code scheduled task", cloud: cloudRoutineUpdatePrompt},
+	{grant: "claude.cloud.routines.clear_connectors", name: "claude_cloud_routine_clear_mcp", description: "Remove every connector from a disabled Claude Code scheduled task", cloud: cloudRoutineClearConnectors},
 	{grant: "claude.cloud.routines.set_enabled", name: "claude_cloud_routine_set_enabled", description: "Enable or pause a Claude Code scheduled task", cloud: cloudRoutineSetEnabled},
 	{grant: "claude.cloud.routines.run", name: "claude_cloud_routine_run", description: "Start an immediate run of an existing Claude Code scheduled task", cloud: cloudRoutineRun},
 	{grant: "claude.cloud.routines.delete", name: "claude_cloud_routine_delete", description: "Delete a Claude Code scheduled task", cloud: cloudRoutineDelete},

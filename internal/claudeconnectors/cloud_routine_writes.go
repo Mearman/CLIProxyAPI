@@ -15,7 +15,7 @@ import (
 )
 
 func (op cloudOperation) isRoutineWrite() bool {
-	return op >= cloudRoutineCreate && op <= cloudRoutineUpdatePrompt
+	return op >= cloudRoutineCreate && op <= cloudRoutineClearConnectors
 }
 
 func (op cloudOperation) routineWriteSchema() json.RawMessage {
@@ -71,16 +71,23 @@ func writeCloudRoutine(ctx context.Context, client *http.Client, auth *coreauth.
 		if err != nil {
 			return nil, err
 		}
-		if current.Get("trigger.id").String() != id {
+		routine := current.Get("trigger")
+		if routine.Get("id").String() != id {
 			return nil, fmt.Errorf("Claude scheduled task response did not match the requested ID")
 		}
-		if op != cloudRoutineDelete && !(op == cloudRoutineSetEnabled && fields["enabled"] == false) &&
-			!routineHasNoConnectors(current.Get("trigger")) {
+		switch {
+		case op == cloudRoutineClearConnectors:
+			if routine.Get("enabled").Type != ojson.False {
+				return nil, fmt.Errorf("Claude scheduled task must be disabled before clearing connectors")
+			}
+			fields["clear_mcp_connections"] = true
+		case op == cloudRoutineDelete, op == cloudRoutineSetEnabled && fields["enabled"] == false:
+		case !routineHasNoConnectors(routine):
 			return nil, fmt.Errorf("Claude scheduled task must have a verified empty connector list for this operation")
 		}
 		if op == cloudRoutineUpdatePrompt {
 			prompt, _ := fields["text"].(string)
-			job, err := patchCloudRoutinePrompt(current.Get("trigger.job_config"), prompt)
+			job, err := patchCloudRoutinePrompt(routine.Get("job_config"), prompt)
 			if err != nil {
 				return nil, err
 			}
@@ -122,7 +129,7 @@ func writeCloudRoutine(ctx context.Context, client *http.Client, auth *coreauth.
 	if enabled, ok := fields["enabled"].(bool); ok && (!routine.Get("enabled").Exists() || routine.Get("enabled").Bool() != enabled) {
 		return nil, fmt.Errorf("Claude cloud did not confirm the scheduled task state")
 	}
-	if op == cloudRoutineCreate && !routineHasNoConnectors(routine) {
+	if (op == cloudRoutineCreate || op == cloudRoutineClearConnectors) && !routineHasNoConnectors(routine) {
 		return nil, fmt.Errorf("Claude cloud did not confirm a connector-free scheduled task")
 	}
 	result := cloudRoutineFields(routine)
