@@ -43,14 +43,18 @@ func sendCloudLaunch(ctx context.Context, client *http.Client, auth *coreauth.Au
 	if !stillAuthorized() {
 		return nil, fmt.Errorf("Claude cloud access was revoked")
 	}
-	if operation == cloudSessionCreateFromBundle {
+	switch operation {
+	case cloudSessionCreateFromBundle:
 		id, errUpload := stageCloudBundle(ctx, client, token, profile, launch.environment, bundle, size, stillAuthorized)
 		if errUpload != nil {
 			return nil, errUpload
 		}
 		launch.config["seed_bundle_file_id"] = id
 		launch.body["config"] = launch.config
-	} else {
+	case cloudSessionCreateFromRepository:
+		// The provider ignores sources inside session_context and checks the repository out only from config.
+		launch.body["config"] = launch.config
+	default:
 		launch.body["session_context"] = launch.config
 	}
 	payload, err := json.Marshal(launch.body)
@@ -76,6 +80,9 @@ func buildCloudLaunch(operation cloudOperation, args map[string]json.RawMessage)
 		if operation == cloudSessionCreateFromBundle && field == "bundle_base64" {
 			continue
 		}
+		if operation == cloudSessionCreateFromRepository && (field == "repository" || field == "revision") {
+			continue
+		}
 		switch field {
 		case "environment_id", "title", "text", "model":
 		default:
@@ -96,6 +103,13 @@ func buildCloudLaunch(operation cloudOperation, args map[string]json.RawMessage)
 		return cloudLaunch{}, err
 	}
 	sessionContext := map[string]any{"sources": []any{}, "outcomes": []any{}}
+	if operation == cloudSessionCreateFromRepository {
+		source, errSource := cloudRepositorySource(args)
+		if errSource != nil {
+			return cloudLaunch{}, errSource
+		}
+		sessionContext["sources"] = []any{source}
+	}
 	if raw, ok := args["model"]; ok {
 		var model string
 		if json.Unmarshal(raw, &model) != nil || strings.TrimSpace(model) == "" || len(model) > 128 {

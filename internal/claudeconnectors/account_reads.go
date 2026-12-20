@@ -44,6 +44,7 @@ var accountToolsCatalog = []accountTool{
 	{grant: "claude.cloud.environments.archive", name: "claude_cloud_environment_archive", description: "Archive a Claude cloud environment", cloud: cloudEnvironmentArchive},
 	{grant: "claude.cloud.environments.delete", name: "claude_cloud_environment_delete", description: "Permanently delete a Claude cloud environment", cloud: cloudEnvironmentDelete},
 	{grant: "claude.cloud.sessions.create", name: "claude_cloud_session_create", description: "Start a new Claude Code session on a selected environment with a user prompt", cloud: cloudSessionCreate},
+	{grant: cloudRepositoryCapability, name: "claude_cloud_session_from_repository", description: "Start a new Claude Code session in a private cloud environment with a GitHub repository checked out through the selected account's own GitHub authorisation", cloud: cloudSessionCreateFromRepository},
 	{grant: cloudBundleCapability, name: "claude_cloud_session_from_bundle", description: "Upload a supplied Git bundle and start a new Claude Code session in a private cloud environment", cloud: cloudSessionCreateFromBundle},
 	{grant: "claude.cloud.routines.list", name: "claude_cloud_routines", description: "List Claude Code scheduled tasks on the selected account", cloud: cloudRoutineList},
 	{grant: "claude.cloud.routines.read", name: "claude_cloud_routine", description: "Read Claude Code scheduled task metadata by ID", cloud: cloudRoutineDetail},

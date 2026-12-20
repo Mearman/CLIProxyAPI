@@ -47,6 +47,7 @@ const (
 	cloudRoutineUpdatePrompt
 	cloudRoutineClearConnectors
 	cloudSessionCreateFromBundle
+	cloudSessionCreateFromRepository
 	cloudEnvironmentsURL = "https://api.anthropic.com/v1/environments"
 	cloudSessionsURL     = "https://api.anthropic.com/v1/code/sessions"
 )
@@ -71,6 +72,8 @@ func (read cloudOperation) inputSchema() json.RawMessage {
 		return json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"include_archived":{"type":"boolean"},` + cloudPaginationProperties + `}}`)
 	case cloudSessionCreateFromBundle:
 		return cloudBundleLaunchSchema
+	case cloudSessionCreateFromRepository:
+		return cloudRepositoryLaunchSchema
 	case cloudSessionCreate:
 		return json.RawMessage(`{"type":"object","additionalProperties":false,"required":["environment_id","title","text"],"properties":{"environment_id":{"type":"string"},"title":{"type":"string","minLength":1,"maxLength":256},"text":{"type":"string","minLength":1,"maxLength":262144},"model":{"type":"string","maxLength":128}}}`)
 	case cloudSessionList:
@@ -210,7 +213,7 @@ func invokeCloudSession(ctx context.Context, client *http.Client, auth *coreauth
 		return invokeCloudEnvironment(ctx, client, auth, token, read, args, stillAuthorized)
 	}
 	switch read {
-	case cloudSessionCreate, cloudSessionCreateFromBundle:
+	case cloudSessionCreate, cloudSessionCreateFromBundle, cloudSessionCreateFromRepository:
 		return launchCloudSession(ctx, client, auth, token, read, args, stillAuthorized)
 	case cloudEnvironmentCreateWithSetup:
 		return createCloudEnvironmentWithSetup(ctx, client, auth, token, args, stillAuthorized)
