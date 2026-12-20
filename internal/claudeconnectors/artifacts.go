@@ -41,6 +41,8 @@ func artifactBuiltinCapability(name string) string {
 		return artifactFilesCreateCapability
 	case artifactPublishFilesTool:
 		return artifactFilesUpdateCapability
+	case "copy_file":
+		return artifactFileCopyCapability
 	default:
 		return artifactCollaborationCapability(name)
 	}
@@ -93,6 +95,9 @@ func validateArtifactCall(name string, arguments map[string]json.RawMessage) err
 		}
 		return fmt.Errorf("Claude Artifact requires the slug from the selected account's list")
 	}
+	if name == "copy_file" {
+		return validateArtifactFileCopy(arguments)
+	}
 	if name == "edit_version" {
 		var edits []json.RawMessage
 		if !hasString("base_version") || json.Unmarshal(arguments["edits"], &edits) != nil || len(edits) == 0 {
@@ -100,4 +105,15 @@ func validateArtifactCall(name string, arguments map[string]json.RawMessage) err
 		}
 	}
 	return validateArtifactCollaborationCall(name, arguments)
+}
+
+func artifactStringArgument(key string, raw json.RawMessage) (string, error) {
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil || strings.TrimSpace(value) == "" {
+		return "", fmt.Errorf("Claude Artifact argument %q requires a nonempty string", key)
+	}
+	if key == "shared_live" && value != "users" && value != "org" && value != "public" {
+		return "", fmt.Errorf("invalid Claude Artifact sharing scope")
+	}
+	return value, nil
 }

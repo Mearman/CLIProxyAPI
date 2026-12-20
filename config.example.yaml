@@ -195,6 +195,7 @@ access:
 # Add claude.artifacts.create-content to create a new private Artifact from HTML.
 # Grant claude.artifacts.files.create or claude.artifacts.files.update to
 # publish client-supplied text or binary files with the selected Artifact account.
+# Grant claude.artifacts.files.copy for provider-side file copies between Artifacts.
 # Use claude.connectors/<connector-id>/<tool-name> to grant specific connector operations.
 # claude.connectors grants all unattended connector operations on that account.
 # Grant claude.account.profile or claude.account.usage for subscription reads
