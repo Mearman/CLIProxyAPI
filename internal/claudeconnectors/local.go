@@ -32,7 +32,7 @@ func TrackWireTools(ctx context.Context) context.Context {
 }
 
 // ObserveWireTools records the final tool list after user payload rules.
-func ObserveWireTools(ctx context.Context, doc *ojson.Doc, native bool) {
+func ObserveWireTools(ctx context.Context, doc *ojson.Doc, native bool, originalNames map[string]string) {
 	tracker, ok := ctx.Value(wireToolsKey{}).(*WireTools)
 	if !ok {
 		return
@@ -40,7 +40,11 @@ func ObserveWireTools(ctx context.Context, doc *ojson.Doc, native bool) {
 	names := make(map[string]bool)
 	if native {
 		for _, entry := range doc.Get("tools").Array() {
-			names[entry.Get("name").String()] = true
+			name := entry.Get("name").String()
+			if original := originalNames[name]; original != "" {
+				name = original
+			}
+			names[name] = true
 		}
 	}
 	tracker.names.Store(names)

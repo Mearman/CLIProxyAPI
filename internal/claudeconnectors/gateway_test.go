@@ -86,7 +86,18 @@ func TestGatewayDiscoversAccountsAndCallsWithOwningCredential(t *testing.T) {
 		t.Fatal("expected the client's tool and two local connector tools")
 	}
 	round := TrackWireTools(ctx)
-	ObserveWireTools(round, ojson.NewDoc(prepared), true)
+	wire := ojson.NewDoc(prepared)
+	originalNames := map[string]string{
+		"mcp__virtual__first":  tools[1].Get("name").String(),
+		"mcp__virtual__second": tools[2].Get("name").String(),
+	}
+	if err := wire.Set("tools.1.name", "mcp__virtual__first"); err != nil {
+		t.Fatal(err)
+	}
+	if err := wire.Set("tools.2.name", "mcp__virtual__second"); err != nil {
+		t.Fatal(err)
+	}
+	ObserveWireTools(round, wire, true, originalNames)
 	calls := []any{
 		map[string]any{"type": "tool_use", "name": tools[1].Get("name").String(), "id": "c1", "input": map[string]any{}},
 		map[string]any{"type": "tool_use", "name": tools[2].Get("name").String(), "id": "c2", "input": map[string]any{}},
@@ -120,7 +131,10 @@ func TestGatewayDiscoversAccountsAndCallsWithOwningCredential(t *testing.T) {
 	}
 
 	withoutWireTools := TrackWireTools(ctx)
-	ObserveWireTools(withoutWireTools, ojson.NewDocString(`{}`), true)
+	if err := wire.Delete("tools.1"); err != nil {
+		t.Fatal(err)
+	}
+	ObserveWireTools(withoutWireTools, wire, true, originalNames)
 	withheld, err := local.Resolve(withoutWireTools, prepared, marshal(map[string]any{
 		"type": "message", "stop_reason": "tool_use", "content": calls[:1],
 	}), true)

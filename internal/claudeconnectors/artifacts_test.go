@@ -119,7 +119,7 @@ func TestLocalArtifactsKeepReadsAndEditsOnTheSelectedAccount(t *testing.T) {
 			t.Fatalf("missing operation %s for %s", operation, account)
 		}
 		tracked := TrackWireTools(ctx)
-		ObserveWireTools(tracked, ojson.NewDoc(prepared), true)
+		ObserveWireTools(tracked, ojson.NewDoc(prepared), true, nil)
 		response := marshal(map[string]any{"type": "message", "stop_reason": "tool_use", "content": []any{
 			map[string]any{"type": "tool_use", "id": "tool-1", "name": name, "input": args},
 		}})

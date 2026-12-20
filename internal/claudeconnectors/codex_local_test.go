@@ -49,7 +49,7 @@ func TestNativeToolsDiscoverCodexAccountAndRecheckGrant(t *testing.T) {
 		t.Fatal("proxy claimed a client-owned tool with the same name")
 	}
 	round := TrackWireTools(ctx)
-	ObserveWireTools(round, ojson.NewDoc(prepared), true)
+	ObserveWireTools(round, ojson.NewDoc(prepared), true, nil)
 	delete(grants[0].Accounts, "b")
 	reply := marshal(map[string]any{"stop_reason": "tool_use", "content": []map[string]any{
 		{"type": "tool_use", "id": "call", "name": name, "input": map[string]any{}},

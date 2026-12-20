@@ -112,7 +112,7 @@ func TestAccountGrantsScopeClaudeMessagesAndMCP(t *testing.T) {
 		map[string]any{"type": "tool_use", "id": "tool1", "name": edit.Name, "input": args},
 	}})
 	tracked := TrackWireTools(ctx)
-	ObserveWireTools(tracked, ojson.NewDoc(prepared), true)
+	ObserveWireTools(tracked, ojson.NewDoc(prepared), true, nil)
 	turn, err := local.Resolve(tracked, prepared, reply, true)
 	if err != nil || !ojson.GetBytes(turn.Continue, "messages.2.content.0.is_error").Bool() || calls.Load() != 1 {
 		t.Fatal("an already advertised tool bypassed grant revocation")

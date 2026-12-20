@@ -278,7 +278,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	if touchedPayloadPaths["diagnostics"] {
 		diagnosticsState = claudeDiagnosticsRequestState{}
 	}
-	claudeconnectors.ObserveWireTools(ctx, doc, isAnthropicUpstreamBase(baseURL))
+	claudeconnectors.ObserveWireTools(ctx, doc, isAnthropicUpstreamBase(baseURL), oauthToolNamesReverseMap)
 	extraBetas, _ = extractAndRemoveBetasDoc(doc)
 	bodyForUpstream := doc.Bytes()
 	body = bodyForUpstream
