@@ -181,12 +181,13 @@ access:
 # oauth-capability-grants:
 #   - client-key: "your-api-key-1"
 #     accounts:
-#       team: [claude.artifacts.read, claude.artifacts.edit]
+#       team: [claude.artifacts.read, claude.artifacts.edit, claude.artifacts.inspect]
 #       personal: [claude.connectors]
 #       voice: [codex.realtime]
 #   - client-key: "your-api-key-2"
 #     accounts:
 #       team: [claude.artifacts.read]
+# claude.artifacts.inspect adds tools the Artifact service advertises as read-only.
 # Use claude.connectors/<connector-id>/<tool-name> to grant specific connector operations.
 # claude.connectors grants all unattended connector operations on that account.
 # Codex Realtime uses the sole granted account when one is available. Clients with

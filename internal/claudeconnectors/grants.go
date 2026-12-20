@@ -85,7 +85,10 @@ func (t target) capability() string {
 	if t.upstreamName == "edit_version" {
 		return "claude.artifacts.edit"
 	}
-	return "claude.artifacts.read"
+	if artifactTool(t.upstreamName) {
+		return "claude.artifacts.read"
+	}
+	return artifactInspectCapability
 }
 
 func (t target) forAlias(alias string) target {
@@ -103,7 +106,7 @@ func (g *Gateway) authorizedTarget(principal string, entry target) (*coreauth.Au
 	auth, found := g.manager.GetByID(entry.authID)
 	token := tokenOf(auth)
 	if policy == nil || !found || token == "" || auth.RegistrationEpoch != entry.epoch ||
-		entry.accountLogin != artifactIdentity(auth, token) || (entry.artifact && !artifactTool(entry.upstreamName)) {
+		entry.accountLogin != artifactIdentity(auth, token) || (entry.artifact && !artifactTool(entry.upstreamName) && !artifactReadOnlyHint(entry.Annotations)) {
 		return nil, ""
 	}
 	for _, account := range policy.accounts(auth) {

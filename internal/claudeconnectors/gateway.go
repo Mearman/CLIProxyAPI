@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -110,7 +111,7 @@ func (g *Gateway) tools(ctx context.Context, principal string) []target {
 		}
 		artifacts, connectors := false, false
 		for _, account := range accounts {
-			artifacts = artifacts || account.allows("claude.artifacts.read") || account.allows("claude.artifacts.edit")
+			artifacts = artifacts || account.allows("claude.artifacts.read") || account.allows("claude.artifacts.edit") || account.allows(artifactInspectCapability)
 			connectors = connectors || account.discoversConnectors()
 		}
 		if !artifacts && !connectors {
@@ -179,7 +180,7 @@ func (g *Gateway) accountTools(ctx context.Context, auth *coreauth.Auth, token s
 		s := session{endpoint: artifactsURL}
 		if entries, errArtifacts := s.tools(ctx, client, token); errArtifacts == nil {
 			for _, entry := range entries {
-				if len(entry.InputSchema) != 0 && artifactTool(entry.Name) {
+				if len(entry.InputSchema) != 0 && (artifactTool(entry.Name) || artifactInspectTool(entry)) {
 					catalog = append(catalog, namedTarget(auth, "", "Claude Artifacts", entry, true))
 				}
 			}
@@ -219,6 +220,10 @@ func (s *session) tools(ctx context.Context, client *http.Client, token string) 
 	if err := s.initialize(ctx, client, token); err != nil {
 		return nil, err
 	}
+	return s.listTools(ctx, client, token)
+}
+
+func (s *session) listTools(ctx context.Context, client *http.Client, token string) ([]tool, error) {
 	var tools []tool
 	seen := make(map[string]bool)
 	cursor := ""
@@ -342,8 +347,10 @@ func (g *Gateway) invoke(ctx context.Context, principal string, entry target, ar
 	client := g.clientFor(ctx, auth)
 	s := connectorSession(entry.connectorID)
 	if entry.artifact {
-		if err := validateArtifactCall(entry.upstreamName, arguments); err != nil {
-			return nil, err
+		if artifactTool(entry.upstreamName) {
+			if err := validateArtifactCall(entry.upstreamName, arguments); err != nil {
+				return nil, err
+			}
 		}
 		s = session{endpoint: artifactsURL}
 	} else {
@@ -353,6 +360,14 @@ func (g *Gateway) invoke(ctx context.Context, principal string, entry target, ar
 		}
 	}
 	if err := s.initialize(ctx, client, token); err == nil {
+		if entry.artifact && entry.capability() == artifactInspectCapability {
+			current, errList := s.listTools(ctx, client, token)
+			if errList != nil || !slices.ContainsFunc(current, func(candidate tool) bool {
+				return candidate.Name == entry.upstreamName && artifactInspectTool(candidate)
+			}) {
+				return nil, fmt.Errorf("Claude Artifact tool is unavailable for read-only inspection")
+			}
+		}
 		if _, currentToken := g.authorizedTarget(principal, entry); currentToken != token {
 			return nil, fmt.Errorf("Claude connector account changed or access was revoked")
 		}

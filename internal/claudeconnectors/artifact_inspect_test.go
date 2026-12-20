@@ -1,0 +1,70 @@
+package claudeconnectors
+
+import (
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/MoeForge/moego/ojson"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+)
+
+func TestArtifactInspectionRequiresCurrentReadOnlyAnnotation(t *testing.T) {
+	ctx := t.Context()
+	manager := coreauth.NewManager(nil, nil, nil)
+	_, err := manager.Register(ctx, &coreauth.Auth{ID: "test", Provider: "claude", Metadata: map[string]any{
+		"access_token": "sk-ant-oat-test", "account_uuid": "subject", "organization_uuid": "org",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grants := []config.OAuthCapabilityGrant{
+		{ClientKey: "reader", Accounts: map[string][]string{"team": {"claude.artifacts.read"}}},
+		{ClientKey: "inspector", Accounts: map[string][]string{"team": {artifactInspectCapability}}},
+	}
+	cfg := &config.SDKConfig{OAuthCapabilityGrants: &grants, OAuthCapabilityAccounts: map[string]config.OAuthCapabilityAccount{
+		"team": {Provider: "claude", CredentialID: "test", Subject: "subject", Organization: "org"},
+	}}
+	g := New(manager, func() *config.SDKConfig { return cfg })
+	hint := "true"
+	calls := 0
+	g.client.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
+		status := http.StatusOK
+		var body string
+		switch req.Header.Get("Mcp-Method") {
+		case "initialize":
+			body = `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}`
+		case "notifications/initialized":
+			status = http.StatusAccepted
+		case "tools/list":
+			body = `{"jsonrpc":"2.0","id":1,"result":{"tools":[
+				{"name":"list_artifacts","inputSchema":{"type":"object"}},
+				{"name":"inspect_types","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":` + hint + `}},
+				{"name":"unannotated","inputSchema":{"type":"object"}},
+				{"name":"conflicting","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true,"destructiveHint":true}}]}}`
+		case "tools/call":
+			calls++
+			body = `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"read-only result"}]}}`
+		default:
+			t.Error("unexpected upstream operation")
+		}
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+	})
+	if entries := g.tools(ctx, "reader"); len(entries) != 1 || entries[0].upstreamName != "list_artifacts" {
+		t.Fatal("existing read grants changed scope")
+	}
+	inspect := g.tools(ctx, "inspector")
+	if len(inspect) != 1 || inspect[0].upstreamName != "inspect_types" {
+		t.Fatal("inspection grant exposed a tool without an unambiguous read-only hint")
+	}
+	if data, err := g.invoke(ctx, "inspector", inspect[0], nil); err != nil ||
+		ojson.GetBytes(data, "content.0.text").String() != "read-only result" {
+		t.Fatalf("could not call inspected tool: %v", err)
+	}
+	hint = "false"
+	if _, err := g.invoke(ctx, "inspector", inspect[0], nil); err == nil || calls != 1 {
+		t.Fatal("stale cached read-only hint allowed a changed upstream capability")
+	}
+}

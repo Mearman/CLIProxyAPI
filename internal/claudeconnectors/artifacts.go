@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/MoeForge/moego/json"
+	"github.com/MoeForge/moego/ojson"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
@@ -25,6 +26,19 @@ func artifactTool(name string) bool {
 	default:
 		return false
 	}
+}
+
+const artifactInspectCapability = "claude.artifacts.inspect"
+
+func artifactInspectTool(entry tool) bool {
+	return entry.Name != "" && !artifactTool(entry.Name) && artifactReadOnlyHint(entry.Annotations)
+}
+
+func artifactReadOnlyHint(raw json.RawMessage) bool {
+	annotations := ojson.ParseBytes(raw)
+	readOnly := annotations.Get("readOnlyHint")
+	destructive := annotations.Get("destructiveHint")
+	return readOnly.Type == ojson.True && (!destructive.Exists() || destructive.Type == ojson.False)
 }
 
 func validateArtifactCall(name string, arguments map[string]json.RawMessage) error {
