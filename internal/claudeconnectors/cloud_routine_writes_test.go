@@ -49,8 +49,9 @@ func TestClaudeCloudRoutineWriteGrants(t *testing.T) {
 	}}
 	g := New(manager, func() *config.SDKConfig { return cfg })
 	var calls, writes int
-	var foreign, revoke bool
-	const routine = `{"trigger":{"id":"trig_fixture","enabled":false,"api_token_hint":"hidden"}}`
+	var foreign, revoke, unverifiedCreate bool
+	connections := `[]`
+	const routine = `{"trigger":{"id":"trig_fixture","enabled":false,"mcp_connections":[],"api_token_hint":"hidden"}}`
 	g.client.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
 		calls++
 		if r.Header.Get("Authorization") != "Bearer sk-ant-oat-b" {
@@ -67,7 +68,7 @@ func TestClaudeCloudRoutineWriteGrants(t *testing.T) {
 		case "GET " + cloudEnvironmentsURL + "/env_fixture":
 			body = `{"id":"env_fixture"}`
 		case "GET " + cloudRoutinesURL + "/trig_fixture":
-			body = `{"trigger":{"id":"trig_fixture","job_config":{"ccr":{"environment_id":"env_fixture","session_context":{"model":"unchanged"},"events":[{"data":{"type":"user","uuid":"old","message":{"role":"user","content":"hidden"}}}]}}}}`
+			body = `{"trigger":{"id":"trig_fixture","mcp_connections":` + connections + `,"job_config":{"ccr":{"environment_id":"env_fixture","session_context":{"model":"unchanged"},"events":[{"data":{"type":"user","uuid":"old","message":{"role":"user","content":"hidden"}}}]}}}}`
 			if foreign {
 				status, body = http.StatusNotFound, `{}`
 			}
@@ -78,12 +79,16 @@ func TestClaudeCloudRoutineWriteGrants(t *testing.T) {
 			raw, err := io.ReadAll(r.Body)
 			doc := ojson.ParseBytes(raw)
 			if err != nil || doc.Get("enabled").Type != ojson.False ||
+				doc.Get("clear_mcp_connections").Type != ojson.True ||
 				doc.Get("job_config.ccr.environment_id").String() != "env_fixture" ||
 				doc.Get("job_config.ccr.events.0.data.message.content").String() != "Reply with a fixture" ||
 				!strings.Contains(r.Header.Get("Anthropic-Beta"), "ccr-triggers-2026-01-30") {
 				t.Fatal("schedule creation did not use a disabled task and the selected environment")
 			}
 			body = routine
+			if unverifiedCreate {
+				body = `{"trigger":{"id":"trig_fixture","enabled":false}}`
+			}
 		case "POST " + cloudRoutinesURL + "/trig_fixture":
 			raw, err := io.ReadAll(r.Body)
 			if err != nil {
@@ -92,6 +97,8 @@ func TestClaudeCloudRoutineWriteGrants(t *testing.T) {
 			switch string(raw) {
 			case `{"name":"Renamed"}`:
 				body = `{"trigger":{"id":"trig_fixture","name":"Renamed"}}`
+			case `{"enabled":false}`:
+				body = routine
 			case `{"enabled":true}`:
 				body = `{"trigger":{"id":"trig_fixture","enabled":true}}`
 			default:
@@ -161,8 +168,34 @@ func TestClaudeCloudRoutineWriteGrants(t *testing.T) {
 	if _, err := g.invoke(ctx, "operator", tools[cloudRoutineDelete], selected); err == nil || writes != 6 {
 		t.Fatal("a scheduled task outside the selected account reached deletion")
 	}
-	foreign, revoke = false, true
-	if _, err := g.invoke(ctx, "operator", tools[cloudRoutineRun], selected); err == nil || writes != 6 {
+	foreign = false
+	for _, list := range []string{`[{"connector_uuid":"hidden"}]`, `null`, `{}`} {
+		connections = list
+		for _, test := range []struct {
+			op   cloudOperation
+			args map[string]json.RawMessage
+		}{
+			{cloudRoutineRun, selected},
+			{cloudRoutineUpdatePrompt, prompt},
+			{cloudRoutineUpdate, map[string]json.RawMessage{"trigger_id": id, "name": json.RawMessage(`"Renamed"`)}},
+			{cloudRoutineSetEnabled, map[string]json.RawMessage{"trigger_id": id, "enabled": json.RawMessage(`true`)}},
+		} {
+			if _, err := g.invoke(ctx, "operator", tools[test.op], test.args); err == nil || writes != 6 {
+				t.Fatalf("operation %d reached a write without verified connector isolation", test.op)
+			}
+		}
+	}
+	connections = `[{"connector_uuid":"hidden"}]`
+	disable := map[string]json.RawMessage{"trigger_id": id, "enabled": json.RawMessage(`false`)}
+	if _, err := g.invoke(ctx, "operator", tools[cloudRoutineSetEnabled], disable); err != nil || writes != 7 {
+		t.Fatal("operator could not pause a task with an attached connector")
+	}
+	unverifiedCreate = true
+	if _, err := g.invoke(ctx, "operator", tools[cloudRoutineCreate], create); err == nil || writes != 8 {
+		t.Fatal("provider creation without confirmed connector isolation returned success")
+	}
+	connections, revoke = `[]`, true
+	if _, err := g.invoke(ctx, "operator", tools[cloudRoutineRun], selected); err == nil || writes != 8 {
 		t.Fatal("a scheduled task started after grant revocation")
 	}
 }

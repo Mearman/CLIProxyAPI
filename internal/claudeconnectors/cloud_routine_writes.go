@@ -74,6 +74,10 @@ func writeCloudRoutine(ctx context.Context, client *http.Client, auth *coreauth.
 		if current.Get("trigger.id").String() != id {
 			return nil, fmt.Errorf("Claude scheduled task response did not match the requested ID")
 		}
+		if op != cloudRoutineDelete && !(op == cloudRoutineSetEnabled && fields["enabled"] == false) &&
+			!routineHasNoConnectors(current.Get("trigger")) {
+			return nil, fmt.Errorf("Claude scheduled task must have a verified empty connector list for this operation")
+		}
 		if op == cloudRoutineUpdatePrompt {
 			prompt, _ := fields["text"].(string)
 			job, err := patchCloudRoutinePrompt(current.Get("trigger.job_config"), prompt)
@@ -118,6 +122,9 @@ func writeCloudRoutine(ctx context.Context, client *http.Client, auth *coreauth.
 	if enabled, ok := fields["enabled"].(bool); ok && (!routine.Get("enabled").Exists() || routine.Get("enabled").Bool() != enabled) {
 		return nil, fmt.Errorf("Claude cloud did not confirm the scheduled task state")
 	}
+	if op == cloudRoutineCreate && !routineHasNoConnectors(routine) {
+		return nil, fmt.Errorf("Claude cloud did not confirm a connector-free scheduled task")
+	}
 	result := cloudRoutineFields(routine)
 	if op == cloudRoutineRun {
 		session := doc.Get("session_id").String()
@@ -127,6 +134,11 @@ func writeCloudRoutine(ctx context.Context, client *http.Client, auth *coreauth.
 		result["session_id"] = session
 	}
 	return accountToolResult(result)
+}
+
+func routineHasNoConnectors(routine ojson.Result) bool {
+	connections := routine.Get("mcp_connections")
+	return connections.IsArray() && len(connections.Array()) == 0
 }
 
 func cloudRoutineWriteFields(op cloudOperation, args map[string]json.RawMessage, environment string) (map[string]any, error) {
@@ -213,6 +225,7 @@ func cloudRoutineWriteFields(op cloudOperation, args map[string]json.RawMessage,
 		session["model"] = model
 	}
 	fields["enabled"] = false
+	fields["clear_mcp_connections"] = true
 	fields["job_config"] = map[string]any{"ccr": map[string]any{
 		"environment_id": environment, "session_context": session,
 		"events": []map[string]any{{"data": map[string]any{
