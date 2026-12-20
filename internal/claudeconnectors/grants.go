@@ -82,11 +82,8 @@ func (t target) capability() string {
 	if !t.artifact {
 		return "claude.connectors/" + t.connectorID + "/" + t.upstreamName
 	}
-	if t.upstreamName == "edit_version" {
-		return "claude.artifacts.edit"
-	}
-	if artifactTool(t.upstreamName) {
-		return "claude.artifacts.read"
+	if capability := artifactBuiltinCapability(t.upstreamName); capability != "" {
+		return capability
 	}
 	return artifactInspectCapability
 }
@@ -106,7 +103,7 @@ func (g *Gateway) authorizedTarget(principal string, entry target) (*coreauth.Au
 	auth, found := g.manager.GetByID(entry.authID)
 	token := tokenOf(auth)
 	if policy == nil || !found || token == "" || auth.RegistrationEpoch != entry.epoch ||
-		entry.accountLogin != artifactIdentity(auth, token) || (entry.artifact && !artifactTool(entry.upstreamName) && !artifactReadOnlyHint(entry.Annotations)) {
+		entry.accountLogin != artifactIdentity(auth, token) || (entry.artifact && artifactBuiltinCapability(entry.upstreamName) == "" && !artifactReadOnlyHint(entry.Annotations)) {
 		return nil, ""
 	}
 	for _, account := range policy.accounts(auth) {

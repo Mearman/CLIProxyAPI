@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -23,6 +24,7 @@ func TestArtifactInspectionRequiresCurrentReadOnlyAnnotation(t *testing.T) {
 	grants := []config.OAuthCapabilityGrant{
 		{ClientKey: "reader", Accounts: map[string][]string{"team": {"claude.artifacts.read"}}},
 		{ClientKey: "inspector", Accounts: map[string][]string{"team": {artifactInspectCapability}}},
+		{ClientKey: "creator", Accounts: map[string][]string{"team": {"claude.artifacts.create"}}},
 	}
 	cfg := &config.SDKConfig{OAuthCapabilityGrants: &grants, OAuthCapabilityAccounts: map[string]config.OAuthCapabilityAccount{
 		"team": {Provider: "claude", CredentialID: "test", Subject: "subject", Organization: "org"},
@@ -30,6 +32,7 @@ func TestArtifactInspectionRequiresCurrentReadOnlyAnnotation(t *testing.T) {
 	g := New(manager, func() *config.SDKConfig { return cfg })
 	hint := "true"
 	calls := 0
+	lastCall := ""
 	g.client.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
 		status := http.StatusOK
 		var body string
@@ -42,10 +45,13 @@ func TestArtifactInspectionRequiresCurrentReadOnlyAnnotation(t *testing.T) {
 			body = `{"jsonrpc":"2.0","id":1,"result":{"tools":[
 				{"name":"list_artifacts","inputSchema":{"type":"object"}},
 				{"name":"inspect_types","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":` + hint + `}},
+				{"name":"create_from_type","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":false}},
+				{"name":"delete_artifact","inputSchema":{"type":"object"},"annotations":{"destructiveHint":true}},
 				{"name":"unannotated","inputSchema":{"type":"object"}},
 				{"name":"conflicting","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true,"destructiveHint":true}}]}}`
 		case "tools/call":
 			calls++
+			lastCall = req.Header.Get("Mcp-Name")
 			body = `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"read-only result"}]}}`
 		default:
 			t.Error("unexpected upstream operation")
@@ -67,4 +73,19 @@ func TestArtifactInspectionRequiresCurrentReadOnlyAnnotation(t *testing.T) {
 	if _, err := g.invoke(ctx, "inspector", inspect[0], nil); err == nil || calls != 1 {
 		t.Fatal("stale cached read-only hint allowed a changed upstream capability")
 	}
+	creation := g.tools(ctx, "creator")
+	if len(creation) != 1 || creation[0].upstreamName != "create_from_type" {
+		t.Fatal("creation grant should expose exactly the provider's template creation operation")
+	}
+	input := map[string]json.RawMessage{"slug": json.RawMessage(`"template"`)}
+	if _, err := g.invoke(ctx, "reader", creation[0], input); err == nil || calls != 1 {
+		t.Fatal("ordinary read grant authorized Artifact creation")
+	}
+	if _, err := g.invoke(ctx, "creator", creation[0], nil); err == nil || calls != 1 {
+		t.Fatal("invalid template creation reached upstream")
+	}
+	if _, err := g.invoke(ctx, "creator", creation[0], input); err != nil || calls != 2 || lastCall != "create_from_type" {
+		t.Fatalf("template creation was not routed to the selected account: %v", err)
+	}
+
 }

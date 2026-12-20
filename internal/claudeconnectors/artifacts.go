@@ -19,19 +19,23 @@ func artifactIdentity(auth *coreauth.Auth, token string) [32]byte {
 	return sha256.Sum256([]byte("token\x00" + token))
 }
 
-func artifactTool(name string) bool {
+const artifactInspectCapability = "claude.artifacts.inspect"
+
+func artifactBuiltinCapability(name string) string {
 	switch name {
-	case "list_artifacts", "get_artifact", "read_artifact", "list_files", "read_file", "edit_version":
-		return true
+	case "list_artifacts", "get_artifact", "read_artifact", "list_files", "read_file":
+		return "claude.artifacts.read"
+	case "edit_version":
+		return "claude.artifacts.edit"
+	case "create_from_type":
+		return "claude.artifacts.create"
 	default:
-		return false
+		return ""
 	}
 }
 
-const artifactInspectCapability = "claude.artifacts.inspect"
-
 func artifactInspectTool(entry tool) bool {
-	return entry.Name != "" && !artifactTool(entry.Name) && artifactReadOnlyHint(entry.Annotations)
+	return entry.Name != "" && artifactBuiltinCapability(entry.Name) == "" && artifactReadOnlyHint(entry.Annotations)
 }
 
 func artifactReadOnlyHint(raw json.RawMessage) bool {
@@ -50,6 +54,9 @@ func validateArtifactCall(name string, arguments map[string]json.RawMessage) err
 		return json.Unmarshal(arguments[key], &value) == nil && strings.TrimSpace(value) != ""
 	}
 	if !hasString("slug") {
+		if name == "create_from_type" {
+			return fmt.Errorf("creating a Claude Artifact requires a template slug")
+		}
 		return fmt.Errorf("Claude Artifact requires the slug from the selected account's list")
 	}
 	if name == "edit_version" {

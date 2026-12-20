@@ -111,7 +111,7 @@ func (g *Gateway) tools(ctx context.Context, principal string) []target {
 		}
 		artifacts, connectors := false, false
 		for _, account := range accounts {
-			artifacts = artifacts || account.allows("claude.artifacts.read") || account.allows("claude.artifacts.edit") || account.allows(artifactInspectCapability)
+			artifacts = artifacts || account.allows("claude.artifacts.read") || account.allows("claude.artifacts.edit") || account.allows("claude.artifacts.create") || account.allows(artifactInspectCapability)
 			connectors = connectors || account.discoversConnectors()
 		}
 		if !artifacts && !connectors {
@@ -180,7 +180,7 @@ func (g *Gateway) accountTools(ctx context.Context, auth *coreauth.Auth, token s
 		s := session{endpoint: artifactsURL}
 		if entries, errArtifacts := s.tools(ctx, client, token); errArtifacts == nil {
 			for _, entry := range entries {
-				if len(entry.InputSchema) != 0 && (artifactTool(entry.Name) || artifactInspectTool(entry)) {
+				if len(entry.InputSchema) != 0 && (artifactBuiltinCapability(entry.Name) != "" || artifactInspectTool(entry)) {
 					catalog = append(catalog, namedTarget(auth, "", "Claude Artifacts", entry, true))
 				}
 			}
@@ -347,7 +347,7 @@ func (g *Gateway) invoke(ctx context.Context, principal string, entry target, ar
 	client := g.clientFor(ctx, auth)
 	s := connectorSession(entry.connectorID)
 	if entry.artifact {
-		if artifactTool(entry.upstreamName) {
+		if artifactBuiltinCapability(entry.upstreamName) != "" {
 			if err := validateArtifactCall(entry.upstreamName, arguments); err != nil {
 				return nil, err
 			}
