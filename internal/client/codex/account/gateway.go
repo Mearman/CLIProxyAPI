@@ -1,0 +1,133 @@
+// Package account exposes read-only Codex account operations under proxy grants.
+package account
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"slices"
+	"sort"
+
+	"github.com/MoeForge/moego/json"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/mcpgateway"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/oauthcapabilities"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+)
+
+const ClientPath = "/codex/account/mcp"
+
+type operation struct {
+	grant       string
+	name        string
+	method      string
+	description string
+	params      any
+}
+
+var operations = []operation{
+	{"codex.account.profile", "account_profile", "account/read", "Read the ChatGPT account profile and plan", map[string]bool{"refreshToken": false}},
+	{"codex.account.limits", "account_limits", "account/rateLimits/read", "Read Codex rate-limit windows and available credits", nil},
+	{"codex.account.usage", "account_usage", "account/usage/read", "Read ChatGPT account token usage and daily buckets", nil},
+}
+
+type target struct {
+	tool       mcpgateway.Tool
+	operation  operation
+	credential *coreauth.Auth
+}
+
+type Gateway struct {
+	manager *coreauth.Manager
+	config  func() *config.SDKConfig
+	query   func(context.Context, string, *coreauth.Auth, string, any) (json.RawMessage, error)
+	slots   chan struct{}
+}
+
+func New(manager *coreauth.Manager, currentConfig func() *config.SDKConfig) *Gateway {
+	return &Gateway{manager: manager, config: currentConfig, query: queryAppServer, slots: make(chan struct{}, 4)}
+}
+
+func (g *Gateway) targets(cfg *config.SDKConfig, principal string) []target {
+	if cfg == nil || !filepath.IsAbs(cfg.CodexAccountAppServer) || g.manager == nil {
+		return nil
+	}
+	var targets []target
+	for alias, grants := range oauthcapabilities.ForPrincipal(cfg, principal) {
+		binding := cfg.OAuthCapabilityAccounts[alias]
+		if alias == "" || binding.Provider != "codex" {
+			continue
+		}
+		credential, found := g.manager.GetByID(binding.CredentialID)
+		if !found || !oauthcapabilities.Matches(binding, credential) || credential.AuthKind() != coreauth.AuthKindOAuth {
+			continue
+		}
+		token, _ := credential.Metadata["access_token"].(string)
+		if token == "" || token == credential.RejectedAccessToken {
+			continue
+		}
+		key := sha256.Sum256([]byte(alias + "\x00" + binding.CredentialID + "\x00" + binding.Subject + "\x00" + binding.Organization))
+		for _, op := range operations {
+			if slices.Contains(grants, op.grant) {
+				targets = append(targets, target{tool: mcpgateway.Tool{
+					Name:        fmt.Sprintf("codex_%x_%s", key[:8], op.name),
+					Description: fmt.Sprintf("%s for account %s.", op.description, alias),
+					InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false}`),
+					Annotations: json.RawMessage(`{"readOnlyHint":true,"destructiveHint":false}`),
+				}, operation: op, credential: credential})
+			}
+		}
+	}
+	sort.Slice(targets, func(i, j int) bool { return targets[i].tool.Name < targets[j].tool.Name })
+	return targets
+}
+
+func (g *Gateway) ServeClient(w http.ResponseWriter, r *http.Request, principal string) {
+	if len(g.targets(g.config(), principal)) == 0 {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	mcpgateway.Serve(w, r, "cliproxy-codex-account", func(ctx context.Context) []mcpgateway.Tool {
+		tools := make([]mcpgateway.Tool, 0)
+		for _, entry := range g.targets(g.config(), principal) {
+			tools = append(tools, entry.tool)
+		}
+		return tools
+	}, func(ctx context.Context, name string, args map[string]json.RawMessage) (json.RawMessage, error) {
+		return g.call(ctx, principal, name, args)
+	})
+}
+
+func (g *Gateway) call(ctx context.Context, principal, name string, args map[string]json.RawMessage) (json.RawMessage, error) {
+	if len(args) != 0 {
+		return nil, fmt.Errorf("Codex account tools do not accept arguments")
+	}
+	select {
+	case g.slots <- struct{}{}:
+		defer func() { <-g.slots }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	cfg := g.config()
+	for _, entry := range g.targets(cfg, principal) {
+		if entry.tool.Name != name {
+			continue
+		}
+		result, err := g.query(ctx, cfg.CodexAccountAppServer, entry.credential, entry.operation.method, entry.operation.params)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.ContainsFunc(g.targets(g.config(), principal), func(current target) bool {
+			return current.tool.Name == name && current.credential.RegistrationEpoch == entry.credential.RegistrationEpoch
+		}) {
+			return nil, mcpgateway.ErrUnknownTool
+		}
+		return json.Marshal(map[string]any{
+			"content":           []map[string]string{{"type": "text", "text": string(result)}},
+			"structuredContent": result,
+		})
+	}
+	return nil, mcpgateway.ErrUnknownTool
+}

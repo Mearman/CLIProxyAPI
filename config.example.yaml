@@ -191,6 +191,11 @@ access:
 # Add claude.artifacts.create to allow creation from a template on a selected account.
 # Use claude.connectors/<connector-id>/<tool-name> to grant specific connector operations.
 # claude.connectors grants all unattended connector operations on that account.
+# Codex account reads are available through /v1/codex/account/mcp with the
+# codex.account.profile, codex.account.limits, or codex.account.usage grants.
+# Set an absolute path to the Codex CLI to enable these reads. CLIProxyAPI
+# starts the app server with ephemeral auth and does not create agent sessions.
+# codex-account-app-server: "/usr/local/bin/codex"
 # Codex Realtime uses the sole granted account when one is available. Clients with
 # multiple Realtime grants select an account using the X-CLIProxy-Account header.
 # A Realtime client secret or call retains its account for subsequent requests.

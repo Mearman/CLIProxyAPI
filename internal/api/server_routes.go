@@ -17,6 +17,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/api/middleware"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/claudeconnectors"
 	claudemodels "github.com/router-for-me/CLIProxyAPI/v8/internal/client/claude/models"
+	codexaccount "github.com/router-for-me/CLIProxyAPI/v8/internal/client/codex/account"
 	codexlive "github.com/router-for-me/CLIProxyAPI/v8/internal/client/codex/live"
 	codexmodels "github.com/router-for-me/CLIProxyAPI/v8/internal/client/codex/models"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/client/grokbuild"
@@ -34,6 +35,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers/openai"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	coreexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
+	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 	log "github.com/sirupsen/logrus"
 )
@@ -62,6 +64,7 @@ func (s *Server) setupRoutes() {
 	claudeCodeHandlers := claude.NewClaudeCodeAPIHandler(s.handlers)
 	connectorGateway := claudeconnectors.New(s.handlers.AuthManager, s.handlers.CurrentConfig)
 	claudeCodeHandlers.OAuthConnectors = connectorGateway
+	codexAccountGateway := codexaccount.New(s.handlers.AuthManager, s.handlers.CurrentConfig)
 	openaiResponsesHandlers := openai.NewOpenAIResponsesAPIHandler(s.handlers)
 	openaiResponsesHandlers.AccessManager = s.accessManager
 	s.codexLiveHandler = codexlive.NewHandler(s.handlers.AuthManager, s.cfg)
@@ -92,6 +95,13 @@ func (s *Server) setupRoutes() {
 		v1.POST("/messages", claudeCodeHandlers.ClaudeMessages)
 		v1.POST("/messages/count_tokens", claudeCodeHandlers.ClaudeCountTokens)
 		v1.Any(claudeconnectors.ClientPath, claudeCodeHandlers.ClaudeOAuthConnectorMCP)
+		v1.Any(codexaccount.ClientPath, func(c *gin.Context) {
+			if !coreusage.IsNativeAccessProvider(c.GetString("accessProvider")) {
+				c.Status(http.StatusForbidden)
+				return
+			}
+			codexAccountGateway.ServeClient(c.Writer, c.Request, c.GetString("userApiKey"))
+		})
 		v1.GET("/responses", openaiResponsesHandlers.ResponsesWebsocket)
 		v1.POST("/responses", openaiResponsesHandlers.Responses)
 		v1.POST("/responses/compact", openaiResponsesHandlers.Compact)

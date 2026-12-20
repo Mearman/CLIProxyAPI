@@ -100,6 +100,9 @@ type SDKConfig struct {
 	OAuthCapabilityAccounts map[string]OAuthCapabilityAccount `yaml:"oauth-capability-accounts,omitempty" json:"-"`
 	OAuthCapabilityGrants   *[]OAuthCapabilityGrant           `yaml:"oauth-capability-grants,omitempty" json:"-"`
 
+	// CodexAccountAppServer is the executable used for granted account queries.
+	CodexAccountAppServer string `yaml:"codex-account-app-server,omitempty" json:"-"`
+
 	// APIKeys is a list of keys for authenticating clients to this proxy server.
 	APIKeys []string `yaml:"api-keys" json:"api-keys"`
 

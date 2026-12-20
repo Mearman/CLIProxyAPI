@@ -13,6 +13,7 @@ import (
 
 	"github.com/MoeForge/moego/json"
 	"github.com/google/uuid"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/mcpgateway"
 )
 
 const (
@@ -47,12 +48,7 @@ func (c connector) allows(name string) bool {
 	return !c.Managed && c.Permission == "allow"
 }
 
-type tool struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description,omitempty"`
-	InputSchema json.RawMessage `json:"inputSchema"`
-	Annotations json.RawMessage `json:"annotations,omitempty"`
-}
+type tool = mcpgateway.Tool
 
 type rpcMessage struct {
 	JSONRPC string          `json:"jsonrpc"`

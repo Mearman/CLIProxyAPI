@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"sort"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/MoeForge/moego/json"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/mcpgateway"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"golang.org/x/sync/errgroup"
@@ -261,82 +261,24 @@ func (g *Gateway) ServeClient(w http.ResponseWriter, r *http.Request, principal 
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
-	g.serveMCP(w, r, principal)
-}
-
-func (g *Gateway) serveMCP(w http.ResponseWriter, r *http.Request, principal string) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	var msg struct {
-		JSONRPC string          `json:"jsonrpc"`
-		ID      json.RawMessage `json:"id"`
-		Method  string          `json:"method"`
-		Params  json.RawMessage `json:"params"`
-	}
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxResponseBytes))
-	if err := decoder.Decode(&msg); err != nil || msg.JSONRPC != "2.0" || decoder.Decode(new(any)) != io.EOF {
-		writeRPC(w, nil, nil, -32600, "Invalid MCP request")
-		return
-	}
-	if len(msg.ID) == 0 {
-		w.WriteHeader(http.StatusAccepted)
-		return
-	}
-	switch msg.Method {
-	case "initialize":
-		var params struct {
-			ProtocolVersion string `json:"protocolVersion"`
-		}
-		_ = json.Unmarshal(msg.Params, &params)
-		version := protocolVersion
-		if params.ProtocolVersion == "2025-06-18" || params.ProtocolVersion == "2025-03-26" {
-			version = params.ProtocolVersion
-		}
-		writeRPC(w, msg.ID, map[string]any{
-			"protocolVersion": version,
-			"serverInfo":      map[string]string{"name": serverName, "version": "1"},
-			"capabilities":    map[string]any{"tools": map[string]any{}},
-		}, 0, "")
-	case "ping":
-		writeRPC(w, msg.ID, map[string]any{}, 0, "")
-	case "tools/list":
-		tools := make([]tool, 0)
-		for _, entry := range g.tools(r.Context(), principal) {
+	mcpgateway.Serve(w, r, serverName, func(ctx context.Context) []mcpgateway.Tool {
+		tools := make([]mcpgateway.Tool, 0)
+		for _, entry := range g.tools(ctx, principal) {
 			tools = append(tools, entry.tool)
 		}
-		writeRPC(w, msg.ID, map[string]any{"tools": tools}, 0, "")
-	case "tools/call":
-		g.call(w, r, principal, msg.ID, msg.Params)
-	default:
-		writeRPC(w, msg.ID, nil, -32601, "Unknown MCP method")
-	}
+		return tools
+	}, func(ctx context.Context, name string, arguments map[string]json.RawMessage) (json.RawMessage, error) {
+		return g.call(ctx, principal, name, arguments)
+	})
 }
 
-func (g *Gateway) call(w http.ResponseWriter, r *http.Request, principal string, id, params json.RawMessage) {
-	var call struct {
-		Name      string                     `json:"name"`
-		Arguments map[string]json.RawMessage `json:"arguments"`
-	}
-	if err := json.Unmarshal(params, &call); err != nil || call.Name == "" {
-		writeRPC(w, id, nil, -32602, "Invalid MCP tool call")
-		return
-	}
-	for _, entry := range g.tools(r.Context(), principal) {
-		if entry.Name != call.Name {
-			continue
+func (g *Gateway) call(ctx context.Context, principal, name string, arguments map[string]json.RawMessage) (json.RawMessage, error) {
+	for _, entry := range g.tools(ctx, principal) {
+		if entry.Name == name {
+			return g.invoke(ctx, principal, entry, arguments)
 		}
-		result, err := g.invoke(r.Context(), principal, entry, call.Arguments)
-		if err != nil {
-			writeRPC(w, id, nil, -32603, err.Error())
-		} else {
-			writeRPC(w, id, result, 0, "")
-		}
-		return
 	}
-	writeRPC(w, id, nil, -32602, "Claude connector tool is unavailable")
+	return nil, fmt.Errorf("Claude connector tool is unavailable: %w", mcpgateway.ErrUnknownTool)
 }
 
 func (g *Gateway) invoke(ctx context.Context, principal string, entry target, arguments map[string]json.RawMessage) (json.RawMessage, error) {
@@ -391,15 +333,4 @@ func connectorAllows(catalog []connector, connectorID, toolName string) bool {
 		}
 	}
 	return false
-}
-
-func writeRPC(w http.ResponseWriter, id json.RawMessage, result any, code int, message string) {
-	response := map[string]any{"jsonrpc": "2.0", "id": id}
-	if code == 0 {
-		response["result"] = result
-	} else {
-		response["error"] = map[string]any{"code": code, "message": message}
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(response)
 }
