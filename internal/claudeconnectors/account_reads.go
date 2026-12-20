@@ -22,6 +22,8 @@ type accountTool struct {
 const usageURL = "https://api.anthropic.com/api/oauth/usage"
 
 var accountToolsCatalog = []accountTool{
+	{grant: claudeSkillsListGrant, name: "claude_account_skills", description: "List skill metadata from the selected Claude account"},
+	{grant: claudeSkillsReadGrant, name: "claude_account_skill_read", description: "Read the root instructions of an enabled Claude account skill"},
 	{grant: "claude.account.profile", name: "claude_account_profile", description: "Read the Claude account and subscription plan"},
 	{grant: "claude.account.usage", name: "claude_account_usage", description: "Read Claude subscription usage, limits, and extra usage", usage: true},
 	{grant: "claude.cloud.sessions.list", name: "claude_cloud_sessions", description: "List Claude Code cloud sessions with pagination", cloud: cloudSessionList},
@@ -58,6 +60,12 @@ var accountToolsCatalog = []accountTool{
 func accountToolTarget(auth *coreauth.Auth, read accountTool) target {
 	namespace, label := "\x00subscription", "Claude Subscription"
 	schema := json.RawMessage(`{"type":"object","additionalProperties":false}`)
+	if read.grant == claudeSkillsListGrant || read.grant == claudeSkillsReadGrant {
+		namespace, label = "\x00skills", "Claude Account Skills"
+		if read.grant == claudeSkillsReadGrant {
+			schema = skillReadSchema
+		}
+	}
 	if read.cloud != 0 {
 		namespace, label = "\x00cloud", "Claude Code Cloud"
 		schema = read.cloud.inputSchema()
@@ -110,6 +118,9 @@ func verifySubscriptionProfile(ctx context.Context, client *http.Client, auth *c
 }
 
 func invokeAccountTool(ctx context.Context, client *http.Client, auth *coreauth.Auth, token string, read accountTool, args map[string]json.RawMessage, stillAuthorized func() bool) (json.RawMessage, error) {
+	if read.grant == claudeSkillsListGrant || read.grant == claudeSkillsReadGrant {
+		return invokeAccountSkills(ctx, client, auth, token, read.grant, args, stillAuthorized)
+	}
 	if read.cloud != 0 {
 		return invokeCloudSession(ctx, client, auth, token, read.cloud, args, stillAuthorized)
 	}
