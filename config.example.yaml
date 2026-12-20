@@ -155,6 +155,7 @@ access:
 # Tools must allow unattended calls under the owning account's connector policy.
 # claude-oauth-connectors:
 #   client-key: "a-dedicated-key-listed-under-access"
+#   artifacts: true # Allow listing, reading, and editing existing native Artifacts.
 
 # Optional credential concurrency and observation contracts.
 

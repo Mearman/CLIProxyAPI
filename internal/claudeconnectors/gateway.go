@@ -26,10 +26,12 @@ const (
 
 type target struct {
 	tool
-	authID       string
-	epoch        uint64
-	connectorID  string
-	upstreamName string
+	authID        string
+	epoch         uint64
+	connectorID   string
+	artifact      bool
+	artifactLogin [32]byte
+	upstreamName  string
 }
 
 type accountCatalog struct {
@@ -37,6 +39,7 @@ type accountCatalog struct {
 	tokenHash [32]byte
 	epoch     uint64
 	expires   time.Time
+	artifacts bool
 }
 
 type Gateway struct {
@@ -96,6 +99,8 @@ func tokenOf(auth *coreauth.Auth) string {
 
 func (g *Gateway) tools(ctx context.Context) []target {
 	auths := g.manager.List()
+	cfg := g.config()
+	artifacts := cfg != nil && cfg.ClaudeOAuthConnectors.Artifacts
 	group, ctx := errgroup.WithContext(ctx)
 	group.SetLimit(6)
 	results := make([][]target, len(auths))
@@ -105,7 +110,7 @@ func (g *Gateway) tools(ctx context.Context) []target {
 			continue
 		}
 		group.Go(func() error {
-			results[i] = g.accountTools(ctx, auth, token)
+			results[i] = g.accountTools(ctx, auth, token, artifacts)
 			return nil
 		})
 	}
@@ -118,21 +123,24 @@ func (g *Gateway) tools(ctx context.Context) []target {
 	return catalog
 }
 
-func (g *Gateway) accountTools(ctx context.Context, auth *coreauth.Auth, token string) []target {
+func (g *Gateway) accountTools(ctx context.Context, auth *coreauth.Auth, token string, artifacts bool) []target {
 	hash := sha256.Sum256([]byte(token))
 	g.mu.Lock()
 	cached := g.catalogs[auth.ID]
 	g.mu.Unlock()
-	if cached.epoch == auth.RegistrationEpoch && cached.tokenHash == hash && time.Now().Before(cached.expires) {
+	if cached.epoch == auth.RegistrationEpoch && cached.tokenHash == hash && cached.artifacts == artifacts && time.Now().Before(cached.expires) {
 		return cached.tools
 	}
 	client := g.clientFor(ctx, auth)
 	connectors, err := listConnectors(ctx, client, token)
-	if err != nil {
+	if err != nil && !artifacts {
 		return nil
 	}
 	catalog := make([]target, 0)
 	ttl := 5 * time.Minute
+	if err != nil {
+		ttl = 30 * time.Second
+	}
 	for _, connector := range connectors {
 		if !connector.Eligible || connector.ID == "" {
 			continue
@@ -147,24 +155,39 @@ func (g *Gateway) accountTools(ctx context.Context, auth *coreauth.Auth, token s
 			if entry.Name == "" || len(entry.InputSchema) == 0 || !connector.allows(entry.Name) {
 				continue
 			}
-			catalog = append(catalog, namedTarget(auth, connector.ID, connector.Name, entry))
+			catalog = append(catalog, namedTarget(auth, connector.ID, connector.Name, entry, false))
+		}
+	}
+	if artifacts {
+		s := session{endpoint: artifactsURL}
+		if entries, errArtifacts := s.tools(ctx, client, token); errArtifacts == nil {
+			for _, entry := range entries {
+				if len(entry.InputSchema) != 0 && artifactTool(entry.Name) {
+					catalog = append(catalog, namedTarget(auth, "", "Claude Artifacts", entry, true))
+				}
+			}
 		}
 	}
 	if ctx.Err() == nil {
 		g.mu.Lock()
-		g.catalogs[auth.ID] = accountCatalog{tools: catalog, tokenHash: hash, epoch: auth.RegistrationEpoch, expires: time.Now().Add(ttl)}
+		g.catalogs[auth.ID] = accountCatalog{tools: catalog, tokenHash: hash, epoch: auth.RegistrationEpoch, expires: time.Now().Add(ttl), artifacts: artifacts}
 		g.mu.Unlock()
 	}
 	return catalog
 }
 
-func namedTarget(auth *coreauth.Auth, connectorID, label string, entry tool) target {
+func namedTarget(auth *coreauth.Auth, connectorID, label string, entry tool, artifact bool) target {
 	exposed := entry
+	// Artifact targets use the empty connector ID. Real connectors require a nonempty ID.
 	id := sha256.Sum256([]byte(auth.ID + "\x00" + connectorID + "\x00" + entry.Name))
 	exposed.Name = fmt.Sprintf("mcp__cliproxy__%x_%s", id[:6], toolSlug(entry.Name))
 	account := sha256.Sum256([]byte(auth.ID))
 	exposed.Description = fmt.Sprintf("%s (Claude account %x). %s", label, account[:4], entry.Description)
-	return target{tool: exposed, authID: auth.ID, epoch: auth.RegistrationEpoch, connectorID: connectorID, upstreamName: entry.Name}
+	result := target{tool: exposed, authID: auth.ID, epoch: auth.RegistrationEpoch, connectorID: connectorID, artifact: artifact, upstreamName: entry.Name}
+	if artifact {
+		result.artifactLogin = artifactIdentity(auth, tokenOf(auth))
+	}
+	return result
 }
 
 func toolSlug(name string) string {
@@ -304,9 +327,23 @@ func (g *Gateway) invoke(ctx context.Context, entry target, arguments map[string
 	}
 	client := g.clientFor(ctx, auth)
 	s := connectorSession(entry.connectorID)
-	catalog, err := listConnectors(ctx, client, token)
-	if err != nil || !connectorAllows(catalog, entry.connectorID, entry.upstreamName) {
-		return nil, fmt.Errorf("Claude connector tool is unavailable or requires approval")
+	if entry.artifact {
+		cfg := g.config()
+		if cfg == nil || !cfg.ClaudeOAuthConnectors.Artifacts || !artifactTool(entry.upstreamName) {
+			return nil, fmt.Errorf("Claude Artifact tool is unavailable")
+		}
+		if entry.artifactLogin != artifactIdentity(auth, token) {
+			return nil, fmt.Errorf("Claude Artifact account changed since the tool was discovered")
+		}
+		if err := validateArtifactCall(entry.upstreamName, arguments); err != nil {
+			return nil, err
+		}
+		s = session{endpoint: artifactsURL}
+	} else {
+		catalog, err := listConnectors(ctx, client, token)
+		if err != nil || !connectorAllows(catalog, entry.connectorID, entry.upstreamName) {
+			return nil, fmt.Errorf("Claude connector tool is unavailable or requires approval")
+		}
 	}
 	if err := s.initialize(ctx, client, token); err == nil {
 		if arguments == nil {

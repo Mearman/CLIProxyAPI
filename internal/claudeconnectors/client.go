@@ -18,6 +18,7 @@ import (
 const (
 	catalogURL       = "https://api.anthropic.com/v1/mcp_servers?limit=1000&include_additional_installs=true"
 	proxyURL         = "https://mcp-proxy.anthropic.com/v1/mcp/"
+	artifactsURL     = "https://api.anthropic.com/api/artifacts/mcp"
 	protocolVersion  = "2025-11-25"
 	maxResponseBytes = 8 << 20
 )
@@ -74,8 +75,12 @@ type session struct {
 }
 
 func (s *session) initialize(ctx context.Context, client *http.Client, token string) error {
-	s.clientID = uuid.NewString()
 	s.protocol = protocolVersion
+	if s.endpoint == artifactsURL {
+		s.protocol = "2025-06-18"
+	} else {
+		s.clientID = uuid.NewString()
+	}
 	params := map[string]any{
 		"protocolVersion": s.protocol,
 		"capabilities":    map[string]any{},
@@ -113,7 +118,19 @@ func (s *session) request(ctx context.Context, client *http.Client, token, metho
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Anthropic-Version", "2023-06-01")
 	req.Header.Set("Mcp-Protocol-Version", s.protocol)
-	req.Header.Set("X-Mcp-Client-Session-Id", s.clientID)
+	if s.endpoint == artifactsURL {
+		req.Header.Set("Anthropic-Beta", "oauth-2025-04-20")
+		req.Header.Set("Mcp-Method", method)
+		if method == "tools/call" {
+			if fields, ok := params.(map[string]any); ok {
+				if name, okName := fields["name"].(string); okName {
+					req.Header.Set("Mcp-Name", name)
+				}
+			}
+		}
+	} else {
+		req.Header.Set("X-Mcp-Client-Session-Id", s.clientID)
+	}
 	if s.sessionID != "" {
 		req.Header.Set("Mcp-Session-Id", s.sessionID)
 	}

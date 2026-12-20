@@ -117,6 +117,7 @@ type SDKConfig struct {
 // connectors from the enabled Claude OAuth accounts.
 type ClaudeOAuthConnectorsConfig struct {
 	ClientKey string `yaml:"client-key" json:"-"`
+	Artifacts bool   `yaml:"artifacts,omitempty" json:"artifacts,omitempty"`
 }
 
 // TLSHandshakeTimeout returns the configured upstream TLS handshake bound
