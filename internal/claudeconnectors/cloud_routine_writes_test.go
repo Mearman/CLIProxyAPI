@@ -1,0 +1,142 @@
+package claudeconnectors
+
+import (
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/MoeForge/moego/json"
+	"github.com/MoeForge/moego/ojson"
+	claudeauth "github.com/router-for-me/CLIProxyAPI/v8/internal/auth/claude"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+)
+
+func TestClaudeCloudRoutineWriteGrants(t *testing.T) {
+	ctx := t.Context()
+	manager := coreauth.NewManager(nil, nil, nil)
+	_, err := manager.Register(ctx, &coreauth.Auth{ID: "b", Provider: "claude", Metadata: map[string]any{
+		"access_token": "sk-ant-oat-b", "account_uuid": "subject-b", "organization_uuid": "org-b",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grants := []config.OAuthCapabilityGrant{
+		{ClientKey: "reader", Accounts: map[string][]string{"b": {"claude.cloud.routines.read"}}},
+		{ClientKey: "operator", Accounts: map[string][]string{"b": {
+			"claude.cloud.routines.create", "claude.cloud.routines.update", "claude.cloud.routines.set_enabled",
+			"claude.cloud.routines.run", "claude.cloud.routines.delete",
+		}}},
+	}
+	cfg := &config.SDKConfig{OAuthCapabilityGrants: &grants, OAuthCapabilityAccounts: map[string]config.OAuthCapabilityAccount{
+		"b": {Provider: "claude", CredentialID: "b", Subject: "subject-b", Organization: "org-b"},
+	}}
+	g := New(manager, func() *config.SDKConfig { return cfg })
+	var calls, writes int
+	var foreign, revoke bool
+	const routine = `{"trigger":{"id":"trig_fixture","enabled":false,"api_token_hint":"hidden"}}`
+	g.client.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.Header.Get("Authorization") != "Bearer sk-ant-oat-b" {
+			t.Fatal("scheduled task used the wrong OAuth account")
+		}
+		var body string
+		status := http.StatusOK
+		if r.Method != http.MethodGet {
+			writes++
+		}
+		switch r.Method + " " + r.URL.String() {
+		case "GET " + claudeauth.ProfileURL:
+			body = `{"account":{"uuid":"subject-b"},"organization":{"uuid":"org-b"}}`
+		case "GET " + cloudEnvironmentsURL + "/env_fixture":
+			body = `{"id":"env_fixture"}`
+		case "GET " + cloudRoutinesURL + "/trig_fixture":
+			body = routine
+			if foreign {
+				status, body = http.StatusNotFound, `{}`
+			}
+			if revoke {
+				delete(grants[1].Accounts, "b")
+			}
+		case "POST " + cloudRoutinesURL:
+			raw, err := io.ReadAll(r.Body)
+			doc := ojson.ParseBytes(raw)
+			if err != nil || doc.Get("enabled").Type != ojson.False ||
+				doc.Get("job_config.ccr.environment_id").String() != "env_fixture" ||
+				doc.Get("job_config.ccr.events.0.data.message.content").String() != "Reply with a fixture" ||
+				!strings.Contains(r.Header.Get("Anthropic-Beta"), "ccr-triggers-2026-01-30") {
+				t.Fatal("schedule creation did not use a disabled task and the selected environment")
+			}
+			body = routine
+		case "POST " + cloudRoutinesURL + "/trig_fixture":
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch string(raw) {
+			case `{"name":"Renamed"}`:
+				body = `{"trigger":{"id":"trig_fixture","name":"Renamed"}}`
+			case `{"enabled":true}`:
+				body = `{"trigger":{"id":"trig_fixture","enabled":true}}`
+			default:
+				t.Fatal("unexpected scheduled task update fields")
+			}
+		case "POST " + cloudRoutinesURL + "/trig_fixture/run":
+			body = `{"trigger":{"id":"trig_fixture"},"session_id":"cse_run","conversation_id":"hidden"}`
+		case "DELETE " + cloudRoutinesURL + "/trig_fixture":
+			body = ""
+		default:
+			t.Fatal("unexpected scheduled task write route")
+		}
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+	})
+	tools := map[cloudOperation]target{}
+	for _, entry := range g.tools(ctx, "operator") {
+		tools[entry.accountTool.cloud] = entry
+	}
+	if len(tools) != 5 {
+		t.Fatal("scheduled task writes did not expose independent grants")
+	}
+	create := map[string]json.RawMessage{
+		"name": json.RawMessage(`"Fixture"`), "environment_id": json.RawMessage(`"env_fixture"`),
+		"text":        json.RawMessage(`"Reply with a fixture"`),
+		"run_once_at": json.RawMessage(`"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `"`),
+	}
+	id := json.RawMessage(`"trig_fixture"`)
+	selected := map[string]json.RawMessage{"trigger_id": id}
+	if _, err := g.invoke(ctx, "reader", tools[cloudRoutineRun], selected); err == nil || calls != 0 {
+		t.Fatal("read grant authorized starting a task")
+	}
+	create["enabled"] = json.RawMessage(`true`)
+	if _, err := g.invoke(ctx, "operator", tools[cloudRoutineCreate], create); err == nil || calls != 0 {
+		t.Fatal("creation allowed a caller to activate the schedule")
+	}
+	delete(create, "enabled")
+	for _, test := range []struct {
+		op   cloudOperation
+		args map[string]json.RawMessage
+		key  string
+		want string
+	}{
+		{cloudRoutineCreate, create, "id", "trig_fixture"},
+		{cloudRoutineUpdate, map[string]json.RawMessage{"trigger_id": id, "name": json.RawMessage(`"Renamed"`)}, "name", "Renamed"},
+		{cloudRoutineSetEnabled, map[string]json.RawMessage{"trigger_id": id, "enabled": json.RawMessage(`true`)}, "enabled", "true"},
+		{cloudRoutineRun, selected, "session_id", "cse_run"},
+		{cloudRoutineDelete, selected, "deleted", "true"},
+	} {
+		raw, err := g.invoke(ctx, "operator", tools[test.op], test.args)
+		if err != nil || ojson.GetBytes(raw, "structuredContent."+test.key).String() != test.want || strings.Contains(string(raw), "hidden") {
+			t.Fatalf("scheduled task operation %d returned an unexpected receipt: %v", test.op, err)
+		}
+	}
+	foreign = true
+	if _, err := g.invoke(ctx, "operator", tools[cloudRoutineDelete], selected); err == nil || writes != 5 {
+		t.Fatal("a scheduled task outside the selected account reached deletion")
+	}
+	foreign, revoke = false, true
+	if _, err := g.invoke(ctx, "operator", tools[cloudRoutineRun], selected); err == nil || writes != 5 {
+		t.Fatal("a scheduled task started after grant revocation")
+	}
+}

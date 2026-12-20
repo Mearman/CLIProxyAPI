@@ -13,10 +13,11 @@ import (
 
 func accountToolAnnotations(operation cloudOperation) json.RawMessage {
 	switch operation {
-	case cloudSessionMessage, cloudSessionCreate, cloudEnvironmentCreate, cloudEnvironmentCreateWithSetup:
+	case cloudSessionMessage, cloudSessionCreate, cloudEnvironmentCreate, cloudEnvironmentCreateWithSetup, cloudRoutineCreate, cloudRoutineRun:
 		return json.RawMessage(`{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":true}`)
 	case cloudSessionArchive, cloudSessionRename, cloudSessionRestore, cloudSessionDelete,
-		cloudEnvironmentUpdate, cloudEnvironmentArchive, cloudEnvironmentDelete, cloudEnvironmentUpdateSetup:
+		cloudEnvironmentUpdate, cloudEnvironmentArchive, cloudEnvironmentDelete, cloudEnvironmentUpdateSetup,
+		cloudRoutineUpdate, cloudRoutineSetEnabled, cloudRoutineDelete:
 		return json.RawMessage(`{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":true}`)
 	default:
 		return json.RawMessage(`{"readOnlyHint":true,"destructiveHint":false}`)

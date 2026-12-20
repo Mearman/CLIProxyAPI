@@ -39,6 +39,11 @@ const (
 	cloudEnvironmentCreateWithSetup
 	cloudRunnerPools
 	cloudEnvironmentUpdateSetup
+	cloudRoutineCreate
+	cloudRoutineUpdate
+	cloudRoutineSetEnabled
+	cloudRoutineRun
+	cloudRoutineDelete
 	cloudEnvironmentsURL = "https://api.anthropic.com/v1/environments"
 	cloudSessionsURL     = "https://api.anthropic.com/v1/code/sessions"
 )
@@ -47,6 +52,8 @@ const cloudPaginationProperties = `"limit":{"type":"integer","minimum":1,"maximu
 
 func (read cloudOperation) inputSchema() json.RawMessage {
 	switch read {
+	case cloudRoutineCreate, cloudRoutineUpdate, cloudRoutineSetEnabled, cloudRoutineRun, cloudRoutineDelete:
+		return read.routineWriteSchema()
 	case cloudEnvironmentCreateWithSetup:
 		return cloudEnvironmentSetupSchema
 	case cloudEnvironmentUpdateSetup:
@@ -157,7 +164,7 @@ func fetchCloudJSON(ctx context.Context, client *http.Client, operation cloudOpe
 	}
 	req.Header.Set("Anthropic-Version", "2023-06-01")
 	req.Header.Set("Anthropic-Beta", "ccr-byoc-2025-07-29")
-	if operation.isRoutine() {
+	if operation.isRoutine() || operation.isRoutineWrite() {
 		req.Header.Set("Anthropic-Beta", "ccr-byoc-2025-07-29,ccr-triggers-2026-01-30")
 	}
 	if operation == cloudEnvironmentList || operation.isEnvironmentManagement() {
@@ -174,7 +181,7 @@ func fetchCloudJSON(ctx context.Context, client *http.Client, operation cloudOpe
 		return ojson.Result{}, fmt.Errorf("Claude cloud request failed with HTTP %d", response.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
-	if err == nil && len(raw) == 0 && (operation == cloudSessionDelete || (method == http.MethodPost && response.StatusCode == http.StatusNoContent)) {
+	if err == nil && len(raw) == 0 && (operation == cloudSessionDelete || operation == cloudRoutineDelete || (method == http.MethodPost && response.StatusCode == http.StatusNoContent)) {
 		return ojson.Parse("{}"), nil
 	}
 	if err != nil || len(raw) > maxResponseBytes || !json.Valid(raw) {
@@ -188,6 +195,9 @@ func fetchCloudJSON(ctx context.Context, client *http.Client, operation cloudOpe
 }
 
 func invokeCloudSession(ctx context.Context, client *http.Client, auth *coreauth.Auth, token string, read cloudOperation, args map[string]json.RawMessage, stillAuthorized func() bool) (json.RawMessage, error) {
+	if read.isRoutineWrite() {
+		return writeCloudRoutine(ctx, client, auth, token, read, args, stillAuthorized)
+	}
 	if read.isRoutine() {
 		return invokeCloudRoutine(ctx, client, auth, token, read, args, stillAuthorized)
 	}
