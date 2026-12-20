@@ -236,6 +236,9 @@ access:
 # Grant claude.cloud.environments.update_setup to edit startup settings on
 # existing private environments.
 # Grant claude.cloud.sessions.create to start a session in a selected environment.
+# Grant claude.cloud.ultrareview.launch and claude.cloud.ultrareview.read separately to start a hosted
+# multi-agent review of a GitHub pull request and read its findings. Each launch uses one free review of
+# the selected account and the proxy refuses any launch that would bill overage.
 # Grant claude.cloud.sessions.create_from_repository separately to start a cloud session
 # with a GitHub repository checked out through the selected account's own GitHub authorisation.
 # Grant claude.cloud.sessions.create_from_bundle separately to upload a caller-provided
