@@ -13,23 +13,25 @@ import (
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
-type accountRead struct {
+type accountTool struct {
 	grant, name, description string
 	usage                    bool
-	cloud                    cloudRead
+	cloud                    cloudOperation
 }
 
 const usageURL = "https://api.anthropic.com/api/oauth/usage"
 
-var accountReads = []accountRead{
+var accountToolsCatalog = []accountTool{
 	{grant: "claude.account.profile", name: "claude_account_profile", description: "Read the Claude account and subscription plan"},
 	{grant: "claude.account.usage", name: "claude_account_usage", description: "Read Claude subscription usage, limits, and extra usage", usage: true},
 	{grant: "claude.cloud.sessions.list", name: "claude_cloud_sessions", description: "List Claude Code cloud sessions with pagination", cloud: cloudSessionList},
 	{grant: "claude.cloud.sessions.read", name: "claude_cloud_session", description: "Read metadata for a Claude Code cloud session by ID", cloud: cloudSessionDetail},
 	{grant: "claude.cloud.sessions.events", name: "claude_cloud_session_events", description: "Read conversation messages and activity from a Claude Code cloud session", cloud: cloudSessionEvents},
+	{grant: "claude.cloud.sessions.message", name: "claude_cloud_session_message", description: "Queue a user text message in a Claude Code cloud session", cloud: cloudSessionMessage},
+	{grant: "claude.cloud.sessions.archive", name: "claude_cloud_session_archive", description: "Archive a Claude Code cloud session", cloud: cloudSessionArchive},
 }
 
-func accountReadTarget(auth *coreauth.Auth, read accountRead) target {
+func accountToolTarget(auth *coreauth.Auth, read accountTool) target {
 	namespace, label := "\x00subscription", "Claude Subscription"
 	schema := json.RawMessage(`{"type":"object","additionalProperties":false}`)
 	if read.cloud != 0 {
@@ -39,9 +41,9 @@ func accountReadTarget(auth *coreauth.Auth, read accountRead) target {
 	entry := namedTarget(auth, namespace, label, tool{
 		Name: read.name, Description: read.description,
 		InputSchema: schema,
-		Annotations: json.RawMessage(`{"readOnlyHint":true,"destructiveHint":false}`),
+		Annotations: accountToolAnnotations(read.cloud),
 	}, false)
-	entry.accountRead = read
+	entry.accountTool = read
 	return entry
 }
 
@@ -83,9 +85,9 @@ func verifySubscriptionProfile(ctx context.Context, client *http.Client, auth *c
 	return profile, nil
 }
 
-func readAccount(ctx context.Context, client *http.Client, auth *coreauth.Auth, token string, read accountRead, args map[string]json.RawMessage) (json.RawMessage, error) {
+func invokeAccountTool(ctx context.Context, client *http.Client, auth *coreauth.Auth, token string, read accountTool, args map[string]json.RawMessage, stillAuthorized func() bool) (json.RawMessage, error) {
 	if read.cloud != 0 {
-		return readCloudSession(ctx, client, auth, token, read.cloud, args)
+		return invokeCloudSession(ctx, client, auth, token, read.cloud, args, stillAuthorized)
 	}
 	if len(args) != 0 {
 		return nil, fmt.Errorf("Claude subscription reads do not accept arguments")
@@ -118,10 +120,10 @@ func readAccount(ctx context.Context, client *http.Client, auth *coreauth.Auth, 
 		}
 		result = usage
 	}
-	return accountReadResult(result)
+	return accountToolResult(result)
 }
 
-func accountReadResult(result any) (json.RawMessage, error) {
+func accountToolResult(result any) (json.RawMessage, error) {
 	payload, err := json.Marshal(result)
 	if err != nil {
 		return nil, err

@@ -205,6 +205,8 @@ access:
 # in native Messages or through /v1/claude/connectors/mcp.
 # Grant claude.cloud.sessions.list, claude.cloud.sessions.read, or
 # claude.cloud.sessions.events for cloud session lists, metadata, or transcripts.
+# Use separate claude.cloud.sessions.message and claude.cloud.sessions.archive
+# grants to queue user text or archive an existing session.
 # Codex account reads are available through /v1/codex/account/mcp with the
 # codex.account.profile, codex.account.limits, or codex.account.usage grants.
 # Grant codex.realtime for conversation and transcription over /v1/realtime.

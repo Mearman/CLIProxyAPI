@@ -33,7 +33,7 @@ type target struct {
 	connectorID  string
 	artifact     bool
 	accountLogin [32]byte
-	accountRead  accountRead
+	accountTool  accountTool
 	alias        string
 	upstreamName string
 }
@@ -115,9 +115,9 @@ func (g *Gateway) tools(ctx context.Context, principal string) []target {
 		}
 		artifacts, connectors := false, false
 		for _, account := range accounts {
-			for _, read := range accountReads {
+			for _, read := range accountToolsCatalog {
 				if account.allows(read.grant) {
-					results[i] = append(results[i], accountReadTarget(auth, read).forAlias(account.alias))
+					results[i] = append(results[i], accountToolTarget(auth, read).forAlias(account.alias))
 				}
 			}
 			artifacts = artifacts || account.discoversArtifacts()
@@ -324,12 +324,16 @@ func (g *Gateway) invoke(ctx context.Context, principal string, entry target, ar
 		return nil, fmt.Errorf("Claude connector account is unavailable or access was revoked")
 	}
 	client := g.clientFor(ctx, auth)
-	if entry.accountRead.grant != "" {
-		result, err := readAccount(ctx, client, auth, token, entry.accountRead, arguments)
+	if entry.accountTool.grant != "" {
+		stillAuthorized := func() bool {
+			_, currentToken := g.authorizedTarget(principal, entry)
+			return currentToken == token
+		}
+		result, err := invokeAccountTool(ctx, client, auth, token, entry.accountTool, arguments, stillAuthorized)
 		if err != nil {
 			return nil, err
 		}
-		if _, currentToken := g.authorizedTarget(principal, entry); currentToken != token {
+		if !stillAuthorized() {
 			return nil, fmt.Errorf("Claude account changed or access was revoked")
 		}
 		return result, nil

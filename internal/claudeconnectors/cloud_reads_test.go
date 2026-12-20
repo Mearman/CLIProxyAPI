@@ -76,9 +76,9 @@ func TestClaudeCloudSessionReadGrants(t *testing.T) {
 		}
 		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
-	tools := make(map[cloudRead]target)
+	tools := make(map[cloudOperation]target)
 	for _, tool := range g.tools(ctx, "reader") {
-		tools[tool.accountRead.cloud] = tool
+		tools[tool.accountTool.cloud] = tool
 	}
 	if len(calls) != 0 || len(tools) != 3 {
 		t.Fatal("cloud catalog should expose only the granted tools without upstream discovery")
@@ -99,7 +99,7 @@ func TestClaudeCloudSessionReadGrants(t *testing.T) {
 	profileMismatch = false
 	calls = nil
 	for _, probe := range []struct {
-		op     cloudRead
+		op     cloudOperation
 		args   map[string]json.RawMessage
 		field  string
 		expect string

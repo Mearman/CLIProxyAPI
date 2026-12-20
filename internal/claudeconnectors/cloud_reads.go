@@ -1,6 +1,7 @@
 package claudeconnectors
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -14,23 +15,27 @@ import (
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
-type cloudRead uint8
+type cloudOperation uint8
 
 const (
-	cloudSessionList cloudRead = iota + 1
+	cloudSessionList cloudOperation = iota + 1
 	cloudSessionDetail
 	cloudSessionEvents
+	cloudSessionMessage
+	cloudSessionArchive
 	cloudSessionsURL = "https://api.anthropic.com/v1/code/sessions"
 )
 
 const cloudPaginationProperties = `"limit":{"type":"integer","minimum":1,"maximum":100},"cursor":{"type":"string","maxLength":8192,"description":"Cursor from the previous page from the same account and tool"}`
 
-func (read cloudRead) inputSchema() json.RawMessage {
+func (read cloudOperation) inputSchema() json.RawMessage {
 	switch read {
 	case cloudSessionList:
 		return json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{` + cloudPaginationProperties + `}}`)
-	case cloudSessionDetail:
+	case cloudSessionDetail, cloudSessionArchive:
 		return json.RawMessage(`{"type":"object","additionalProperties":false,"required":["session_id"],"properties":{"session_id":{"type":"string"}}}`)
+	case cloudSessionMessage:
+		return json.RawMessage(`{"type":"object","additionalProperties":false,"required":["session_id","text"],"properties":{"session_id":{"type":"string"},"text":{"type":"string","minLength":1,"maxLength":262144},"message_id":{"type":"string","format":"uuid","description":"Reuse this UUID when retrying the same message"}}}`)
 	default:
 		return json.RawMessage(`{"type":"object","additionalProperties":false,"required":["session_id"],"properties":{"session_id":{"type":"string"},` + cloudPaginationProperties + `}}`)
 	}
@@ -46,7 +51,7 @@ func validCloudSessionID(id string) bool {
 	return false
 }
 
-func (read cloudRead) endpoint(args map[string]json.RawMessage) (string, string, error) {
+func (read cloudOperation) endpoint(args map[string]json.RawMessage) (string, string, error) {
 	identifier := ""
 	query := make(url.Values)
 	for name, raw := range args {
@@ -90,13 +95,16 @@ func (read cloudRead) endpoint(args map[string]json.RawMessage) (string, string,
 	return endpoint, identifier, nil
 }
 
-func fetchCloudJSON(ctx context.Context, client *http.Client, endpoint, token, organization string) (ojson.Result, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+func fetchCloudJSON(ctx context.Context, client *http.Client, method, endpoint, token, organization string, body []byte) (ojson.Result, error) {
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return ojson.Result{}, fmt.Errorf("could not build Claude cloud request")
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
+	if len(body) != 0 {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	req.Header.Set("Anthropic-Version", "2023-06-01")
 	req.Header.Set("Anthropic-Beta", "ccr-byoc-2025-07-29")
 	req.Header.Set("X-Organization-UUID", organization)
@@ -105,21 +113,27 @@ func fetchCloudJSON(ctx context.Context, client *http.Client, endpoint, token, o
 		return ojson.Result{}, fmt.Errorf("Claude cloud request failed")
 	}
 	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != http.StatusOK {
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return ojson.Result{}, fmt.Errorf("Claude cloud request failed with HTTP %d", response.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
-	if err != nil || len(body) > maxResponseBytes || !json.Valid(body) {
+	raw, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
+	if len(raw) == 0 && method == http.MethodPost && response.StatusCode == http.StatusNoContent {
+		return ojson.Parse("{}"), nil
+	}
+	if err != nil || len(raw) > maxResponseBytes || !json.Valid(raw) {
 		return ojson.Result{}, fmt.Errorf("invalid Claude cloud response")
 	}
-	doc := ojson.ParseBytes(body)
+	doc := ojson.ParseBytes(raw)
 	if !doc.IsObject() || doc.Get("error").Exists() {
 		return ojson.Result{}, fmt.Errorf("invalid Claude cloud response")
 	}
 	return doc, nil
 }
 
-func readCloudSession(ctx context.Context, client *http.Client, auth *coreauth.Auth, token string, read cloudRead, args map[string]json.RawMessage) (json.RawMessage, error) {
+func invokeCloudSession(ctx context.Context, client *http.Client, auth *coreauth.Auth, token string, read cloudOperation, args map[string]json.RawMessage, stillAuthorized func() bool) (json.RawMessage, error) {
+	if read == cloudSessionMessage || read == cloudSessionArchive {
+		return writeCloudSession(ctx, client, auth, token, read, args, stillAuthorized)
+	}
 	endpoint, identifier, err := read.endpoint(args)
 	if err != nil {
 		return nil, err
@@ -128,7 +142,10 @@ func readCloudSession(ctx context.Context, client *http.Client, auth *coreauth.A
 	if err != nil {
 		return nil, err
 	}
-	doc, err := fetchCloudJSON(ctx, client, endpoint, token, profile.Organization.UUID)
+	if !stillAuthorized() {
+		return nil, fmt.Errorf("Claude cloud access was revoked")
+	}
+	doc, err := fetchCloudJSON(ctx, client, http.MethodGet, endpoint, token, profile.Organization.UUID, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +156,7 @@ func readCloudSession(ctx context.Context, client *http.Client, auth *coreauth.A
 		if doc.Get("id").String() != identifier {
 			return nil, fmt.Errorf("Claude cloud response did not match the requested session")
 		}
-		return accountReadResult(cloudSessionFields(doc))
+		return accountToolResult(cloudSessionFields(doc))
 	}
 	if !doc.Get("data").IsArray() {
 		return nil, fmt.Errorf("Claude cloud response did not contain a page")
@@ -160,7 +177,7 @@ func readCloudSession(ctx context.Context, client *http.Client, auth *coreauth.A
 	if cursor := doc.Get("next_cursor"); cursor.Type == ojson.String && cursor.String() != "" {
 		result["next_cursor"] = cursor.String()
 	}
-	return accountReadResult(result)
+	return accountToolResult(result)
 }
 
 func cloudSessionFields(session ojson.Result) map[string]any {
