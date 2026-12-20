@@ -2,6 +2,8 @@ package account
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -15,6 +17,23 @@ type hostedReadRequest struct {
 	query     string
 	name      string
 	arguments json.RawMessage
+	allowed   []string
+}
+
+func exactHostedReadGrants(grants []string) []string {
+	var names []string
+	for _, grant := range grants {
+		name, ok := strings.CutPrefix(grant, hostedReadGrant+"/")
+		if ok && name != "" {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return slices.Compact(names)
+}
+
+func (r hostedReadRequest) permits(name string) bool {
+	return r.allowed == nil || slices.Contains(r.allowed, name)
 }
 
 func hostedReadParams(method string, args map[string]json.RawMessage) (hostedReadRequest, error) {
@@ -47,6 +66,7 @@ func (r *appRPC) hostedRead(method string, params hostedReadRequest) (json.RawMe
 		return nil, err
 	}
 	tools := hostedReadTools(result)
+	maps.DeleteFunc(tools, func(name string, _ ojson.Result) bool { return !params.permits(name) })
 	if method == listHostedReads {
 		return describeHostedReads(tools, params.query)
 	}

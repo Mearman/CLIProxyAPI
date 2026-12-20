@@ -29,6 +29,7 @@ type operation struct {
 }
 
 const (
+	hostedReadGrant = "codex.apps.read"
 	listAppsMethod  = "app/list"
 	readAppsMethod  = "app/read"
 	listHostedReads = "cliproxy/apps/list-read-tools"
@@ -39,11 +40,12 @@ var operations = []operation{
 	{"codex.account.profile", "account_profile", "account/read", "Read the ChatGPT account profile and plan", map[string]bool{"refreshToken": false}},
 	{"codex.account.limits", "account_limits", "account/rateLimits/read", "Read Codex rate-limit windows and available credits", nil},
 	{"codex.account.usage", "account_usage", "account/usage/read", "Read ChatGPT account token usage and daily buckets", nil},
+	{"codex.account.workspace-messages", "workspace_messages", "account/workspaceMessages/read", "Read active ChatGPT workspace notices", nil},
 	{"codex.apps.discover", "list_apps", listAppsMethod, "Discover ChatGPT app metadata, availability, and enabled state", nil},
 	{"codex.apps.inspect", "app_metadata", readAppsMethod, "Read metadata and tool summaries for selected ChatGPT apps", nil},
 	{"codex.apps.inspect", "installed_apps", "app/installed", "Read installed ChatGPT apps and their effective callable state", map[string]bool{"forceRefresh": true}},
-	{"codex.apps.read", "app_read_tools", listHostedReads, "Discover authorized read-only hosted app tools and their input schemas", nil},
-	{"codex.apps.read", "app_read_call", callHostedRead, "Call an authorized read-only hosted app tool by its discovered name", nil},
+	{hostedReadGrant, "app_read_tools", listHostedReads, "Discover authorized read-only hosted app tools and their input schemas", nil},
+	{hostedReadGrant, "app_read_call", callHostedRead, "Call an authorized read-only hosted app tool by its discovered name", nil},
 }
 
 func (op operation) inputSchema() json.RawMessage {
@@ -105,9 +107,10 @@ func (op operation) requestParams(args map[string]json.RawMessage) (any, error) 
 }
 
 type target struct {
-	tool       mcpgateway.Tool
-	operation  operation
-	credential *coreauth.Auth
+	tool               mcpgateway.Tool
+	operation          operation
+	credential         *coreauth.Auth
+	allowedHostedTools []string
 }
 
 type Gateway struct {
@@ -139,16 +142,28 @@ func (g *Gateway) targets(cfg *config.SDKConfig, principal string) []target {
 		if token == "" || token == credential.RejectedAccessToken {
 			continue
 		}
-		key := sha256.Sum256([]byte(alias + "\x00" + binding.CredentialID + "\x00" + binding.Subject + "\x00" + binding.Organization))
+		accountKey := alias + "\x00" + binding.CredentialID + "\x00" + binding.Subject + "\x00" + binding.Organization
 		for _, op := range operations {
-			if slices.Contains(grants, op.grant) {
-				targets = append(targets, target{tool: mcpgateway.Tool{
-					Name:        fmt.Sprintf("codex_%x_%s", key[:8], op.name),
-					Description: fmt.Sprintf("%s for account %s.", op.description, alias),
-					InputSchema: op.inputSchema(),
-					Annotations: json.RawMessage(`{"readOnlyHint":true,"destructiveHint":false}`),
-				}, operation: op, credential: credential})
+			allowed := slices.Contains(grants, op.grant)
+			var hostedTools []string
+			if !allowed && op.grant == hostedReadGrant {
+				hostedTools = exactHostedReadGrants(grants)
+				allowed = len(hostedTools) > 0
 			}
+			if !allowed {
+				continue
+			}
+			keyMaterial := accountKey
+			if len(hostedTools) > 0 {
+				keyMaterial += "\x00" + strings.Join(hostedTools, "\x00")
+			}
+			key := sha256.Sum256([]byte(keyMaterial))
+			targets = append(targets, target{tool: mcpgateway.Tool{
+				Name:        fmt.Sprintf("codex_%x_%s", key[:8], op.name),
+				Description: fmt.Sprintf("%s for account %s.", op.description, alias),
+				InputSchema: op.inputSchema(),
+				Annotations: json.RawMessage(`{"readOnlyHint":true,"destructiveHint":false}`),
+			}, operation: op, credential: credential, allowedHostedTools: hostedTools})
 		}
 	}
 	sort.Slice(targets, func(i, j int) bool { return targets[i].tool.Name < targets[j].tool.Name })
@@ -217,6 +232,13 @@ func (g *Gateway) callBound(ctx context.Context, principal, name string, args ma
 		params, err := entry.operation.requestParams(args)
 		if err != nil {
 			return nil, err
+		}
+		if read, ok := params.(hostedReadRequest); ok {
+			read.allowed = entry.allowedHostedTools
+			if entry.operation.method == callHostedRead && !read.permits(read.name) {
+				return nil, mcpgateway.ErrUnknownTool
+			}
+			params = read
 		}
 		result, err := g.query(ctx, cfg.CodexAccountAppServer, entry.credential, entry.operation.method, params)
 		if err != nil {

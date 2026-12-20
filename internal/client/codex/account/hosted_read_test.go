@@ -3,11 +3,14 @@ package account
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"strings"
 	"testing"
 
 	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
 func TestHostedReadRechecksAppServerToolAnnotations(t *testing.T) {
@@ -51,5 +54,71 @@ func TestHostedReadParamsDoNotAcceptRoutingOverrides(t *testing.T) {
 		"threadId": json.RawMessage(`"foreign-thread"`),
 	}); err == nil {
 		t.Fatal("accepted a caller-chosen thread")
+	}
+}
+
+func TestExactHostedGrantScopesDiscoveryAndRejectsOtherCalls(t *testing.T) {
+	const allowedName = "gmail_list_labels"
+	grants := []config.OAuthCapabilityGrant{{ClientKey: "client", Accounts: map[string][]string{
+		"account": {hostedReadGrant + "/" + allowedName, "codex.account.workspace-messages"},
+	}}}
+	cfg := &config.SDKConfig{
+		CodexAccountAppServer: "/trusted/codex",
+		OAuthCapabilityGrants: &grants,
+		OAuthCapabilityAccounts: map[string]config.OAuthCapabilityAccount{
+			"account": {Provider: "codex", CredentialID: "test", Subject: "one@example.test", Organization: "team"},
+		},
+	}
+	manager := coreauth.NewManager(nil, nil, nil)
+	if _, err := manager.Register(t.Context(), &coreauth.Auth{ID: "test", Provider: "codex", Metadata: map[string]any{
+		"access_token": "fixture", "email": "one@example.test", "account_id": "team",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	g := New(manager, func() *config.SDKConfig { return cfg })
+	var calls int
+	g.query = func(_ context.Context, _ string, _ *coreauth.Auth, method string, args any) (json.RawMessage, error) {
+		calls++
+		if method == "account/workspaceMessages/read" {
+			return json.RawMessage(`{"featureEnabled":true,"messages":[]}`), nil
+		}
+		request, ok := args.(hostedReadRequest)
+		if !ok || !request.permits(allowedName) || request.permits("another") {
+			t.Error("exact grants were not carried into hosted tool routing")
+		}
+		return json.RawMessage(`{"content":[]}`), nil
+	}
+	var call, list, notices string
+	for _, tool := range g.BindTools("client") {
+		switch {
+		case strings.HasSuffix(tool.Name, "_app_read_call"):
+			call = tool.Name
+		case strings.HasSuffix(tool.Name, "_app_read_tools"):
+			list = tool.Name
+		case strings.HasSuffix(tool.Name, "_workspace_messages"):
+			notices = tool.Name
+		}
+	}
+	if call == "" || list == "" || notices == "" {
+		t.Fatal("grants did not expose the expected tools")
+	}
+	if _, err := g.call(t.Context(), "client", list, nil); err != nil {
+		t.Fatalf("exact grant could not discover its read tool: %v", err)
+	}
+	args := map[string]json.RawMessage{"tool": json.RawMessage(`"another"`), "arguments": json.RawMessage(`{}`)}
+	if _, err := g.call(t.Context(), "client", call, args); err == nil || calls != 1 {
+		t.Fatal("an out-of-scope app tool reached the provider")
+	}
+	args["tool"] = json.RawMessage(`"gmail_list_labels"`)
+	if _, err := g.call(t.Context(), "client", call, args); err != nil || calls != 2 {
+		t.Fatalf("authorized app tool failed: %v", err)
+	}
+	if raw, err := g.call(t.Context(), "client", notices, nil); err != nil ||
+		!ojson.GetBytes(raw, "structuredContent.messages").IsArray() {
+		t.Fatalf("could not read workspace notices: %v", err)
+	}
+	grants[0].Accounts["account"] = []string{hostedReadGrant + "/another"}
+	if _, err := g.call(t.Context(), "client", call, args); err == nil || calls != 3 {
+		t.Fatal("a stale binding was reused after the hosted tool grant changed")
 	}
 }
