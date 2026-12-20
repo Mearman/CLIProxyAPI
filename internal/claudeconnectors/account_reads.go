@@ -43,6 +43,7 @@ var accountToolsCatalog = []accountTool{
 	{grant: "claude.cloud.routines.list", name: "claude_cloud_routines", description: "List Claude Code scheduled tasks on the selected account", cloud: cloudRoutineList},
 	{grant: "claude.cloud.routines.read", name: "claude_cloud_routine", description: "Read Claude Code scheduled task metadata by ID", cloud: cloudRoutineDetail},
 	{grant: "claude.cloud.routines.runs", name: "claude_cloud_routine_runs", description: "List the sessions started by a Claude Code scheduled task", cloud: cloudRoutineRuns},
+	{grant: "claude.cloud.runner_pools.list", name: "claude_cloud_runner_pools", description: "List self-hosted Claude Code runner pools and live runner counts for the selected account", cloud: cloudRunnerPools},
 }
 
 func accountToolTarget(auth *coreauth.Auth, read accountTool) target {
