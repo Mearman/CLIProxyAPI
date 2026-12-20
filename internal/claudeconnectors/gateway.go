@@ -3,7 +3,6 @@ package claudeconnectors
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/subtle"
 	"fmt"
 	"io"
 	"net/http"
@@ -26,20 +25,22 @@ const (
 
 type target struct {
 	tool
-	authID        string
-	epoch         uint64
-	connectorID   string
-	artifact      bool
-	artifactLogin [32]byte
-	upstreamName  string
+	authID       string
+	epoch        uint64
+	connectorID  string
+	artifact     bool
+	accountLogin [32]byte
+	alias        string
+	upstreamName string
 }
 
 type accountCatalog struct {
-	tools     []target
-	tokenHash [32]byte
-	epoch     uint64
-	expires   time.Time
-	artifacts bool
+	tools      []target
+	tokenHash  [32]byte
+	epoch      uint64
+	expires    time.Time
+	artifacts  bool
+	connectors bool
 }
 
 type Gateway struct {
@@ -73,15 +74,6 @@ func (g *Gateway) clientFor(ctx context.Context, auth *coreauth.Auth) *http.Clie
 	return client
 }
 
-func (g *Gateway) authorizedConfig(principal string) *config.SDKConfig {
-	cfg := g.config()
-	if cfg == nil || principal == "" || cfg.ClaudeOAuthConnectors.ClientKey == "" ||
-		subtle.ConstantTimeCompare([]byte(principal), []byte(cfg.ClaudeOAuthConnectors.ClientKey)) != 1 {
-		return nil
-	}
-	return cfg
-}
-
 func tokenOf(auth *coreauth.Auth) string {
 	if auth == nil || auth.Provider != "claude" || auth.Disabled || auth.Status == coreauth.StatusDisabled {
 		return ""
@@ -97,10 +89,13 @@ func tokenOf(auth *coreauth.Auth) string {
 	return token
 }
 
-func (g *Gateway) tools(ctx context.Context) []target {
+func (g *Gateway) tools(ctx context.Context, principal string) []target {
 	auths := g.manager.List()
 	cfg := g.config()
-	artifacts := cfg != nil && cfg.ClaudeOAuthConnectors.Artifacts
+	policy := capabilityPolicy(cfg, principal)
+	if policy == nil {
+		return nil
+	}
 	group, ctx := errgroup.WithContext(ctx)
 	group.SetLimit(6)
 	results := make([][]target, len(auths))
@@ -109,8 +104,26 @@ func (g *Gateway) tools(ctx context.Context) []target {
 		if token == "" {
 			continue
 		}
+		accounts := policy.accounts(auth)
+		if len(accounts) == 0 {
+			continue
+		}
+		artifacts, connectors := false, false
+		for _, account := range accounts {
+			artifacts = artifacts || account.allows("claude.artifacts.read") || account.allows("claude.artifacts.edit")
+			connectors = connectors || account.discoversConnectors()
+		}
+		if !artifacts && !connectors {
+			continue
+		}
 		group.Go(func() error {
-			results[i] = g.accountTools(ctx, auth, token, artifacts)
+			for _, entry := range g.accountTools(ctx, auth, token, artifacts, connectors) {
+				for _, account := range accounts {
+					if account.allows(entry.capability()) {
+						results[i] = append(results[i], entry.forAlias(account.alias))
+					}
+				}
+			}
 			return nil
 		})
 	}
@@ -123,16 +136,20 @@ func (g *Gateway) tools(ctx context.Context) []target {
 	return catalog
 }
 
-func (g *Gateway) accountTools(ctx context.Context, auth *coreauth.Auth, token string, artifacts bool) []target {
+func (g *Gateway) accountTools(ctx context.Context, auth *coreauth.Auth, token string, artifacts, discoverConnectors bool) []target {
 	hash := sha256.Sum256([]byte(token))
 	g.mu.Lock()
 	cached := g.catalogs[auth.ID]
 	g.mu.Unlock()
-	if cached.epoch == auth.RegistrationEpoch && cached.tokenHash == hash && cached.artifacts == artifacts && time.Now().Before(cached.expires) {
+	if cached.epoch == auth.RegistrationEpoch && cached.tokenHash == hash && cached.artifacts == artifacts && cached.connectors == discoverConnectors && time.Now().Before(cached.expires) {
 		return cached.tools
 	}
 	client := g.clientFor(ctx, auth)
-	connectors, err := listConnectors(ctx, client, token)
+	var connectors []connector
+	var err error
+	if discoverConnectors {
+		connectors, err = listConnectors(ctx, client, token)
+	}
 	if err != nil && !artifacts {
 		return nil
 	}
@@ -170,7 +187,7 @@ func (g *Gateway) accountTools(ctx context.Context, auth *coreauth.Auth, token s
 	}
 	if ctx.Err() == nil {
 		g.mu.Lock()
-		g.catalogs[auth.ID] = accountCatalog{tools: catalog, tokenHash: hash, epoch: auth.RegistrationEpoch, expires: time.Now().Add(ttl), artifacts: artifacts}
+		g.catalogs[auth.ID] = accountCatalog{tools: catalog, tokenHash: hash, epoch: auth.RegistrationEpoch, expires: time.Now().Add(ttl), artifacts: artifacts, connectors: discoverConnectors}
 		g.mu.Unlock()
 	}
 	return catalog
@@ -184,9 +201,7 @@ func namedTarget(auth *coreauth.Auth, connectorID, label string, entry tool, art
 	account := sha256.Sum256([]byte(auth.ID))
 	exposed.Description = fmt.Sprintf("%s (Claude account %x). %s", label, account[:4], entry.Description)
 	result := target{tool: exposed, authID: auth.ID, epoch: auth.RegistrationEpoch, connectorID: connectorID, artifact: artifact, upstreamName: entry.Name}
-	if artifact {
-		result.artifactLogin = artifactIdentity(auth, tokenOf(auth))
-	}
+	result.accountLogin = artifactIdentity(auth, tokenOf(auth))
 	return result
 }
 
@@ -237,14 +252,14 @@ func (s *session) tools(ctx context.Context, client *http.Client, token string) 
 
 // ServeClient handles a request authenticated by the server's native access middleware.
 func (g *Gateway) ServeClient(w http.ResponseWriter, r *http.Request, principal string) {
-	if g.manager == nil || g.authorizedConfig(principal) == nil {
+	if g.manager == nil || capabilityPolicy(g.config(), principal) == nil {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
-	g.serveMCP(w, r)
+	g.serveMCP(w, r, principal)
 }
 
-func (g *Gateway) serveMCP(w http.ResponseWriter, r *http.Request) {
+func (g *Gateway) serveMCP(w http.ResponseWriter, r *http.Request, principal string) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -284,18 +299,18 @@ func (g *Gateway) serveMCP(w http.ResponseWriter, r *http.Request) {
 		writeRPC(w, msg.ID, map[string]any{}, 0, "")
 	case "tools/list":
 		tools := make([]tool, 0)
-		for _, entry := range g.tools(r.Context()) {
+		for _, entry := range g.tools(r.Context(), principal) {
 			tools = append(tools, entry.tool)
 		}
 		writeRPC(w, msg.ID, map[string]any{"tools": tools}, 0, "")
 	case "tools/call":
-		g.call(w, r, msg.ID, msg.Params)
+		g.call(w, r, principal, msg.ID, msg.Params)
 	default:
 		writeRPC(w, msg.ID, nil, -32601, "Unknown MCP method")
 	}
 }
 
-func (g *Gateway) call(w http.ResponseWriter, r *http.Request, id, params json.RawMessage) {
+func (g *Gateway) call(w http.ResponseWriter, r *http.Request, principal string, id, params json.RawMessage) {
 	var call struct {
 		Name      string                     `json:"name"`
 		Arguments map[string]json.RawMessage `json:"arguments"`
@@ -304,11 +319,11 @@ func (g *Gateway) call(w http.ResponseWriter, r *http.Request, id, params json.R
 		writeRPC(w, id, nil, -32602, "Invalid MCP tool call")
 		return
 	}
-	for _, entry := range g.tools(r.Context()) {
+	for _, entry := range g.tools(r.Context(), principal) {
 		if entry.Name != call.Name {
 			continue
 		}
-		result, err := g.invoke(r.Context(), entry, call.Arguments)
+		result, err := g.invoke(r.Context(), principal, entry, call.Arguments)
 		if err != nil {
 			writeRPC(w, id, nil, -32603, err.Error())
 		} else {
@@ -319,22 +334,14 @@ func (g *Gateway) call(w http.ResponseWriter, r *http.Request, id, params json.R
 	writeRPC(w, id, nil, -32602, "Claude connector tool is unavailable")
 }
 
-func (g *Gateway) invoke(ctx context.Context, entry target, arguments map[string]json.RawMessage) (json.RawMessage, error) {
-	auth, found := g.manager.GetByID(entry.authID)
-	token := tokenOf(auth)
-	if !found || token == "" || auth.RegistrationEpoch != entry.epoch {
-		return nil, fmt.Errorf("Claude connector account is unavailable")
+func (g *Gateway) invoke(ctx context.Context, principal string, entry target, arguments map[string]json.RawMessage) (json.RawMessage, error) {
+	auth, token := g.authorizedTarget(principal, entry)
+	if token == "" {
+		return nil, fmt.Errorf("Claude connector account is unavailable or access was revoked")
 	}
 	client := g.clientFor(ctx, auth)
 	s := connectorSession(entry.connectorID)
 	if entry.artifact {
-		cfg := g.config()
-		if cfg == nil || !cfg.ClaudeOAuthConnectors.Artifacts || !artifactTool(entry.upstreamName) {
-			return nil, fmt.Errorf("Claude Artifact tool is unavailable")
-		}
-		if entry.artifactLogin != artifactIdentity(auth, token) {
-			return nil, fmt.Errorf("Claude Artifact account changed since the tool was discovered")
-		}
 		if err := validateArtifactCall(entry.upstreamName, arguments); err != nil {
 			return nil, err
 		}
@@ -346,6 +353,9 @@ func (g *Gateway) invoke(ctx context.Context, entry target, arguments map[string
 		}
 	}
 	if err := s.initialize(ctx, client, token); err == nil {
+		if _, currentToken := g.authorizedTarget(principal, entry); currentToken != token {
+			return nil, fmt.Errorf("Claude connector account changed or access was revoked")
+		}
 		if arguments == nil {
 			arguments = map[string]json.RawMessage{}
 		}

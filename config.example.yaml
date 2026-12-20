@@ -157,6 +157,33 @@ access:
 #   client-key: "a-dedicated-key-listed-under-access"
 #   artifacts: true # Allow listing, reading, and editing existing native Artifacts.
 
+# Account-scoped grants for Claude Messages tools and /v1/claude/connectors/mcp.
+# When configured, these grants replace the legacy connector key above. Use [] to deny all.
+# Each client key must also be listed under access.api-keys.
+# Claude subjects and organizations match account_uuid and organization_uuid in the OAuth record.
+# Credential IDs are the proxy's stored auth IDs. Use aliases to identify accounts in tool listings.
+# oauth-capability-accounts:
+#   team:
+#     provider: claude
+#     credential-id: "stored-team-auth-id"
+#     subject: "team-account-uuid"
+#     organization: "team-organization-uuid"
+#   personal:
+#     provider: claude
+#     credential-id: "stored-personal-auth-id"
+#     subject: "personal-account-uuid"
+#     organization: "personal-organization-uuid"
+# oauth-capability-grants:
+#   - client-key: "your-api-key-1"
+#     accounts:
+#       team: [claude.artifacts.read, claude.artifacts.edit]
+#       personal: [claude.connectors]
+#   - client-key: "your-api-key-2"
+#     accounts:
+#       team: [claude.artifacts.read]
+# Use claude.connectors/<connector-id>/<tool-name> to grant specific connector operations.
+# claude.connectors grants all unattended connector operations on that account.
+
 # Optional credential concurrency and observation contracts.
 
 # credentials:

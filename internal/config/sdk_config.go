@@ -96,7 +96,9 @@ type SDKConfig struct {
 	// ClaudeCode configures Claude Code compatibility behavior.
 	ClaudeCode ClaudeCodeConfig `yaml:"claude-code" json:"claude-code"`
 
-	ClaudeOAuthConnectors ClaudeOAuthConnectorsConfig `yaml:"claude-oauth-connectors,omitempty" json:"claude-oauth-connectors,omitempty"`
+	ClaudeOAuthConnectors   ClaudeOAuthConnectorsConfig       `yaml:"claude-oauth-connectors,omitempty" json:"claude-oauth-connectors,omitempty"`
+	OAuthCapabilityAccounts map[string]OAuthCapabilityAccount `yaml:"oauth-capability-accounts,omitempty" json:"-"`
+	OAuthCapabilityGrants   *[]OAuthCapabilityGrant           `yaml:"oauth-capability-grants,omitempty" json:"-"`
 
 	// APIKeys is a list of keys for authenticating clients to this proxy server.
 	APIKeys []string `yaml:"api-keys" json:"api-keys"`
@@ -118,6 +120,20 @@ type SDKConfig struct {
 type ClaudeOAuthConnectorsConfig struct {
 	ClientKey string `yaml:"client-key" json:"-"`
 	Artifacts bool   `yaml:"artifacts,omitempty" json:"artifacts,omitempty"`
+}
+
+// OAuthCapabilityAccount pins an alias to a stored OAuth credential and its upstream identity.
+type OAuthCapabilityAccount struct {
+	Provider     string `yaml:"provider"`
+	CredentialID string `yaml:"credential-id"`
+	Subject      string `yaml:"subject"`
+	Organization string `yaml:"organization,omitempty"`
+}
+
+// OAuthCapabilityGrant maps an authenticated client key to capabilities on account aliases.
+type OAuthCapabilityGrant struct {
+	ClientKey string              `yaml:"client-key"`
+	Accounts  map[string][]string `yaml:"accounts"`
 }
 
 // TLSHandshakeTimeout returns the configured upstream TLS handshake bound

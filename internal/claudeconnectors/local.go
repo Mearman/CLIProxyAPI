@@ -46,6 +46,7 @@ func ObserveWireTools(ctx context.Context, doc *ojson.Doc, native bool) {
 }
 
 type mixedTurn struct {
+	targets   []target
 	assistant []json.RawMessage
 	results   []json.RawMessage
 	expires   time.Time
@@ -62,7 +63,7 @@ const mixedTurnMaxBytes = 512 << 10
 
 // PrepareLocal injects only the tools granted to this authenticated client.
 func (g *Gateway) PrepareLocal(ctx context.Context, principal string, payload []byte) ([]byte, *LocalTools) {
-	if g == nil || g.manager == nil || g.authorizedConfig(principal) == nil {
+	if g == nil || g.manager == nil || capabilityPolicy(g.config(), principal) == nil {
 		return payload, nil
 	}
 	doc := ojson.NewDoc(payload)
@@ -80,7 +81,7 @@ func (g *Gateway) PrepareLocal(ctx context.Context, principal string, payload []
 	for _, entry := range doc.Get("tools").Array() {
 		names[entry.Get("name").String()] = true
 	}
-	for _, entry := range g.tools(ctx) {
+	for _, entry := range g.tools(ctx, principal) {
 		if names[entry.Name] {
 			continue
 		}
@@ -142,6 +143,7 @@ func (l *LocalTools) Resolve(ctx context.Context, payload, response []byte, allo
 	if !allowContinuation && len(clientIDs) == 0 {
 		return LocalTurn{}, fmt.Errorf("Claude connector tool round limit exceeded")
 	}
+	var executed []target
 	for _, raw := range all {
 		block := ojson.ParseBytes(raw)
 		id := block.Get("id").String()
@@ -149,6 +151,7 @@ func (l *LocalTools) Resolve(ctx context.Context, payload, response []byte, allo
 			continue
 		}
 		entry := l.targets[block.Get("name").String()]
+		executed = append(executed, entry)
 		results = append(results, l.result(ctx, id, entry, block.Get("input")))
 	}
 	if len(clientIDs) != 0 {
@@ -156,7 +159,7 @@ func (l *LocalTools) Resolve(ctx context.Context, payload, response []byte, allo
 		if err := out.Set("content", visible); err != nil {
 			return LocalTurn{}, err
 		}
-		l.saveMixed(clientIDs, all, results)
+		l.saveMixed(clientIDs, all, results, executed)
 		turn.Response = out.Bytes()
 		return turn, nil
 	}
@@ -176,14 +179,12 @@ func (l *LocalTools) result(ctx context.Context, id string, entry target, input 
 	var err error
 	var raw json.RawMessage
 	switch {
-	case l.gateway.authorizedConfig(l.principal) == nil:
-		err = fmt.Errorf("Claude connector access was revoked")
 	case !wireToolAllowed(ctx, entry.Name):
 		err = fmt.Errorf("Claude connector tool was excluded from the upstream request")
 	case input.Exists() && json.Unmarshal([]byte(input.Raw), &args) != nil:
 		err = fmt.Errorf("invalid Claude connector arguments")
 	default:
-		raw, err = l.gateway.invoke(ctx, entry, args)
+		raw, err = l.gateway.invoke(ctx, l.principal, entry, args)
 	}
 	record := map[string]any{"type": "tool_result", "tool_use_id": id}
 	if err != nil {
@@ -247,7 +248,7 @@ func (l *LocalTools) mixedKey(ids []string) [32]byte {
 	return sha256.Sum256([]byte(l.principal + "\x00" + strings.Join(ids, "\x00")))
 }
 
-func (l *LocalTools) saveMixed(ids []string, assistant, results []json.RawMessage) {
+func (l *LocalTools) saveMixed(ids []string, assistant, results []json.RawMessage, targets []target) {
 	size := 0
 	for _, blocks := range [][]json.RawMessage{assistant, results} {
 		for _, block := range blocks {
@@ -273,7 +274,7 @@ func (l *LocalTools) saveMixed(ids []string, assistant, results []json.RawMessag
 	if len(g.mixed) >= mixedTurnLimit {
 		delete(g.mixed, oldestKey)
 	}
-	g.mixed[l.mixedKey(ids)] = mixedTurn{assistant: assistant, results: results, expires: now.Add(15 * time.Minute)}
+	g.mixed[l.mixedKey(ids)] = mixedTurn{targets: targets, assistant: assistant, results: results, expires: now.Add(15 * time.Minute)}
 }
 
 func (l *LocalTools) restoreMixed(doc *ojson.Doc) {
@@ -305,6 +306,12 @@ func (l *LocalTools) restoreMixed(doc *ojson.Doc) {
 		match := true
 		for _, id := range ids {
 			if !answered[id] {
+				match = false
+				break
+			}
+		}
+		for _, entry := range turn.targets {
+			if _, token := g.authorizedTarget(l.principal, entry); token == "" {
 				match = false
 				break
 			}
