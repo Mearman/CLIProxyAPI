@@ -36,6 +36,7 @@ func TestArtifactFilePublishUsesGrantedAccount(t *testing.T) {
 	uploadStart := artifactsURL + "/upload/"
 	uploadURL := uploadStart + "provider-ticket"
 	revokeDuringUpload := false
+	reuseUploadedFile := false
 	gateway.client.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
 		raw, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -73,8 +74,12 @@ func TestArtifactFilePublishUsesGrantedAccount(t *testing.T) {
 						args.Get("files.0.size").Int() != 4 || args.Get("files.0.base64").Exists() {
 						t.Fatal("file manifest did not match the requested patch")
 					}
-					body = fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"result":{"structuredContent":{"arguments":{"slug":"fixture"},"files":[{"sha256":%q,"uri":"artifact-file://fixture/payload","upload":{"method":"PUT","url":%q,"headers":{"X-Upload-Token":"opaque-provider-ticket"}}}]}}}`,
-						args.Get("files.0.sha256").String(), uploadURL)
+					digest := args.Get("files.0.sha256").String()
+					if reuseUploadedFile {
+						body = fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"result":{"structuredContent":{"arguments":{"slug":"fixture"},"files":[{"sha256":%q,"uri":"artifact-file://fixture/payload"}]}}}`, digest)
+					} else {
+						body = fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"result":{"structuredContent":{"arguments":{"slug":"fixture"},"files":[{"sha256":%q,"uri":"artifact-file://fixture/payload","upload":{"method":"PUT","url":%q,"headers":{"X-Upload-Token":"opaque-provider-ticket"}}}]}}}`, digest, uploadURL)
+					}
 				case artifactPublishFilesTool:
 					steps = append(steps, "publish")
 					if args.Get("slug").String() != "fixture" || args.Get("base_version").String() != "v1" ||
@@ -116,6 +121,12 @@ func TestArtifactFilePublishUsesGrantedAccount(t *testing.T) {
 		t.Fatalf("unexpected file publish sequence: %v, %v", steps, err)
 	}
 	steps = nil
+	reuseUploadedFile = true
+	if _, err := gateway.invoke(ctx, "operator", update, input); err != nil || !slices.Equal(steps, []string{"authorize", "publish"}) {
+		t.Fatalf("previously staged bytes were not reused: %v, %v", steps, err)
+	}
+	steps = nil
+	reuseUploadedFile = false
 	revokeDuringUpload = true
 	if _, err := gateway.invoke(ctx, "operator", update, input); err == nil || !slices.Equal(steps, []string{"authorize", "upload"}) {
 		t.Fatalf("revoked grant reached publication: %v, %v", steps, err)

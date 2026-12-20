@@ -187,9 +187,19 @@ type artifactUpload struct {
 }
 
 func parseArtifactUpload(entry ojson.Result, file artifactFile, slug string) (artifactUpload, error) {
-	address := entry.Get("upload.url").String()
-	token := entry.Get("upload.headers.X-Upload-Token").String()
 	uri := entry.Get("uri").String()
+	resource, err := url.Parse(uri)
+	if err != nil || resource.Scheme != "artifact-file" || resource.Host != slug || resource.User != nil ||
+		entry.Get("sha256").String() != file.digest {
+		return artifactUpload{}, fmt.Errorf("Claude Artifact upload authorization does not match the file")
+	}
+	upload := entry.Get("upload")
+	if !upload.Exists() {
+		// Anthropic omits the ticket when these bytes already exist in the Artifact.
+		return artifactUpload{uri: uri}, nil
+	}
+	address := upload.Get("url").String()
+	token := upload.Get("headers.X-Upload-Token").String()
 	endpoint, err := url.Parse(address)
 	if err != nil || endpoint.Scheme != "https" || endpoint.Host != "api.anthropic.com" || endpoint.User != nil ||
 		endpoint.RawQuery != "" || endpoint.ForceQuery || endpoint.Fragment != "" || endpoint.RawPath != "" {
@@ -199,10 +209,8 @@ func parseArtifactUpload(entry ojson.Result, file artifactFile, slug string) (ar
 	if !ok || ticket == "" || len(ticket) > 128 || strings.Trim(ticket, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") != "" {
 		return artifactUpload{}, fmt.Errorf("invalid Claude Artifact upload ticket path")
 	}
-	resource, err := url.Parse(uri)
-	if err != nil || resource.Scheme != "artifact-file" || resource.Host != slug || resource.User != nil ||
-		entry.Get("sha256").String() != file.digest || entry.Get("upload.method").String() != http.MethodPut || token == "" {
-		return artifactUpload{}, fmt.Errorf("Claude Artifact upload authorization does not match the file")
+	if upload.Get("method").String() != http.MethodPut || token == "" {
+		return artifactUpload{}, fmt.Errorf("invalid Claude Artifact upload authorization")
 	}
 	return artifactUpload{url: address, token: token, uri: uri}, nil
 }
@@ -287,8 +295,10 @@ func (g *Gateway) publishArtifactFiles(ctx context.Context, client *http.Client,
 			if !stillAuthorized() {
 				return nil, fmt.Errorf("Claude Artifact file access was revoked")
 			}
-			if err := uploadArtifactFile(ctx, client, uploads[i], file.data); err != nil {
-				return nil, err
+			if uploads[i].url != "" {
+				if err := uploadArtifactFile(ctx, client, uploads[i], file.data); err != nil {
+					return nil, err
+				}
 			}
 			published := map[string]string{nameField: file.path, "uri": uploads[i].uri}
 			if file.origin != "" {
