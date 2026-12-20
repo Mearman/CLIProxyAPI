@@ -23,6 +23,10 @@ const defaultStandardRealtimeModel = "gpt-realtime"
 // HandleRealtimeWebsocket dispatches a standard Realtime WebSocket or an existing call sideband.
 func (h *Handler) HandleRealtimeWebsocket(c *gin.Context) {
 	if strings.TrimSpace(c.Query("call_id")) != "" {
+		if c.Query("intent") == "transcription" {
+			writeRealtimeError(c, http.StatusBadRequest, "Transcription does not accept a call ID", "invalid_request_error", "invalid_realtime_query")
+			return
+		}
 		h.HandleSideband(c)
 		return
 	}
@@ -41,12 +45,23 @@ func (h *Handler) HandleDirectWebsocket(c *gin.Context) {
 		return
 	}
 
+	transcription := c.Query("intent") == "transcription"
 	requestedModel := strings.TrimSpace(c.Query("model"))
+	tokenSession := clientSecretSession(c)
+	if transcription {
+		if _, isEphemeral := c.Get(ClientSecretPrincipalContextKey); isEphemeral || len(tokenSession) > 0 {
+			writeRealtimeError(c, http.StatusForbidden, "Realtime client secret is not valid for transcription", "invalid_request_error", "realtime_client_secret_scope_mismatch")
+			return
+		}
+		if c.Request.URL.Query().Has("model") {
+			writeRealtimeError(c, http.StatusBadRequest, "Configure the transcription model with session.update", "invalid_request_error", "invalid_realtime_query")
+			return
+		}
+	}
 	if requestedModel == "" {
 		requestedModel = defaultStandardRealtimeModel
 	}
 	selectionModel := codexRealtimeModel(requestedModel)
-	tokenSession := clientSecretSession(c)
 	if len(tokenSession) > 0 {
 		tokenModel := codexRealtimeModel(modelFromJSON(tokenSession))
 		if selectionModel != tokenModel {
@@ -110,7 +125,7 @@ func (h *Handler) HandleDirectWebsocket(c *gin.Context) {
 	}
 	logging.SetGinCPATraceID(c, selected.EnsureIndex())
 
-	upstreamURL := h.directRealtimeURL(requestedModel)
+	upstreamURL := h.directRealtimeURL(requestedModel, transcription)
 	dialUpstream := func(current *auth.Auth) (*websocket.Conn, *http.Response, error) {
 		request, errRequest := http.NewRequestWithContext(ctx, http.MethodGet, websocketHTTPURL(upstreamURL), nil)
 		if errRequest != nil {
@@ -262,9 +277,13 @@ func realtimeSessionUpdate(session json.RawMessage) (json.RawMessage, error) {
 	return json.Marshal(update)
 }
 
-func (h *Handler) directRealtimeURL(model string) string {
+func (h *Handler) directRealtimeURL(model string, transcription bool) string {
 	values := make(url.Values)
-	values.Set("model", strings.TrimSpace(model))
+	if transcription {
+		values.Set("intent", "transcription")
+	} else {
+		values.Set("model", strings.TrimSpace(model))
+	}
 	return strings.TrimRight(h.sidebandAPIBaseURL, "/") + "/realtime?" + values.Encode()
 }
 

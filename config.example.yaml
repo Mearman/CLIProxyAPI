@@ -196,6 +196,7 @@ access:
 # in native Messages or through /v1/claude/connectors/mcp.
 # Codex account reads are available through /v1/codex/account/mcp with the
 # codex.account.profile, codex.account.limits, or codex.account.usage grants.
+# Grant codex.realtime for conversation and transcription over /v1/realtime.
 # Grant codex.apps.discover to list the account's ChatGPT apps on the same endpoint.
 # Grant codex.apps.inspect to read app metadata and installed runtime state.
 # Grant codex.apps.read to discover and call provider-authorized read-only app tools.

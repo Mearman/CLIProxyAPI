@@ -21,7 +21,7 @@ func (h *Handler) HandleTranslation(c *gin.Context) {
 	writeCapabilityNotSupported(c, "Realtime translation sessions")
 }
 
-// HandleTranscriptionSession reports that the Codex OAuth upstream has no transcription-only capability.
+// HandleTranscriptionSession reports that the legacy HTTP session endpoint is unsupported.
 func (h *Handler) HandleTranscriptionSession(c *gin.Context) {
 	writeCapabilityNotSupported(c, "Realtime transcription-only sessions")
 }

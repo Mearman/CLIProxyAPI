@@ -289,3 +289,86 @@ func TestHandleDirectWebsocketRelaysStandardRealtimeFrames(t *testing.T) {
 		t.Fatal("upstream event not captured")
 	}
 }
+
+func TestRealtimeTranscriptionWebsocketUsesGrantedAccount(t *testing.T) {
+	requests := make(chan *http.Request, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upgrader := websocket.Upgrader{}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		requests <- r.Clone(r.Context())
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"session.created"}`))
+	}))
+	defer upstream.Close()
+	manager := auth.NewManager(nil, nil, nil)
+	manager.RegisterExecutor(&captureExecutor{})
+	registerCredential(t, manager, &auth.Auth{ID: "voice-b", Provider: "codex", Metadata: map[string]any{
+		"access_token": "token-b", "email": "b@example.test", "account_id": "workspace-b",
+	}})
+	grants := []config.OAuthCapabilityGrant{{ClientKey: "voice-client", Accounts: map[string][]string{
+		"voice-b": {realtimeCapability},
+	}}}
+	handler := NewHandler(manager, &config.Config{SDKConfig: config.SDKConfig{
+		OAuthCapabilityGrants: &grants,
+		OAuthCapabilityAccounts: map[string]config.OAuthCapabilityAccount{
+			"voice-b": {Provider: "codex", CredentialID: "voice-b", Subject: "b@example.test", Organization: "workspace-b"},
+		},
+	}})
+	t.Cleanup(handler.Close)
+	handler.sidebandAPIBaseURL = "ws" + strings.TrimPrefix(upstream.URL, "http") + "/v1"
+	router := gin.New()
+	router.GET("/v1/realtime", func(c *gin.Context) {
+		c.Set("userApiKey", c.GetHeader("X-Probe-Principal"))
+		if c.GetHeader("X-Probe-Secret") != "" {
+			c.Set(ClientSecretPrincipalContextKey, "es_fixture")
+		}
+	}, handler.HandleRealtimeWebsocket)
+	server := httptest.NewServer(router)
+	defer server.Close()
+	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/v1/realtime?intent=transcription"
+	for _, tc := range []struct {
+		principal, alias, secret, extraQuery string
+		wantStatus                           int
+	}{
+		{"other-client", "voice-b", "", "", http.StatusForbidden},
+		{"voice-client", "voice-a", "", "", http.StatusForbidden},
+		{"voice-client", "voice-b", "yes", "", http.StatusForbidden},
+		{"voice-client", "voice-b", "", "&model=gpt-realtime", http.StatusBadRequest},
+		{"voice-client", "voice-b", "", "&call_id=call-123", http.StatusBadRequest},
+	} {
+		headers := http.Header{"X-Probe-Principal": {tc.principal}, "X-Probe-Secret": {tc.secret}}
+		headers.Set(realtimeAccountHeader, tc.alias)
+		conn, response, err := websocket.DefaultDialer.DialContext(t.Context(), url+tc.extraQuery, headers)
+		if err == nil {
+			_ = conn.Close()
+			t.Fatal("invalid transcription request established a WebSocket")
+		}
+		if response == nil {
+			t.Fatal("invalid transcription request did not return an HTTP response")
+		}
+		_ = response.Body.Close()
+		if response.StatusCode != tc.wantStatus {
+			t.Fatalf("transcription request returned HTTP %d, want %d", response.StatusCode, tc.wantStatus)
+		}
+	}
+	select {
+	case <-requests:
+		t.Fatal("denied transcription request reached upstream")
+	default:
+	}
+	headers := http.Header{"X-Probe-Principal": {"voice-client"}}
+	headers.Set(realtimeAccountHeader, "voice-b")
+	conn, _, err := websocket.DefaultDialer.DialContext(t.Context(), url+"&unused=discarded", headers)
+	if err != nil {
+		t.Fatalf("open transcription WebSocket: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	request := <-requests
+	if request.URL.RawQuery != "intent=transcription" || request.Header.Get("Authorization") != "Bearer token-b" ||
+		request.Header.Get("ChatGPT-Account-Id") != "workspace-b" || request.Header.Get(realtimeAccountHeader) != "" {
+		t.Fatal("transcription handshake did not use the granted credential and provider intent")
+	}
+}
