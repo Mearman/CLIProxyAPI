@@ -212,6 +212,8 @@ access:
 # Grant claude.cloud.environments.create, claude.cloud.environments.update,
 # claude.cloud.environments.archive, and claude.cloud.environments.delete separately.
 # Grant claude.cloud.sessions.create to start a session in a selected environment.
+# Grant claude.cloud.routines.list, claude.cloud.routines.read, or
+# claude.cloud.routines.runs for scheduled-task inventory, details, or run history.
 # Codex account reads are available through /v1/codex/account/mcp with the
 # codex.account.profile, codex.account.limits, or codex.account.usage grants.
 # Grant codex.realtime for conversation and transcription over /v1/realtime.

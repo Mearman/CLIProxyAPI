@@ -36,6 +36,9 @@ var accountToolsCatalog = []accountTool{
 	{grant: "claude.cloud.environments.archive", name: "claude_cloud_environment_archive", description: "Archive a Claude cloud environment", cloud: cloudEnvironmentArchive},
 	{grant: "claude.cloud.environments.delete", name: "claude_cloud_environment_delete", description: "Permanently delete a Claude cloud environment", cloud: cloudEnvironmentDelete},
 	{grant: "claude.cloud.sessions.create", name: "claude_cloud_session_create", description: "Start a new Claude Code session on a selected environment with a user prompt", cloud: cloudSessionCreate},
+	{grant: "claude.cloud.routines.list", name: "claude_cloud_routines", description: "List Claude Code scheduled tasks on the selected account", cloud: cloudRoutineList},
+	{grant: "claude.cloud.routines.read", name: "claude_cloud_routine", description: "Read Claude Code scheduled task metadata by ID", cloud: cloudRoutineDetail},
+	{grant: "claude.cloud.routines.runs", name: "claude_cloud_routine_runs", description: "List the sessions started by a Claude Code scheduled task", cloud: cloudRoutineRuns},
 }
 
 func accountToolTarget(auth *coreauth.Auth, read accountTool) target {

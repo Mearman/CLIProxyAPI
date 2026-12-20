@@ -30,6 +30,9 @@ const (
 	cloudEnvironmentUpdate
 	cloudEnvironmentArchive
 	cloudEnvironmentDelete
+	cloudRoutineList
+	cloudRoutineDetail
+	cloudRoutineRuns
 	cloudEnvironmentsURL = "https://api.anthropic.com/v1/environments"
 	cloudSessionsURL     = "https://api.anthropic.com/v1/code/sessions"
 )
@@ -38,6 +41,8 @@ const cloudPaginationProperties = `"limit":{"type":"integer","minimum":1,"maximu
 
 func (read cloudOperation) inputSchema() json.RawMessage {
 	switch read {
+	case cloudRoutineList, cloudRoutineDetail, cloudRoutineRuns:
+		return read.routineSchema()
 	case cloudEnvironmentDetail, cloudEnvironmentCreate, cloudEnvironmentUpdate, cloudEnvironmentArchive, cloudEnvironmentDelete:
 		return read.environmentSchema()
 	case cloudEnvironmentList:
@@ -138,6 +143,9 @@ func fetchCloudJSON(ctx context.Context, client *http.Client, operation cloudOpe
 	}
 	req.Header.Set("Anthropic-Version", "2023-06-01")
 	req.Header.Set("Anthropic-Beta", "ccr-byoc-2025-07-29")
+	if operation.isRoutine() {
+		req.Header.Set("Anthropic-Beta", "ccr-byoc-2025-07-29,ccr-triggers-2026-01-30")
+	}
 	if operation == cloudEnvironmentList || operation.isEnvironmentManagement() {
 		req.Header.Set("Anthropic-Version", "2026-10-21")
 		req.Header.Set("Anthropic-Beta", "managed-agents-2026-04-01")
@@ -166,6 +174,9 @@ func fetchCloudJSON(ctx context.Context, client *http.Client, operation cloudOpe
 }
 
 func invokeCloudSession(ctx context.Context, client *http.Client, auth *coreauth.Auth, token string, read cloudOperation, args map[string]json.RawMessage, stillAuthorized func() bool) (json.RawMessage, error) {
+	if read.isRoutine() {
+		return invokeCloudRoutine(ctx, client, auth, token, read, args, stillAuthorized)
+	}
 	if read.isEnvironmentManagement() {
 		return invokeCloudEnvironment(ctx, client, auth, token, read, args, stillAuthorized)
 	}
