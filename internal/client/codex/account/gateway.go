@@ -49,6 +49,7 @@ var operations = []operation{
 	{"codex.cloud.environments.list", "codex_cloud_environments", codexCloudEnvironments, "List environments in the selected account's legacy Codex Cloud workspace", nil},
 	{"codex.cloud.tasks.list", "codex_cloud_tasks", codexCloudTasks, "List tasks in the selected account's legacy Codex Cloud workspace", nil},
 	{"codex.cloud.tasks.read", "codex_cloud_task", codexCloudTask, "Read task status and turn metadata from legacy Codex Cloud", nil},
+	{"codex.cloud.tasks.transcript", "codex_cloud_transcript", codexCloudTranscript, "Read user and assistant messages from a legacy Codex Cloud task", nil},
 }
 
 func (op operation) inputSchema() json.RawMessage {

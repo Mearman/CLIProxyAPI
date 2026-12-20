@@ -20,6 +20,7 @@ const (
 	codexCloudEnvironments = "cliproxy/cloud/environments"
 	codexCloudTasks        = "cliproxy/cloud/tasks"
 	codexCloudTask         = "cliproxy/cloud/task"
+	codexCloudTranscript   = "cliproxy/cloud/transcript"
 	codexCloudBase         = "https://chatgpt.com/backend-api/wham"
 )
 
@@ -35,7 +36,7 @@ func cloudReadSchema(method string) json.RawMessage {
 		return json.RawMessage(`{"type":"object","additionalProperties":false}`)
 	case codexCloudTasks:
 		return json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"limit":{"type":"integer","minimum":1,"maximum":100},"cursor":{"type":"string","maxLength":8192}}}`)
-	case codexCloudTask:
+	case codexCloudTask, codexCloudTranscript:
 		return json.RawMessage(`{"type":"object","additionalProperties":false,"required":["task_id"],"properties":{"task_id":{"type":"string"}}}`)
 	default:
 		return nil
@@ -71,11 +72,14 @@ func cloudReadParams(method string, args map[string]json.RawMessage) (codexCloud
 			}
 		}
 		request.path = "/tasks?" + values.Encode()
-	case codexCloudTask:
+	case codexCloudTask, codexCloudTranscript:
 		if len(args) != 1 || json.Unmarshal(args["task_id"], &request.taskID) != nil || !validCodexCloudTaskID(request.taskID) {
 			return request, fmt.Errorf("invalid Codex Cloud task ID")
 		}
 		request.path = "/tasks/" + request.taskID
+		if method == codexCloudTranscript {
+			request.path += "/turns"
+		}
 	default:
 		return request, fmt.Errorf("unsupported Codex Cloud operation")
 	}
@@ -143,7 +147,9 @@ func projectCodexCloud(request codexCloudRequest, doc ojson.Result) (json.RawMes
 			}
 		}
 		return json.Marshal(result)
-	default:
+	case codexCloudTranscript:
+		return projectCodexCloudTranscript(request.taskID, doc)
+	case codexCloudTasks:
 		if !doc.Get("items").IsArray() {
 			return nil, fmt.Errorf("Codex Cloud response did not contain a task page")
 		}
@@ -160,6 +166,8 @@ func projectCodexCloud(request codexCloudRequest, doc ojson.Result) (json.RawMes
 			result["next_cursor"] = cursor.String()
 		}
 		return json.Marshal(result)
+	default:
+		return nil, fmt.Errorf("unsupported Codex Cloud operation")
 	}
 }
 

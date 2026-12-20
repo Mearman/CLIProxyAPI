@@ -25,8 +25,9 @@ func TestLegacyCodexCloudAccountGrants(t *testing.T) {
 		bindings[alias] = config.OAuthCapabilityAccount{Provider: "codex", CredentialID: alias, Subject: email, Organization: org}
 	}
 	grants := []config.OAuthCapabilityGrant{
-		{ClientKey: "operator", Accounts: map[string][]string{"a": {"codex.cloud.environments.list"}, "b": {"codex.cloud.tasks.read"}}},
+		{ClientKey: "operator", Accounts: map[string][]string{"a": {"codex.cloud.environments.list"}, "b": {"codex.cloud.tasks.read", "codex.cloud.tasks.transcript"}}},
 		{ClientKey: "viewer", Accounts: map[string][]string{"a": {"codex.cloud.tasks.read"}}},
+		{ClientKey: "metadata", Accounts: map[string][]string{"b": {"codex.cloud.tasks.read"}}},
 	}
 	cfg := &config.SDKConfig{CodexAccountAppServer: "/trusted/codex", OAuthCapabilityAccounts: bindings, OAuthCapabilityGrants: &grants}
 	g := New(manager, func() *config.SDKConfig { return cfg })
@@ -44,23 +45,43 @@ func TestLegacyCodexCloudAccountGrants(t *testing.T) {
 		if request.method == codexCloudEnvironments {
 			return projectCodexCloud(request, ojson.Parse(`[{"id":"env_fixture","label":"fixture","secrets":["hidden"],"env_vars":[],"setup":"hidden"}]`))
 		}
+		if request.method == codexCloudTranscript {
+			return projectCodexCloud(request, ojson.Parse(`{
+				"current_turn_id":"assistant-turn",
+				"turn_mapping":{
+					"user-turn":{"id":"user-turn","parent":null,"turn":{"id":"user-turn","role":"user","input_items":[
+						{"type":"message","role":"user","content":[{"content_type":"text","text":"question"}]},
+						{"type":"message","role":"developer","content":[{"content_type":"text","text":"hidden"}]}
+					]}},
+					"assistant-turn":{"id":"assistant-turn","parent":"user-turn","turn":{"id":"assistant-turn","role":"assistant","logs":"hidden","output_items":[
+						{"type":"message","role":"assistant","content":[{"content_type":"text","text":"answer"},{"content_type":"citation","text":"hidden"}]},
+						{"type":"tool_call","content":[{"content_type":"text","text":"hidden"}]}
+					]}}
+				}
+			}`))
+		}
 		return projectCodexCloud(request, ojson.Parse(`{"task":{"id":"task_fixture","title":"Private fixture"},"current_assistant_turn":{"id":"turn_fixture","logs":"hidden","debug_metadata":"hidden"}}`))
 	}
-	var env, detail target
+	var env, detail, transcript target
 	for _, entry := range g.targets(cfg, "operator") {
 		switch entry.operation.method {
 		case codexCloudEnvironments:
 			env = entry
 		case codexCloudTask:
 			detail = entry
+		case codexCloudTranscript:
+			transcript = entry
 		}
 	}
-	if env.credential == nil || detail.credential == nil {
+	if env.credential == nil || detail.credential == nil || transcript.credential == nil {
 		t.Fatal("could not discover the operator's Cloud reads")
 	}
 	input := map[string]json.RawMessage{"task_id": json.RawMessage(`"task_fixture"`)}
 	if _, err := g.call(t.Context(), "viewer", detail.tool.Name, input); err == nil || len(calls) != 0 {
 		t.Fatal("guessing a Cloud tool name reached an ungranted workspace")
+	}
+	if _, err := g.call(t.Context(), "metadata", transcript.tool.Name, input); err == nil || len(calls) != 0 {
+		t.Fatal("task metadata access permitted an ungranted transcript")
 	}
 	if _, err := g.call(t.Context(), "operator", detail.tool.Name, map[string]json.RawMessage{"task_id": json.RawMessage(`"task_../unexpected"`)}); err == nil || len(calls) != 0 {
 		t.Fatal("invalid task ID reached the provider")
@@ -73,11 +94,24 @@ func TestLegacyCodexCloudAccountGrants(t *testing.T) {
 	if err != nil || !strings.Contains(string(result), "turn_fixture") || strings.Contains(string(result), "hidden") {
 		t.Fatalf("task projection returned unexpected fields: %v", err)
 	}
-	if !slices.Equal(calls, []string{"a account/read", "a /environments", "b account/read", "b /tasks/task_fixture"}) {
+	result, err = g.call(t.Context(), "operator", transcript.tool.Name, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := ojson.GetBytes(result, "structuredContent")
+	if doc.Get("task_id").String() != "task_fixture" ||
+		doc.Get("current_turn_id").String() != "assistant-turn" ||
+		doc.Get("turns.assistant-turn.parent").String() != "user-turn" ||
+		doc.Get("turns.assistant-turn.messages.0.0").String() != "answer" ||
+		doc.Get("turns.user-turn.messages.0.0").String() != "question" ||
+		strings.Contains(string(result), "hidden") {
+		t.Fatal("transcript did not preserve messages and turn ownership without private execution data")
+	}
+	if !slices.Equal(calls, []string{"a account/read", "a /environments", "b account/read", "b /tasks/task_fixture", "b account/read", "b /tasks/task_fixture/turns"}) {
 		t.Fatalf("Cloud reads used unexpected routes: %v", calls)
 	}
 	revokeOnProfile = true
-	if _, err := g.call(t.Context(), "operator", detail.tool.Name, input); err == nil || len(calls) != 5 {
-		t.Fatal("revocation during profile verification did not stop the Cloud request")
+	if _, err := g.call(t.Context(), "operator", transcript.tool.Name, input); err == nil || len(calls) != 7 {
+		t.Fatal("revocation during profile verification did not stop the transcript request")
 	}
 }
