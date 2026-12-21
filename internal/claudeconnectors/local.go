@@ -99,7 +99,13 @@ func (g *Gateway) PrepareLocal(ctx context.Context, principal string, payload []
 			},
 		})
 	}
+	var candidates []mcpgateway.BoundTool
 	for _, entry := range tools {
+		if !names[entry.Name] {
+			candidates = append(candidates, entry)
+		}
+	}
+	for _, entry := range fitToBudget(candidates) {
 		if names[entry.Name] {
 			continue
 		}
