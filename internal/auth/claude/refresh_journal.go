@@ -174,7 +174,8 @@ func (o *ClaudeAuth) exchangeRefreshToken(ctx context.Context, refreshToken stri
 	case resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest:
 		return nil, &codex.RefreshOutcomeUnknownError{Stage: "redirect"}
 	case resp.StatusCode >= http.StatusInternalServerError:
-		return nil, &codex.RefreshOutcomeUnknownError{Stage: fmt.Sprintf("response-%d", resp.StatusCode)}
+		// The cause carries the status alone: the outcome is ambiguous, so no response body is kept.
+		return nil, &codex.RefreshOutcomeUnknownError{Stage: fmt.Sprintf("response-%d", resp.StatusCode), Cause: &refreshHTTPError{status: resp.StatusCode}}
 	case resp.StatusCode != http.StatusOK:
 		return nil, &refreshHTTPError{status: resp.StatusCode, message: string(body)}
 	}

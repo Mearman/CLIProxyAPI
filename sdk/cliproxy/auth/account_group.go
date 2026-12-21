@@ -394,6 +394,22 @@ func (s *SessionAffinitySelector) pickFailover(ctx context.Context, provider, mo
 	return s.pickWithAffinityReservation(ctx, provider, model, opts, fallbackAuths, nil, reservation)
 }
 
+// pickFailoverBinding chooses where a session goes when its bound login, boundAuthID, cannot serve it.
+// Another login of the same account wins when one is available. Otherwise the binding is kept
+// through a transient outage (preserve) by picking over fallbackAuths, or replaced through the
+// binding advisors. The advisor callback and its outcome reporter are returned for a replaced binding.
+func (s *SessionAffinitySelector) pickFailoverBinding(ctx context.Context, provider, model string, opts cliproxyexecutor.Options, candidates, available, fallbackAuths []*Auth, boundAuthID string, preserve bool, reservation **weightedReservation) (*Auth, bool, func(result string, selectionID string), error) {
+	if sibling := firstAvailableAccountSibling(ctx, candidates, available, boundAuthID); sibling != nil {
+		picked, err := s.pickWithAffinityReservation(ctx, provider, model, opts, available, sibling, reservation)
+		return picked, false, nil, err
+	}
+	if preserve {
+		picked, err := s.pickWithAffinityReservation(ctx, provider, model, opts, fallbackAuths, nil, reservation)
+		return picked, false, nil, err
+	}
+	return s.pickNewOrReplacedBinding(ctx, provider, model, opts, available, fallbackAuths, reservation)
+}
+
 // hasScheduledAccountGroup reports whether two entries share an account group.
 func hasScheduledAccountGroup(entries []*scheduledAuth) bool {
 	var seen map[string]struct{}

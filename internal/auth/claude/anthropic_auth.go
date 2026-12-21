@@ -16,6 +16,7 @@ import (
 	"github.com/MoeForge/moego/json"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sync/singleflight"
 )
@@ -58,6 +59,20 @@ type refreshHTTPError struct {
 
 func (e *refreshHTTPError) Error() string {
 	return fmt.Sprintf("token refresh failed with status %d: %s", e.status, e.message)
+}
+
+func (e *refreshHTTPError) StatusCode() int {
+	if e == nil {
+		return 0
+	}
+	return e.status
+}
+
+func (e *refreshHTTPError) ErrorCode() string {
+	if e.status == http.StatusBadRequest && cliproxyauth.IsClaudeAccountOnHoldOAuthBody(e.message) {
+		return cliproxyauth.ClaudeAccountOnHoldErrorCode
+	}
+	return ""
 }
 
 func resetClaudeRefreshState() {
@@ -717,3 +732,6 @@ func (o *ClaudeAuth) UpdateTokenStorage(storage *ClaudeTokenStorage, tokenData *
 	}
 	storage.Expire = tokenData.Expire
 }
+
+// SetHTTPClient supplies a host-owned credential acquisition client.
+func (a *ClaudeAuth) SetHTTPClient(client *http.Client) { a.httpClient = client }
