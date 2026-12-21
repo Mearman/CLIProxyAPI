@@ -15,7 +15,7 @@ import (
 )
 
 // A grant of every connector on a rich account lists far more tool definitions than a model window holds. The one-word request below is what took the fleet down: it must stay small, and the tools must stay reachable.
-func TestGrantedKeyKeepsAPlainRequestWithinTheToolBudget(t *testing.T) {
+func TestGrantedKeyDefersConnectorToolsInsteadOfFillingTheContext(t *testing.T) {
 	const toolCount = 400
 	ctx := context.Background()
 	manager := coreauth.NewManager(nil, nil, nil)
@@ -68,51 +68,109 @@ func TestGrantedKeyKeepsAPlainRequestWithinTheToolBudget(t *testing.T) {
 	if local == nil {
 		t.Fatal("a granted key lost its connectors")
 	}
-	if limit := InjectedToolBudgetTokens * bytesPerToken; len(prepared) > limit {
-		t.Fatalf("a one-word request grew to %d bytes with %d tools available, over the %d byte budget", len(prepared), toolCount, limit)
-	}
 	tools := ojson.GetBytes(prepared, "tools").Array()
-	if len(tools) != 2 || tools[0].Get("name").String() != SearchToolName || tools[1].Get("name").String() != CallToolName {
-		t.Fatalf("expected only the search and call tools, got %d tools", len(tools))
+	var loaded, deferred []ojson.Result
+	for _, entry := range tools {
+		if entry.Get("defer_loading").Bool() {
+			deferred = append(deferred, entry)
+		} else {
+			loaded = append(loaded, entry)
+		}
+	}
+	// What the model sees up front is the non-deferred tools; the deferred ones enter the context only when it searches for them.
+	if len(deferred) != toolCount || len(loaded) != 1 || loaded[0].Get("type").String() != ToolSearchType || loaded[0].Get("name").String() != ToolSearchName {
+		t.Fatalf("expected %d deferred tools and the tool search tool, got %d deferred and %d loaded", toolCount, len(deferred), len(loaded))
+	}
+	for _, entry := range loaded {
+		if estimate := (len(entry.Raw) + toolOverheadBytes) / bytesPerToken; estimate > InjectedToolBudgetTokens {
+			t.Fatalf("the tools loaded up front are about %d tokens, over the %d token budget", estimate, InjectedToolBudgetTokens)
+		}
+	}
+	if ojson.GetBytes(prepared, "mcp_servers").Exists() {
+		t.Fatal("the request carries an MCP server")
 	}
 
+	var name string
+	for _, entry := range deferred {
+		if strings.Contains(entry.Get("description").String(), "operation number 137.") {
+			name = entry.Get("name").String()
+		}
+	}
+	if name == "" {
+		t.Fatal("the deferred tools lost their descriptions, so the API could not search them")
+	}
 	round := TrackWireTools(ctx)
 	ObserveWireTools(round, ojson.NewDoc(prepared), true, nil)
-	search := marshal(map[string]any{"type": "message", "stop_reason": "tool_use", "content": []any{
-		map[string]any{"type": "tool_use", "name": SearchToolName, "id": "s1", "input": map[string]any{"query": "operation number 137"}},
+	// The API runs the search itself; the proxy sees the discovered tool called, exactly as it sees an eager one.
+	reply := marshal(map[string]any{"type": "message", "stop_reason": "tool_use", "content": []any{
+		map[string]any{"type": "server_tool_use", "id": "srvtoolu_1", "name": ToolSearchName, "input": map[string]any{"query": "operation number 137"}},
+		map[string]any{"type": "tool_search_tool_result", "tool_use_id": "srvtoolu_1", "content": map[string]any{"type": "tool_search_tool_search_result", "tool_references": []any{map[string]any{"type": "tool_reference", "tool_name": name}}}},
+		map[string]any{"type": "tool_use", "name": name, "id": "c1", "input": map[string]any{"q": "x"}},
 	}})
-	found, err := local.Resolve(round, prepared, search, true)
-	if err != nil || found.Continue == nil {
-		t.Fatalf("search did not continue: %v", err)
-	}
-	text := ojson.GetBytes(found.Continue, "messages.2.content.0.content.0.text").String()
-	if len(text) > searchResultMaxBytes {
-		t.Fatalf("a search result of %d bytes is over its %d byte cap", len(text), searchResultMaxBytes)
-	}
-	var hits []struct {
-		Name        string `json:"name"`
-		Description string `json:"description"`
-	}
-	if err := json.Unmarshal([]byte(text), &hits); err != nil || len(hits) == 0 || !strings.Contains(hits[0].Description, "operation number 137.") {
-		t.Fatalf("search did not rank the named tool first: %v %q", err, text[:min(len(text), 200)])
-	}
-
-	invoke := marshal(map[string]any{"type": "message", "stop_reason": "tool_use", "content": []any{
-		map[string]any{"type": "tool_use", "name": CallToolName, "id": "c1", "input": map[string]any{"name": hits[0].Name, "arguments": map[string]any{"q": "x"}}},
-	}})
-	done, err := local.Resolve(round, prepared, invoke, true)
+	done, err := local.Resolve(round, prepared, reply, true)
 	if err != nil || done.Continue == nil || ojson.GetBytes(done.Continue, "messages.2.content.0.content.0.text").String() != "done" {
-		t.Fatalf("call did not reach the connector: %v", err)
+		t.Fatalf("a tool found by the API's search did not run in the proxy: %v", err)
 	}
 	if len(called) != 1 || called[0] != "op137" {
 		t.Fatalf("the connector received %v, want op137", called)
 	}
+	// The search blocks go back to the API unchanged, as the API requires for the next request.
+	if ojson.GetBytes(done.Continue, "messages.1.content.0.type").String() != "server_tool_use" || ojson.GetBytes(done.Continue, "messages.1.content.1.type").String() != "tool_search_tool_result" {
+		t.Fatalf("the search blocks were not kept in the assistant turn: %s", ojson.GetBytes(done.Continue, "messages.1.content").Raw)
+	}
+}
 
-	refused := marshal(map[string]any{"type": "message", "stop_reason": "tool_use", "content": []any{
-		map[string]any{"type": "tool_use", "name": CallToolName, "id": "c2", "input": map[string]any{"name": "not-granted", "arguments": map[string]any{}}},
-	}})
-	denied, err := local.Resolve(round, prepared, refused, true)
-	if err != nil || !ojson.GetBytes(denied.Continue, "messages.2.content.0.is_error").Bool() {
-		t.Fatalf("a tool outside the grant was not refused: %v", err)
+// The catalogue travels in every request, so its size is bounded too: past the byte limit the surplus is dropped and the request stays valid.
+func TestDeferredConnectorToolsAreBoundedInBytes(t *testing.T) {
+	ctx := context.Background()
+	manager := coreauth.NewManager(nil, nil, nil)
+	if _, err := manager.Register(ctx, &coreauth.Auth{ID: "rich", Provider: "claude", Metadata: map[string]any{"access_token": "sk-ant-oat-rich"}}); err != nil {
+		t.Fatal(err)
+	}
+	previous := deferredToolByteLimit
+	deferredToolByteLimit = 64 << 10
+	t.Cleanup(func() { deferredToolByteLimit = previous })
+	cfg := &config.SDKConfig{ClaudeOAuthConnectors: config.ClaudeOAuthConnectorsConfig{ClientKey: "allowed"}}
+	gateway := New(manager, func() *config.SDKConfig { return cfg })
+	filler := strings.Repeat("lorem ipsum ", 250)
+	var catalog []string
+	for i := range 200 {
+		catalog = append(catalog, fmt.Sprintf(`{"name":"op%d","description":"operation %d. %s","inputSchema":{"type":"object"}}`, i, i, filler))
+	}
+	gateway.client.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		code, body := http.StatusOK, ""
+		switch r.URL.Host {
+		case "api.anthropic.com":
+			body = `{"data":[{"id":"docs","display_name":"Docs","eligible":true,"default_max_permission":"allow","tools":[]}]}`
+		case "mcp-proxy.anthropic.com":
+			var msg struct {
+				Method string `json:"method"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+				return nil, err
+			}
+			switch msg.Method {
+			case "initialize":
+				body = `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25"}}`
+			case "notifications/initialized":
+				code = http.StatusAccepted
+			case "tools/list":
+				body = `{"jsonrpc":"2.0","id":1,"result":{"tools":[` + strings.Join(catalog, ",") + `]}}`
+			}
+		}
+		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+	})
+	prepared, local := gateway.PrepareLocal(ctx, "allowed", []byte(`{"messages":[{"role":"user","content":"say ok"}]}`))
+	if local == nil {
+		t.Fatal("a granted key lost its connectors")
+	}
+	injected := 0
+	for _, entry := range ojson.GetBytes(prepared, "tools").Array() {
+		if entry.Get("defer_loading").Bool() {
+			injected += len(entry.Raw)
+		}
+	}
+	if injected == 0 || injected > deferredToolByteLimit {
+		t.Fatalf("injected %d bytes of deferred tools, want between 1 and %d", injected, deferredToolByteLimit)
 	}
 }

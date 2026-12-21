@@ -105,21 +105,37 @@ func (g *Gateway) PrepareLocal(ctx context.Context, principal string, payload []
 			candidates = append(candidates, entry)
 		}
 	}
-	for _, entry := range fitToBudget(candidates) {
+	kept, deferred := fitToBudget(candidates)
+	for _, entry := range kept {
 		if names[entry.Name] {
 			continue
 		}
-		if err := doc.Set("tools.-1", map[string]any{
-			"name": entry.Name, "description": entry.Description, "input_schema": entry.InputSchema,
-		}); err == nil {
+		definition := map[string]any{"name": entry.Name, "description": entry.Description, "input_schema": entry.InputSchema}
+		if deferred {
+			definition["defer_loading"] = true
+		}
+		if err := doc.Set("tools.-1", definition); err == nil {
 			local.targets[entry.Name] = entry
 			names[entry.Name] = true
 		}
+	}
+	if deferred && len(local.targets) > 0 && !hasToolSearch(doc) {
+		// At least one tool must stay loaded, and the model finds the deferred ones through this tool, which the API runs itself.
+		_ = doc.Set("tools.-1", map[string]any{"type": ToolSearchType, "name": ToolSearchName})
 	}
 	if len(local.targets) == 0 {
 		return doc.Bytes(), nil
 	}
 	return doc.Bytes(), local
+}
+
+func hasToolSearch(doc *ojson.Doc) bool {
+	for _, entry := range doc.Get("tools").Array() {
+		if strings.HasPrefix(entry.Get("type").String(), "tool_search_tool_") {
+			return true
+		}
+	}
+	return false
 }
 
 func (l *LocalTools) Owns(name string) bool {

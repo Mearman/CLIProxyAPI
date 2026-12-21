@@ -166,8 +166,8 @@ access:
 # The same key can also access the MCP catalog at /v1/claude/connectors/mcp.
 # Standard Messages requests execute these tools inside CLIProxyAPI.
 # Tools must allow unattended calls under the owning account's connector policy.
-# A request carries at most about 16000 tokens of connector tool definitions. When the granted tools are more than that, it carries two tools instead:
-# cliproxy_connector_search finds granted tools by description and cliproxy_connector_call runs one, so a grant over many accounts cannot overflow the model window.
+# Up to about 16000 tokens of connector tools are sent as ordinary tools. More than that are sent with defer_loading and the API's tool search tool,
+# so their definitions stay out of the model's context until it searches for them, and a grant over many accounts cannot overflow the model window.
 # claude-oauth-connectors:
 #   client-key: "a-dedicated-key-listed-under-access"
 #   artifacts: true # Allow listing, reading, and editing existing native Artifacts.
