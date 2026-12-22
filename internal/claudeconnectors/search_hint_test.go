@@ -51,6 +51,10 @@ func TestDeferredConnectorToolsAreAnnouncedToTheModel(t *testing.T) {
 			if strings.Contains(text, "read-only") {
 				t.Fatalf("the note must not call the Artifact tools read-only: %q", text)
 			}
+			// A model whose history holds the built-in Artifact tool's refusal gives up unless told these still work.
+			if !strings.Contains(text, "built-in Artifact tool") {
+				t.Fatalf("the note must say what to do when the built-in Artifact tool is refused: %q", text)
+			}
 			if !strings.Contains(text, ToolSearchName) || !strings.Contains(text, "ToolSearch") {
 				t.Fatalf("the note must name the search tool to use and the one not to: %q", text)
 			}

@@ -168,6 +168,15 @@ access:
 # Tools must allow unattended calls under the owning account's connector policy.
 # Up to about 16000 tokens of connector tools are sent as ordinary tools. More than that are sent with defer_loading and the API's tool search tool,
 # so their definitions stay out of the model's context until it searches for them, and a grant over many accounts cannot overflow the model window.
+# Serve an unmodified Claude Code through HTTPS_PROXY, so its own Artifact tools work on a pooled account.
+# The client trusts <ca-dir>/ca.pem (NODE_EXTRA_CA_CERTS), sets HTTPS_PROXY=http://<account>:<client key>@127.0.0.1:<port>
+# and CLAUDE_CODE_OAUTH_TOKEN to any placeholder, plus CLAUDE_CODE_ARTIFACT=1 and CLAUDE_CODE_ARTIFACT_MCP=1 so the
+# client offers its Artifact tools. Loopback clients only; off unless ca-dir is set; needs a restart.
+# A client can instead register /v1/claude/connectors/mcp as an MCP server, so the granted tools are in its ToolSearch;
+# it then sends the header X-Cliproxy-Connector-Tools: off so they are not also added to its requests.
+# claude-intercept:
+#   ca-dir: "~/.cli-proxy-api/intercept"
+
 # claude-oauth-connectors:
 #   client-key: "a-dedicated-key-listed-under-access"
 #   artifacts: true # Allow listing, reading, and editing existing native Artifacts.

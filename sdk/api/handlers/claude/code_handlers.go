@@ -92,7 +92,7 @@ func (h *ClaudeCodeAPIHandler) ClaudeMessages(c *gin.Context) {
 	rawJSON = routeSessionModel(h.AuthManager.SessionRouter(), c.Request.Header, rawJSON)
 
 	var local *claudeconnectors.LocalTools
-	if h.OAuthConnectors != nil && coreusage.IsNativeAccessProvider(c.GetString("accessProvider")) {
+	if h.OAuthConnectors != nil && coreusage.IsNativeAccessProvider(c.GetString("accessProvider")) && !claudeconnectors.DeclinesInjectedTools(c.Request.Header) {
 		rawJSON, local = h.OAuthConnectors.PrepareLocal(c.Request.Context(), c.GetString("userApiKey"), rawJSON)
 	}
 

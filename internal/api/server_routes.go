@@ -66,6 +66,7 @@ func (s *Server) setupRoutes() {
 	codexAccountGateway := codexaccount.New(s.handlers.AuthManager, s.handlers.CurrentConfig)
 	connectorGateway.CodexAccounts = codexAccountGateway
 	claudeCodeHandlers.OAuthConnectors = connectorGateway
+	s.claudeConnectors = connectorGateway
 	openaiResponsesHandlers := openai.NewOpenAIResponsesAPIHandler(s.handlers)
 	openaiResponsesHandlers.AccessManager = s.accessManager
 	s.codexLiveHandler = codexlive.NewHandler(s.handlers.AuthManager, s.cfg)

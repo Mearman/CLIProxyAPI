@@ -21,6 +21,8 @@ import (
 	managementHandlers "github.com/router-for-me/CLIProxyAPI/v8/internal/api/handlers/management"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/api/handlers/managementv8"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/api/middleware"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/claudeconnectors"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/claudeintercept"
 	codexlive "github.com/router-for-me/CLIProxyAPI/v8/internal/client/codex/live"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/client/musecode"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
@@ -29,6 +31,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/managementasset"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/pluginhost"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/redisqueue"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/wstunnel"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v8/sdk/access"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
@@ -42,6 +45,9 @@ import (
 // Server represents the main API server.
 // It encapsulates the Gin engine, HTTP server, handlers, and configuration.
 type Server struct {
+	// claudeConnectors holds the granted Claude accounts, which the interception proxy shares.
+	claudeConnectors *claudeconnectors.Gateway
+
 	// engine is the Gin web framework engine instance.
 	engine *gin.Engine
 
@@ -299,11 +305,36 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 	// Create HTTP server
 	s.server = &http.Server{
 		Addr:              fmt.Sprintf("%s:%d", cfg.Host, cfg.Port),
-		Handler:           wrapUnconsumedRequestBodyHandler(engine),
+		Handler:           s.withClaudeIntercept(cfg, wrapUnconsumedRequestBodyHandler(engine)),
 		ReadHeaderTimeout: muxSniffDeadline,
 	}
 
 	return s
+}
+
+// withClaudeIntercept hands CONNECT requests to the interception proxy when the configuration names a CA directory.
+// The listener is fixed at start: turning interception on or off needs a restart.
+func (s *Server) withClaudeIntercept(cfg *config.Config, next http.Handler) http.Handler {
+	if cfg.ClaudeIntercept.CADir == "" {
+		return next
+	}
+	caDir, err := util.ResolveAuthDir(cfg.ClaudeIntercept.CADir)
+	if err != nil {
+		log.Errorf("claude intercept is off: %v", err)
+		return next
+	}
+	proxy, err := claudeintercept.New(caDir, s.claudeConnectors, next)
+	if err != nil {
+		log.Errorf("claude intercept is off: %v", err)
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodConnect {
+			proxy.ServeHTTP(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) getConfig() *config.Config {

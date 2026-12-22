@@ -102,6 +102,7 @@ type SDKConfig struct {
 
 	ClaudeOAuthConnectors   ClaudeOAuthConnectorsConfig       `yaml:"claude-oauth-connectors,omitempty" json:"claude-oauth-connectors,omitempty"`
 	OAuthCapabilityAccounts map[string]OAuthCapabilityAccount `yaml:"oauth-capability-accounts,omitempty" json:"-"`
+	ClaudeIntercept         ClaudeInterceptConfig             `yaml:"claude-intercept,omitempty" json:"claude-intercept,omitempty"`
 	OAuthCapabilityGrants   *[]OAuthCapabilityGrant           `yaml:"oauth-capability-grants,omitempty" json:"-"`
 
 	// CodexAccountAppServer is the executable used for granted account queries.
@@ -136,6 +137,12 @@ func (c *SDKConfig) EffectiveCooldownStatusCode() int {
 		return http.StatusTooManyRequests
 	}
 	return c.CooldownStatusCode
+}
+
+// ClaudeInterceptConfig turns on the CONNECT proxy that serves an unmodified Claude Code. It is off unless CADir is
+// set; the certificate authority the client must trust is created there.
+type ClaudeInterceptConfig struct {
+	CADir string `yaml:"ca-dir,omitempty" json:"ca-dir,omitempty"`
 }
 
 // ClaudeOAuthConnectorsConfig grants one authenticated client key access to
