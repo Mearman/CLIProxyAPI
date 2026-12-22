@@ -51,20 +51,13 @@ func (a *InterceptAccount) AllowsArtifactRead() bool { return a.grant.allows("cl
 // tool call: the same grants, argument checks and handling of file uploads. granted is false when the key's grants do
 // not cover the tool on that account.
 func (g *Gateway) CallArtifactTool(ctx context.Context, principal, alias, name string, arguments map[string]json.RawMessage) (json.RawMessage, bool, error) {
-	account, ok := g.InterceptAccount(principal, alias)
-	if !ok {
-		return nil, false, nil
-	}
-	auth, found := g.manager.GetByID(account.auth)
-	if !found {
-		return nil, false, nil
-	}
-	for _, entry := range g.accountTools(ctx, auth, account.Token, true, false) {
-		if entry.upstreamName != name || !account.grant.allows(entry.capability()) {
-			continue
+	// The same catalogue an injected tool comes from: already filtered by grant, and cached under the same
+	// arguments, so intercepted calls do not make the next request list every connector again.
+	for _, entry := range g.tools(ctx, principal) {
+		if entry.artifact && entry.alias == alias && entry.upstreamName == name {
+			result, err := g.invoke(ctx, principal, entry, arguments)
+			return result, true, err
 		}
-		result, err := g.invoke(ctx, principal, entry.forAlias(alias), arguments)
-		return result, true, err
 	}
 	return nil, false, nil
 }
