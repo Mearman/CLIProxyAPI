@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/MoeForge/moego/ojson"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
 // Claude Code keeps its own ToolSearch, which lists only the tools the client knows, so a model told nothing about the
@@ -78,5 +80,39 @@ func TestSmallCatalogueIsLoadedWithoutANote(t *testing.T) {
 	}
 	if got := ojson.GetBytes(prepared, "system"); got.Raw != `"be brief"` {
 		t.Fatalf("tools that are loaded in full need no note, but system became %s", got.Raw)
+	}
+}
+
+// Every granted account lists the same tools, told apart only by the account name in their descriptions. A search returns a handful of them, so a model that is not told the names concludes that the accounts missing from that handful do not exist.
+func TestNoteNamesTheGrantedAccounts(t *testing.T) {
+	manager := coreauth.NewManager(nil, nil, nil)
+	accounts := map[string]config.OAuthCapabilityAccount{}
+	for _, id := range []string{"work", "work-team", "private"} {
+		if _, err := manager.Register(t.Context(), &coreauth.Auth{ID: id, Provider: "claude", Metadata: map[string]any{
+			"access_token": "sk-ant-oat-" + id, "account_uuid": "subject-" + id, "organization_uuid": "org",
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		accounts[id] = config.OAuthCapabilityAccount{Provider: "claude", CredentialID: id, Subject: "subject-" + id, Organization: "org"}
+	}
+	grants := []config.OAuthCapabilityGrant{
+		{ClientKey: "allowed", Accounts: map[string][]string{"work": {"claude.connectors"}, "work-team": {"claude.connectors"}}},
+		{ClientKey: "other", Accounts: map[string][]string{"private": {"claude.connectors"}}},
+	}
+	cfg := &config.SDKConfig{OAuthCapabilityAccounts: accounts, OAuthCapabilityGrants: &grants}
+	gateway := New(manager, func() *config.SDKConfig { return cfg })
+	var called []string
+	gateway.client.Transport = deferredUpstream(t, 400, &called)
+
+	prepared, local := gateway.PrepareLocal(t.Context(), "allowed", []byte(`{"messages":[{"role":"user","content":"hi"}]}`))
+	if local == nil {
+		t.Fatal("a granted key lost its connectors")
+	}
+	text := ojson.GetBytes(prepared, "system.0.text").String()
+	if !strings.Contains(text, "work, work-team") {
+		t.Fatalf("the note must name each granted account: %q", text)
+	}
+	if strings.Contains(text, "private") {
+		t.Fatalf("the note must not name an account this key was not granted: %q", text)
 	}
 }

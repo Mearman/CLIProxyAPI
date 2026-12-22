@@ -26,13 +26,20 @@ func newDeferredGateway(t *testing.T, toolCount int) (*Gateway, *[]string) {
 	cfg := &config.SDKConfig{ClaudeOAuthConnectors: config.ClaudeOAuthConnectorsConfig{ClientKey: "allowed"}}
 	gateway := New(manager, func() *config.SDKConfig { return cfg })
 
+	var called []string
+	gateway.client.Transport = deferredUpstream(t, toolCount, &called)
+	return gateway, &called
+}
+
+// deferredUpstream serves one connector with toolCount large tools and records the names it was called with.
+func deferredUpstream(t *testing.T, toolCount int, called *[]string) http.RoundTripper {
+	t.Helper()
 	filler := strings.Repeat("lorem ipsum ", 250)
 	var catalog []string
 	for i := range toolCount {
 		catalog = append(catalog, fmt.Sprintf(`{"name":"op%d","description":"operation number %d. %s","inputSchema":{"type":"object","properties":{"q":{"type":"string"}}}}`, i, i, filler))
 	}
-	var called []string
-	gateway.client.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+	return roundTrip(func(r *http.Request) (*http.Response, error) {
 		code, body := http.StatusOK, ""
 		switch r.URL.Host {
 		case "api.anthropic.com":
@@ -55,7 +62,7 @@ func newDeferredGateway(t *testing.T, toolCount int) (*Gateway, *[]string) {
 			case "tools/list":
 				body = `{"jsonrpc":"2.0","id":1,"result":{"tools":[` + strings.Join(catalog, ",") + `]}}`
 			case "tools/call":
-				called = append(called, msg.Params.Name)
+				*called = append(*called, msg.Params.Name)
 				body = `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"done"}]}}`
 			}
 		default:
@@ -63,7 +70,6 @@ func newDeferredGateway(t *testing.T, toolCount int) (*Gateway, *[]string) {
 		}
 		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
 	})
-	return gateway, &called
 }
 
 func TestGrantedKeyDefersConnectorToolsInsteadOfFillingTheContext(t *testing.T) {

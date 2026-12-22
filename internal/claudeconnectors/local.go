@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -87,7 +88,9 @@ func (g *Gateway) PrepareLocal(ctx context.Context, principal string, payload []
 		names[entry.Get("name").String()] = true
 	}
 	tools := g.CodexAccounts.BindTools(principal)
+	aliases := make(map[string]string)
 	for _, entry := range g.tools(ctx, principal) {
+		aliases[entry.tool.Name] = entry.alias
 		tools = append(tools, mcpgateway.BoundTool{
 			Tool: entry.tool,
 			Authorized: func() bool {
@@ -126,7 +129,14 @@ func (g *Gateway) PrepareLocal(ctx context.Context, principal string, payload []
 			search = ToolSearchName
 			_ = doc.Set("tools.-1", map[string]any{"type": ToolSearchType, "name": ToolSearchName})
 		}
-		announceDeferredTools(doc, search)
+		var accounts []string
+		for name := range local.targets {
+			if alias := aliases[name]; alias != "" && !slices.Contains(accounts, alias) {
+				accounts = append(accounts, alias)
+			}
+		}
+		slices.Sort(accounts)
+		announceDeferredTools(doc, search, accounts)
 	}
 	if len(local.targets) == 0 {
 		return doc.Bytes(), nil
@@ -148,8 +158,14 @@ func searchToolName(doc *ojson.Doc) string {
 // Code has a ToolSearch of its own that lists only the tools the client knows, so without this the model never looks
 // for the connector tools. The note is the last system block and carries no cache marker, so the cached prefix is
 // unchanged; a request that already carries it is left as it is.
-func announceDeferredTools(doc *ojson.Doc, search string) {
+//
+// accounts are the names of the granted accounts. Several accounts offer the same tools, and a search returns only a
+// handful of them, so without the names the model takes the accounts it did not see to be missing.
+func announceDeferredTools(doc *ojson.Doc, search string, accounts []string) {
 	note := fmt.Sprintf("Tools from the user's connected claude.ai accounts (mail, calendar, documents, chat, boards, research databases and read-only Artifact tools) are deferred. They are not in ToolSearch, which lists only the client's own tools. To use one, call the %s tool with a few keywords, then call a tool it returns.", search)
+	if len(accounts) > 0 {
+		note += fmt.Sprintf(" The connected accounts are named: %s. Each tool's description starts with the account it acts on, so to use one account's tools put its exact name in the search.", strings.Join(accounts, ", "))
+	}
 	system := doc.Get("system")
 	var blocks []any
 	switch {
