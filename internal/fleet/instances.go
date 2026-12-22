@@ -9,6 +9,7 @@ import (
 	"github.com/MoeForge/moego/json"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/sharedstate"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 )
 
 // SessionCounts counts the sessions session routing saw since the instance started.
@@ -47,7 +48,7 @@ func instanceFrom(record sharedstate.Health, source string) Instance {
 	out := Instance{
 		Host: record.Host, Source: source, Version: record.BinaryVersion,
 		Heartbeat: record.HeartbeatAt, HeartbeatEvery: record.HeartbeatEverySeconds,
-		LastSuccess: record.LastSuccessAt, Errors: record.ErrorCount, LastError: redact(record.LastError), LastErrorAt: record.LastErrorAt,
+		LastSuccess: record.LastSuccessAt, Errors: record.ErrorCount, LastError: util.RedactLogText(record.LastError), LastErrorAt: record.LastErrorAt,
 		CatalogsDegraded: record.CatalogsDegraded, Catalogs: record.Catalogs,
 		SessionCounts: SessionCounts{Routed: record.RoutedSessions, Unrouted: record.UnroutedSessions, Unserved: record.UnservedSessions},
 		InFlight:      record.InFlight,
@@ -81,12 +82,12 @@ func (s *Service) healthRecords(ctx context.Context) (map[string]sharedstate.Hea
 			return cachedListing{data: data}, errData
 		})
 		if errGet != nil {
-			problems = append(problems, host+": "+errGet.Error())
+			problems = append(problems, problem(host, "health record could not be read", errGet))
 			continue
 		}
 		var record sharedstate.Health
 		if errDecode := json.Unmarshal(entry.data, &record); errDecode != nil {
-			problems = append(problems, host+": not a health record: "+errDecode.Error())
+			problems = append(problems, problem(host, "health record is not valid", errDecode))
 			continue
 		}
 		record.Host = host

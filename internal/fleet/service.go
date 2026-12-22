@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/sharedstate"
+	log "github.com/sirupsen/logrus"
 )
 
 const (
@@ -47,6 +48,9 @@ type Config struct {
 type Service struct {
 	cfg Config
 
+	// maxBatches is maxScanBatches, lowered by tests.
+	maxBatches int
+
 	mu          sync.Mutex
 	listings    map[string]cachedListing
 	objects     map[string][]byte
@@ -69,7 +73,7 @@ func NewService(cfg Config) *Service {
 	if cfg.Local == nil {
 		cfg.Local = &Local{}
 	}
-	return &Service{cfg: cfg, listings: map[string]cachedListing{}, objects: map[string][]byte{}}
+	return &Service{cfg: cfg, maxBatches: maxScanBatches, listings: map[string]cachedListing{}, objects: map[string][]byte{}}
 }
 
 // cached returns the listing stored under id if it is younger than CacheTTL, else loads and stores it.
@@ -179,6 +183,10 @@ func (s *Service) fetch(ctx context.Context, objects []sharedstate.Object) []fet
 	limit := make(chan struct{}, fetchParallel)
 	var wg sync.WaitGroup
 	for i := range objects {
+		if err := ctx.Err(); err != nil {
+			out[i].err = err
+			continue
+		}
 		wg.Add(1)
 		limit <- struct{}{}
 		go func() {
@@ -209,4 +217,10 @@ func batchTimeName(t time.Time) string {
 func inStoreOnly(key, suffix string, held map[string]bool, readAt time.Time) bool {
 	name := strings.TrimSuffix(key[strings.LastIndexByte(key, '/')+1:], suffix)
 	return !held[name] && name <= batchTimeName(readAt)+"~"
+}
+
+// problem records why part of an answer is missing. The cause, which can name local paths and object keys, goes to this instance's log only.
+func problem(host, what string, err error) string {
+	log.Warnf("fleet: %s: %s: %v", host, what, err)
+	return host + ": " + what
 }

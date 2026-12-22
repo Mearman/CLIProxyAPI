@@ -14,6 +14,7 @@ import (
 
 	"github.com/MoeForge/moego/json"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 	log "github.com/sirupsen/logrus"
@@ -167,7 +168,8 @@ func (h *HealthStore) Fire(entry *log.Entry) error {
 	defer h.mu.Unlock()
 	h.health.ErrorCount++
 	h.health.LastErrorAt = &at
-	h.health.LastError = trimBytes(entry.Message, MaxErrorBytes)
+	// Redacted before it is shortened, so a cut cannot leave part of a credential unrecognisable.
+	h.health.LastError = trimBytes(util.RedactLogText(entry.Message), MaxErrorBytes)
 	return nil
 }
 
@@ -201,7 +203,7 @@ func (h *HealthStore) Snapshot() Health {
 	if h.cfg.UnknownModels != nil {
 		if refused := h.cfg.UnknownModels(h.cfg.Now()); refused.Count > 0 {
 			// The name is client supplied, so it is bounded like the last error.
-			record.RecentUnknownModelRefusals, record.LastUnknownModel, record.LastUnknownModelAt = refused.Count, trimBytes(refused.Model, MaxErrorBytes), &refused.At
+			record.RecentUnknownModelRefusals, record.LastUnknownModel, record.LastUnknownModelAt = refused.Count, trimBytes(util.RedactLogText(refused.Model), MaxErrorBytes), &refused.At
 		}
 	}
 	if h.cfg.InFlight != nil {

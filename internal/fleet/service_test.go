@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MoeForge/moego/base64"
 	"github.com/MoeForge/moego/json"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/logsync"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/sharedstate"
@@ -266,7 +267,7 @@ func newLogFixture(t *testing.T) logFixture {
 		t.Fatal(err)
 	}
 	f.syncer = syncer
-	f.local.SetLogs(func(time.Time) (logsync.Unsynced, error) { return syncer.Unsynced() })
+	f.local.SetLogs(syncer.Unsynced)
 	return f
 }
 
@@ -343,7 +344,7 @@ func TestLogsReturnLateRemoteBatchesAndOrderAcrossZones(t *testing.T) {
 	putLog(t, store, "ahead", testNow.Add(time.Minute), logLine(testNow.Add(-8*time.Minute+2*time.Hour), "late token=Bearer abcdefghijklmnop"))
 	at.now = at.now.Add(time.Minute)
 	later := f.query(t, service, LogQuery{After: page.NextCursor})
-	expect(t, messages(later), "ahead:late token=Bearer [redacted]")
+	expect(t, messages(later), "ahead:late token=[redacted]")
 
 	filtered := f.query(t, service, LogQuery{Host: "utc", Filter: "SECOND"})
 	expect(t, messages(filtered), "utc:second")
@@ -369,4 +370,53 @@ func TestLogsLoseNothingToAFailedRead(t *testing.T) {
 			expect(t, append(messages(broken), messages(again)...), "self:stored", "self:live")
 		})
 	}
+}
+
+// A sparse search over more batches than one request reads still returns every match, a page at a time.
+func TestLogsReadABoundedNumberOfBatchesPerRequest(t *testing.T) {
+	store := newMemoryStore()
+	const batches = 100
+	for i := range batches {
+		at := testNow.Add(time.Duration(i-batches) * time.Minute)
+		message := "noise"
+		if i%40 == 0 {
+			message = "needle"
+		}
+		putLog(t, store, "peer", at, logLine(at.In(time.Local), message))
+	}
+	service := newService(store, nil, &clock{testNow})
+	service.maxBatches = 20
+	f := logFixture{}
+	var got []string
+	query := LogQuery{Host: "peer", Window: 3 * time.Hour, Filter: "needle"}
+	for requests := 1; ; requests++ {
+		page := f.query(t, service, query)
+		got = append(got, messages(page)...)
+		if !page.HasMore {
+			break
+		}
+		if requests > batches {
+			t.Fatal("the cursor does not advance")
+		}
+		query.After = page.NextCursor
+	}
+	expect(t, got, "peer:needle", "peer:needle", "peer:needle")
+}
+
+func TestLogsRefuseImpossibleCursorsAndIgnoreQuotedFutureHeaders(t *testing.T) {
+	f := newLogFixture(t)
+	service := newService(f.store, f.local, f.at)
+	for _, raw := range []string{`{"s":10000000000}`, `{"s":-1}`, `{"s":0,"h":{"self":{"t":10000000000,"n":0}}}`} {
+		_, err := service.Logs(context.Background(), LogQuery{Limit: 1, After: base64.RawURLEncoding.EncodeToString([]byte(raw))})
+		if !errors.Is(err, ErrCursor) {
+			t.Errorf("cursor %s: %v", raw, err)
+		}
+	}
+	f.write(t, localLine(testNow.Add(-time.Minute), "quoting")+localLine(testNow.Add(24*time.Hour), "forged"))
+	page := f.query(t, service, LogQuery{})
+	if len(page.Entries) != 1 {
+		t.Fatalf("entries = %+v", page.Entries)
+	}
+	f.write(t, localLine(testNow.Add(-time.Second), "real"))
+	expect(t, messages(f.query(t, service, LogQuery{After: page.NextCursor})), "self:real")
 }

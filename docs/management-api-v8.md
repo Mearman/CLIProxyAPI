@@ -405,7 +405,7 @@ Read-only views over every instance sharing one object store. The store holds th
 
 ### `GET /v8/management/fleet/logs?host=all&since=1h&limit=500&q=<text>&after=<cursor>`
 
-`since` defaults to `1h` and `limit` to `500` (at most `5000`). `q` keeps entries containing the text, ignoring case. Entries are application log records only, never request or error capture files, with credential-shaped strings redacted. A multi-line record is one entry. Entries run oldest first from `since`; pass `next_cursor` as `after` for the following page or to poll for new entries. A cursor keeps its original window start, within the `7d` bound.
+`since` defaults to `1h` and `limit` to `500` (at most `5000`). `q` keeps entries containing the text, ignoring case. Entries are application log records only, never request or error capture files, with credential-shaped strings redacted. A multi-line record is one entry. Entries run oldest first from `since`; pass `next_cursor` as `after` for the following page or to poll for new entries. A cursor keeps its original window start, within the `7d` bound. One request reads a bounded amount of log, so a sparse `q` over a long window can return few or no entries with `has_more: true`; keep following `next_cursor`. Such pages are ordered within each instance, and a later page can hold entries of another instance older than ones already returned.
 
 ```json
 {"configured":true,"instances":[{"host":"alpha","source":"live"}],"entries":[{"host":"alpha","timestamp":"2026-01-01T00:00:00Z","level":"info","line":"[2026-01-01 00:00:00] [--------] [info ] message","source":"live"}],"has_more":false,"next_cursor":"opaque","errors":[]}

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/MoeForge/moego/json"
+	"github.com/MoeForge/moego/regexp"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -39,8 +40,13 @@ const (
 	// FinalFlushTimeout bounds the upload attempt made when the loop stops.
 	FinalFlushTimeout = 10 * time.Second
 
+	// MaxUnsyncedBytes is the most log text one read of the local, not yet uploaded log returns.
+	MaxUnsyncedBytes = 32 << 20
+
+	// maxDecodedBytes is the most text a stored batch may expand to, far above what a sealed batch holds.
+	maxDecodedBytes = 16 << 20
+
 	currentLogName = "main.log"
-	rotatedPrefix  = "main-"
 	logSuffix      = ".log"
 	pendingDir     = "pending"
 	stateName      = "state.json"
@@ -52,6 +58,9 @@ const (
 type Sink interface {
 	PutLogBatch(ctx context.Context, key string, data []byte) error
 }
+
+// rotatedName matches the names the log rotation gives the files it renames from main.log.
+var rotatedName = regexp.MustCompile(`^main-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}\.log$`)
 
 // Config configures a Syncer.
 type Config struct {
@@ -141,7 +150,7 @@ func (s *Syncer) logFiles() ([]logFile, error) {
 		case entry.IsDir():
 		case name == currentLogName:
 			hasCurrent = true
-		case strings.HasPrefix(name, rotatedPrefix) && strings.HasSuffix(name, logSuffix):
+		case rotatedName.MatchString(name):
 			rotated = append(rotated, name)
 		}
 	}
@@ -444,10 +453,12 @@ type Unsynced struct {
 	Batches map[string]bool
 	// Text holds the unsynced lines in the order they were written.
 	Text string
+	// Truncated reports that Text stopped at MaxUnsyncedBytes and later lines were left out.
+	Truncated bool
 }
 
-// Unsynced reads the batches awaiting upload and the complete lines not yet sealed into one. A reader that lists the store afterwards sees every line exactly once by skipping this host's objects that are named in Batches or were sealed after At.
-func (s *Syncer) Unsynced() (Unsynced, error) {
+// Unsynced reads the batches awaiting upload and the complete lines not yet sealed into one, oldest first, up to MaxUnsyncedBytes. Batches sealed before since are not read. A reader that lists the store afterwards sees every line exactly once by skipping this host's objects that are named in Batches or were sealed after At.
+func (s *Syncer) Unsynced(since time.Time) (Unsynced, error) {
 	// Holding collectMu stops lines moving from the log into a batch while both are read.
 	s.collectMu.Lock()
 	defer s.collectMu.Unlock()
@@ -458,9 +469,16 @@ func (s *Syncer) Unsynced() (Unsynced, error) {
 	}
 	var text strings.Builder
 	for _, batch := range batches {
+		stem := strings.TrimSuffix(batch.stem(), batchSuffix)
+		out.Batches[stem] = true
+		sealed, _, _ := strings.Cut(stem, "-")
+		if nanos, errParse := strconv.ParseInt(sealed, 10, 64); out.Truncated || (errParse == nil && nanos < since.UnixNano()) {
+			continue
+		}
 		data, errRead := os.ReadFile(filepath.Join(s.cfg.Dir, pendingDir, batch.name))
 		if errors.Is(errRead, os.ErrNotExist) {
 			// Uploaded since the listing, so the store shows it.
+			delete(out.Batches, stem)
 			continue
 		}
 		if errRead != nil {
@@ -471,19 +489,19 @@ func (s *Syncer) Unsynced() (Unsynced, error) {
 			return Unsynced{}, errDecode
 		}
 		text.WriteString(decoded)
-		out.Batches[strings.TrimSuffix(batch.stem(), batchSuffix)] = true
+		out.Truncated = text.Len() >= MaxUnsyncedBytes
 	}
 	files, err := s.logFiles()
 	if err != nil {
 		return Unsynced{}, err
 	}
 	index, offset := s.resume(files, batches)
-	for ; index < len(files); index++ {
+	for ; index < len(files) && !out.Truncated; index++ {
 		file := files[index]
 		if offset > file.size {
 			offset = 0
 		}
-		for {
+		for !out.Truncated {
 			chunk, errRead := s.readChunk(file.path, offset, index == len(files)-1)
 			if errRead != nil {
 				return Unsynced{}, errRead
@@ -493,6 +511,7 @@ func (s *Syncer) Unsynced() (Unsynced, error) {
 			}
 			text.Write(chunk)
 			offset += int64(len(chunk))
+			out.Truncated = text.Len() >= MaxUnsyncedBytes
 		}
 		offset = 0
 	}
@@ -500,13 +519,14 @@ func (s *Syncer) Unsynced() (Unsynced, error) {
 	return out, nil
 }
 
-// ReadLocal returns the application log still on disk, for an instance that uploads none of it. Files last written before since are left out. Its At is the Unix epoch, so a reader takes nothing for this host from the store: the files are read instead of what an earlier run may have uploaded.
+// ReadLocal returns the application log still on disk, for an instance that uploads none of it, oldest first, up to MaxUnsyncedBytes. Files last written before since are left out. Its At is the Unix epoch, so a reader takes nothing for this host from the store: the files are read instead of what an earlier run may have uploaded.
 func ReadLocal(logDir string, since time.Time) (Unsynced, error) {
 	s := &Syncer{cfg: Config{LogDir: logDir, MaxBatchBytes: DefaultMaxBatchBytes}}
 	files, err := s.logFiles()
 	if err != nil {
 		return Unsynced{}, err
 	}
+	out := Unsynced{At: time.Unix(0, 0), Batches: map[string]bool{}}
 	var text strings.Builder
 	for _, file := range files {
 		info, errStat := os.Stat(file.path)
@@ -516,14 +536,22 @@ func ReadLocal(logDir string, since time.Time) (Unsynced, error) {
 		if errStat != nil {
 			return Unsynced{}, fmt.Errorf("logsync: stat log: %w", errStat)
 		}
-		data, errRead := os.ReadFile(file.path)
-		if errRead != nil && !errors.Is(errRead, os.ErrNotExist) {
-			return Unsynced{}, fmt.Errorf("logsync: read log: %w", errRead)
+		for offset := int64(0); !out.Truncated; {
+			// Treating every file as current leaves out an unfinished last line.
+			chunk, errRead := s.readChunk(file.path, offset, true)
+			if errRead != nil {
+				return Unsynced{}, errRead
+			}
+			if len(chunk) == 0 {
+				break
+			}
+			text.Write(chunk)
+			offset += int64(len(chunk))
+			out.Truncated = text.Len() >= MaxUnsyncedBytes
 		}
-		// An unfinished last line is still being written.
-		text.Write(data[:bytes.LastIndexByte(data, '\n')+1])
 	}
-	return Unsynced{At: time.Unix(0, 0), Batches: map[string]bool{}, Text: text.String()}, nil
+	out.Text = text.String()
+	return out, nil
 }
 
 // Run flushes on every tick until ctx ends, then makes one bounded final attempt. A failed flush is logged and retried on the next tick.
@@ -552,9 +580,12 @@ func Decode(data []byte) (string, error) {
 		return "", fmt.Errorf("logsync: open batch: %w", err)
 	}
 	defer func() { _ = zr.Close() }()
-	text, err := io.ReadAll(zr)
+	text, err := io.ReadAll(io.LimitReader(zr, maxDecodedBytes+1))
 	if err != nil {
 		return "", fmt.Errorf("logsync: read batch: %w", err)
+	}
+	if len(text) > maxDecodedBytes {
+		return "", fmt.Errorf("logsync: batch expands beyond %d bytes", maxDecodedBytes)
 	}
 	return string(text), nil
 }

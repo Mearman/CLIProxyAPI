@@ -47,7 +47,7 @@ func startLogSync(cfg *config.Config, objectStore *store.ObjectTokenStore) func(
 		return noop
 	}
 
-	objectStore.Fleet().SetLogs(func(time.Time) (logsync.Unsynced, error) { return syncer.Unsynced() })
+	objectStore.Fleet().SetLogs(syncer.Unsynced)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	ticker := time.NewTicker(time.Duration(cfg.LogSyncIntervalSeconds) * time.Second)

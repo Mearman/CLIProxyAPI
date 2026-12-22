@@ -3,6 +3,7 @@ package fleet
 import (
 	"context"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/usagesync"
@@ -160,7 +161,7 @@ func (s *Service) Activity(ctx context.Context, host string, window time.Duratio
 		var local usagesync.Unsynced
 		if name == s.cfg.Host && unsynced != nil {
 			if local, err = unsynced(); err != nil {
-				out.Errors = append(out.Errors, name+": "+err.Error())
+				out.Errors = append(out.Errors, problem(name, "local usage could not be read", err))
 				local = usagesync.Unsynced{}
 			} else {
 				source = SourceLive
@@ -169,7 +170,7 @@ func (s *Service) Activity(ctx context.Context, host string, window time.Duratio
 		}
 		objects, errList := s.batches(ctx, usagesync.KeyPrefix, name, since)
 		if errList != nil {
-			out.Errors = append(out.Errors, name+": "+errList.Error())
+			out.Errors = append(out.Errors, problem(name, "usage could not be listed", errList))
 		}
 		if source == SourceLive {
 			kept := objects[:0:0]
@@ -180,16 +181,27 @@ func (s *Service) Activity(ctx context.Context, host string, window time.Duratio
 			}
 			objects = kept
 		}
-		for i, result := range s.fetch(ctx, objects) {
-			records, errRead := []usagesync.Record(nil), result.err
-			if errRead == nil {
-				records, errRead = usagesync.Decode(result.data)
+		// A few batches are held at a time, so memory does not grow with the window.
+		unread := 0
+		var errUnread error
+		for start := 0; start < len(objects); start += fetchParallel {
+			if err = ctx.Err(); err != nil {
+				return Activity{}, err
 			}
-			if errRead != nil {
-				out.Errors = append(out.Errors, name+": "+objects[i].Key+": "+errRead.Error())
-				continue
+			for _, result := range s.fetch(ctx, objects[start:min(start+fetchParallel, len(objects))]) {
+				records, errRead := []usagesync.Record(nil), result.err
+				if errRead == nil {
+					records, errRead = usagesync.Decode(result.data)
+				}
+				if errRead != nil {
+					unread, errUnread = unread+1, errRead
+					continue
+				}
+				add(records)
 			}
-			add(records)
+		}
+		if unread > 0 {
+			out.Errors = append(out.Errors, problem(name, strconv.Itoa(unread)+" usage batches could not be read", errUnread))
 		}
 		out.Instances = append(out.Instances, InstanceActivity{Host: name, Source: source, Usage: own.usage()})
 	}
