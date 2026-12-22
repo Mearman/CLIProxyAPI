@@ -18,6 +18,7 @@ import (
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/fleet"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/misc"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
@@ -70,6 +71,8 @@ type ObjectTokenStore struct {
 	cooldownStore cliproxyauth.CooldownStateStore
 	// sessionRouter is the session router offered to the service, or nil; guarded by mu.
 	sessionRouter *cliproxyauth.SessionRouter
+	// fleetLocal holds the live sources of this instance's fleet telemetry.
+	fleetLocal fleet.Local
 }
 
 // NewObjectTokenStore initializes an object storage backed token store.

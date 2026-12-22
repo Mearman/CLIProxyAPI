@@ -15,6 +15,11 @@ import (
 // startLogSync copies the application log to the object store in the background when the configuration asks for it, and returns the function that stops it after one last upload attempt. It does nothing for any other store backend, and nothing when the log is not written to files.
 func startLogSync(cfg *config.Config, objectStore *store.ObjectTokenStore) func() {
 	noop := func() {}
+	// The fleet queries read this instance's own log from disk whether or not it is uploaded; the syncer takes over below.
+	if cfg != nil && objectStore != nil && cfg.LoggingToFile {
+		logDir := logging.ResolveLogDirectory(cfg)
+		objectStore.Fleet().SetLogs(func(since time.Time) (logsync.Unsynced, error) { return logsync.ReadLocal(logDir, since) })
+	}
 	if cfg == nil || !cfg.LogSyncEnabled {
 		return noop
 	}
@@ -41,6 +46,8 @@ func startLogSync(cfg *config.Config, objectStore *store.ObjectTokenStore) func(
 		log.Warnf("log sync disabled: %v", err)
 		return noop
 	}
+
+	objectStore.Fleet().SetLogs(func(time.Time) (logsync.Unsynced, error) { return syncer.Unsynced() })
 
 	ctx, cancel := context.WithCancel(context.Background())
 	ticker := time.NewTicker(time.Duration(cfg.LogSyncIntervalSeconds) * time.Second)

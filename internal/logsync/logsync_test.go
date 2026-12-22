@@ -402,3 +402,17 @@ func TestNewRefusesAHostNameThatIsNotAKeySegment(t *testing.T) {
 		}
 	}
 }
+
+func TestReadLocalReturnsCompleteRecentLines(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "main.log"), []byte("done\nunfinished"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "error-request.log"), []byte("prompt\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadLocal(dir, time.Now().Add(-time.Hour))
+	if err != nil || got.Text != "done\n" {
+		t.Fatalf("text = %q, %v", got.Text, err)
+	}
+}

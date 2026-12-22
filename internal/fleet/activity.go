@@ -1,0 +1,198 @@
+package fleet
+
+import (
+	"context"
+	"sort"
+	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/usagesync"
+)
+
+// Counters adds up requests.
+type Counters struct {
+	Requests            int64 `json:"requests"`
+	Failed              int64 `json:"failed"`
+	LatencyMillis       int64 `json:"latency_ms"`
+	InputTokens         int64 `json:"input_tokens"`
+	OutputTokens        int64 `json:"output_tokens"`
+	ReasoningTokens     int64 `json:"reasoning_tokens"`
+	CachedTokens        int64 `json:"cached_tokens"`
+	CacheReadTokens     int64 `json:"cache_read_tokens"`
+	CacheCreationTokens int64 `json:"cache_creation_tokens"`
+	TotalTokens         int64 `json:"total_tokens"`
+}
+
+func (c *Counters) add(r usagesync.Record) {
+	c.Requests++
+	if r.Failed {
+		c.Failed++
+	}
+	c.LatencyMillis += r.LatencyMillis
+	c.InputTokens += r.InputTokens
+	c.OutputTokens += r.OutputTokens
+	c.ReasoningTokens += r.ReasoningTokens
+	c.CachedTokens += r.CachedTokens
+	c.CacheReadTokens += r.CacheReadTokens
+	c.CacheCreationTokens += r.CacheCreationTokens
+	c.TotalTokens += r.TotalTokens
+}
+
+// Bucket counts the requests that started within one interval.
+type Bucket struct {
+	Start time.Time `json:"start"`
+	Counters
+}
+
+// ModelUsage counts the requests one provider served with one model.
+type ModelUsage struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	Counters
+}
+
+// Usage is usage added up: in total, over time and by model. Buckets with no request are left out.
+type Usage struct {
+	Totals  Counters     `json:"totals"`
+	Buckets []Bucket     `json:"buckets"`
+	Models  []ModelUsage `json:"models"`
+}
+
+// InstanceActivity is one instance's usage. Source is SourceLive when it includes records read from the instance itself.
+type InstanceActivity struct {
+	Host   string `json:"host"`
+	Source string `json:"source"`
+	Usage
+}
+
+// Activity is the answer to an activity query. The embedded Usage is the sum over Instances.
+type Activity struct {
+	Configured    bool      `json:"configured"`
+	Since         time.Time `json:"since"`
+	Until         time.Time `json:"until"`
+	BucketSeconds int64     `json:"bucket_seconds"`
+	Usage
+	Instances []InstanceActivity `json:"instances"`
+	Errors    []string           `json:"errors"`
+}
+
+type modelKey struct{ provider, model string }
+
+type tally struct {
+	totals  Counters
+	buckets map[time.Time]*Counters
+	models  map[modelKey]*Counters
+}
+
+func newTally() *tally {
+	return &tally{buckets: map[time.Time]*Counters{}, models: map[modelKey]*Counters{}}
+}
+
+func (t *tally) add(r usagesync.Record, width time.Duration) {
+	t.totals.add(r)
+	start := r.RequestedAt.UTC().Truncate(width)
+	if t.buckets[start] == nil {
+		t.buckets[start] = &Counters{}
+	}
+	t.buckets[start].add(r)
+	key := modelKey{r.Provider, r.Model}
+	if t.models[key] == nil {
+		t.models[key] = &Counters{}
+	}
+	t.models[key].add(r)
+}
+
+func (t *tally) usage() Usage {
+	out := Usage{Totals: t.totals, Buckets: []Bucket{}, Models: []ModelUsage{}}
+	for start, counters := range t.buckets {
+		out.Buckets = append(out.Buckets, Bucket{Start: start, Counters: *counters})
+	}
+	sort.Slice(out.Buckets, func(i, j int) bool { return out.Buckets[i].Start.Before(out.Buckets[j].Start) })
+	for key, counters := range t.models {
+		out.Models = append(out.Models, ModelUsage{Provider: key.provider, Model: key.model, Counters: *counters})
+	}
+	sort.Slice(out.Models, func(i, j int) bool {
+		a, b := out.Models[i], out.Models[j]
+		if a.Provider != b.Provider {
+			return a.Provider < b.Provider
+		}
+		return a.Model < b.Model
+	})
+	return out
+}
+
+// bucketWidth keeps the number of buckets in a window in the tens.
+func bucketWidth(window time.Duration) time.Duration {
+	switch {
+	case window <= 6*time.Hour:
+		return 5 * time.Minute
+	case window <= 48*time.Hour:
+		return time.Hour
+	default:
+		return 6 * time.Hour
+	}
+}
+
+// Activity adds up the usage of the requests started in the past window by host, or by every instance when host is empty.
+func (s *Service) Activity(ctx context.Context, host string, window time.Duration) (Activity, error) {
+	until := s.cfg.Now().UTC()
+	since := until.Add(-window)
+	width := bucketWidth(window)
+	out := Activity{Configured: true, Since: since, Until: until, BucketSeconds: int64(width / time.Second), Instances: []InstanceActivity{}, Errors: []string{}}
+	hosts, err := s.hosts(ctx, usagesync.KeyPrefix, host)
+	if err != nil {
+		return Activity{}, err
+	}
+	fleet := newTally()
+	_, unsynced, _ := s.cfg.Local.sources()
+	for _, name := range hosts {
+		own := newTally()
+		source := SourceStore
+		add := func(records []usagesync.Record) {
+			for _, record := range records {
+				if record.RequestedAt.Before(since) {
+					continue
+				}
+				own.add(record, width)
+				fleet.add(record, width)
+			}
+		}
+		// The local data is read before the listing, so a batch uploaded in between is skipped there and counted once.
+		var local usagesync.Unsynced
+		if name == s.cfg.Host && unsynced != nil {
+			if local, err = unsynced(); err != nil {
+				out.Errors = append(out.Errors, name+": "+err.Error())
+				local = usagesync.Unsynced{}
+			} else {
+				source = SourceLive
+				add(local.Records)
+			}
+		}
+		objects, errList := s.batches(ctx, usagesync.KeyPrefix, name, since)
+		if errList != nil {
+			out.Errors = append(out.Errors, name+": "+errList.Error())
+		}
+		if source == SourceLive {
+			kept := objects[:0:0]
+			for _, object := range objects {
+				if inStoreOnly(object.Key, ".jsonl", local.Batches, local.At) {
+					kept = append(kept, object)
+				}
+			}
+			objects = kept
+		}
+		for i, result := range s.fetch(ctx, objects) {
+			records, errRead := []usagesync.Record(nil), result.err
+			if errRead == nil {
+				records, errRead = usagesync.Decode(result.data)
+			}
+			if errRead != nil {
+				out.Errors = append(out.Errors, name+": "+objects[i].Key+": "+errRead.Error())
+				continue
+			}
+			add(records)
+		}
+		out.Instances = append(out.Instances, InstanceActivity{Host: name, Source: source, Usage: own.usage()})
+	}
+	out.Usage = fleet.usage()
+	return out, nil
+}

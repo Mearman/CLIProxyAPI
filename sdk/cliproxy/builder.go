@@ -320,6 +320,11 @@ func (b *Builder) Build() (*Service, error) {
 			coreManager.SetSessionRouter(provider.SessionRouter())
 		}
 	}
+	if binder, ok := sdkAuth.GetTokenStore().(interface {
+		BindInFlightSource(func() coreauth.InFlightSnapshot)
+	}); ok {
+		binder.BindInFlightSource(coreManager.InFlightSnapshot)
+	}
 	// Attach a default RoundTripper provider so providers can opt-in per-auth transports.
 	coreManager.SetRoundTripperProvider(newDefaultRoundTripperProvider())
 	coreManager.SetConfig(b.cfg)

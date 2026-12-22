@@ -379,6 +379,40 @@ Parameter rules and response semantics:
   binding; subsequent requests for released sessions re-select under current
   priorities.
 
+## Fleet endpoints
+
+Read-only views over every instance sharing one object store. The store holds the durable baseline, so instances that are offline still appear; the instance answering the request lays its own live state on top. Every instance and log entry carries `source`: `live` when it was read from the instance itself, `store` when it came from the object store. Without an object store backend each endpoint returns `"configured": false` with empty lists. What the store holds depends on each instance's `health-sync-enabled`, `usage-sync-enabled` and `log-sync-enabled` settings.
+
+`errors` lists what could not be read, so a partial answer is visible as one. `host` is an instance name or `all` (the default). `since` is a duration such as `30m`, `24h` or `7d`, at most `7d`. A failed store query returns `502`.
+
+### `GET /v8/management/fleet/instances`
+
+```json
+{"configured":true,"errors":[],"instances":[{"host":"alpha","source":"live","version":"v8.0.0","started_at":"2026-01-01T00:00:00Z","heartbeat":"2026-01-01T01:00:00Z","heartbeat_every_seconds":360,"last_success":"2026-01-01T00:59:00Z","errors":0,"last_error":"","last_error_at":null,"catalogs_degraded":false,"catalogs":{},"session_counts":{"routed":1,"unrouted":0,"unserved":0},"in_flight":{"total":1,"by_provider":{"claude":1}}}]}
+```
+
+`in_flight` is `null` when the instance has not recorded it. For `source: "store"` it is the count at `heartbeat`, which is stale if the instance has stopped.
+
+### `GET /v8/management/fleet/activity?host=all&since=24h`
+
+`since` defaults to `24h`. Counters are `requests`, `failed`, `latency_ms` (summed), `input_tokens`, `output_tokens`, `reasoning_tokens`, `cached_tokens`, `cache_read_tokens`, `cache_creation_tokens` and `total_tokens`. The top-level `totals`, `buckets` and `models` are the sums over `instances`. Buckets are 5 minutes wide for windows up to 6 hours, 1 hour up to 48 hours, and 6 hours beyond; empty buckets are left out.
+
+```json
+{"configured":true,"since":"2026-01-01T00:00:00Z","until":"2026-01-02T00:00:00Z","bucket_seconds":3600,"totals":{"requests":1},"buckets":[{"start":"2026-01-01T10:00:00Z","requests":1}],"models":[{"provider":"claude","model":"m","requests":1}],"instances":[{"host":"alpha","source":"live","totals":{"requests":1},"buckets":[],"models":[]}],"errors":[]}
+```
+
+(The other counters are omitted from the example only; responses always carry all of them.)
+
+### `GET /v8/management/fleet/logs?host=all&since=1h&limit=500&q=<text>&after=<cursor>`
+
+`since` defaults to `1h` and `limit` to `500` (at most `5000`). `q` keeps entries containing the text, ignoring case. Entries are application log records only, never request or error capture files, with credential-shaped strings redacted. A multi-line record is one entry. Entries run oldest first from `since`; pass `next_cursor` as `after` for the following page or to poll for new entries. A cursor keeps its original window start, within the `7d` bound.
+
+```json
+{"configured":true,"instances":[{"host":"alpha","source":"live"}],"entries":[{"host":"alpha","timestamp":"2026-01-01T00:00:00Z","level":"info","line":"[2026-01-01 00:00:00] [--------] [info ] message","source":"live"}],"has_more":false,"next_cursor":"opaque","errors":[]}
+```
+
+Log lines carry no time zone, so each instance's zone offset is taken from its health record; an instance without one is assumed to share the zone of the instance answering.
+
 ## v0 compatibility
 
 The `/v0/management` endpoints keep their original paths and payloads. In

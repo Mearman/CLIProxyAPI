@@ -436,6 +436,96 @@ func (s *Syncer) Flush(ctx context.Context) error {
 	return errCollect
 }
 
+// Unsynced is the log text held locally that the store may not have yet.
+type Unsynced struct {
+	// At is when the local state was read. A batch sealed after it may hold lines listed in Text.
+	At time.Time
+	// Batches names the sealed batches whose text is in Text, without directory or suffix.
+	Batches map[string]bool
+	// Text holds the unsynced lines in the order they were written.
+	Text string
+}
+
+// Unsynced reads the batches awaiting upload and the complete lines not yet sealed into one. A reader that lists the store afterwards sees every line exactly once by skipping this host's objects that are named in Batches or were sealed after At.
+func (s *Syncer) Unsynced() (Unsynced, error) {
+	// Holding collectMu stops lines moving from the log into a batch while both are read.
+	s.collectMu.Lock()
+	defer s.collectMu.Unlock()
+	out := Unsynced{At: s.cfg.Now(), Batches: map[string]bool{}}
+	batches, err := s.pending()
+	if err != nil {
+		return Unsynced{}, err
+	}
+	var text strings.Builder
+	for _, batch := range batches {
+		data, errRead := os.ReadFile(filepath.Join(s.cfg.Dir, pendingDir, batch.name))
+		if errors.Is(errRead, os.ErrNotExist) {
+			// Uploaded since the listing, so the store shows it.
+			continue
+		}
+		if errRead != nil {
+			return Unsynced{}, fmt.Errorf("logsync: read batch %s: %w", batch.name, errRead)
+		}
+		decoded, errDecode := Decode(data)
+		if errDecode != nil {
+			return Unsynced{}, errDecode
+		}
+		text.WriteString(decoded)
+		out.Batches[strings.TrimSuffix(batch.stem(), batchSuffix)] = true
+	}
+	files, err := s.logFiles()
+	if err != nil {
+		return Unsynced{}, err
+	}
+	index, offset := s.resume(files, batches)
+	for ; index < len(files); index++ {
+		file := files[index]
+		if offset > file.size {
+			offset = 0
+		}
+		for {
+			chunk, errRead := s.readChunk(file.path, offset, index == len(files)-1)
+			if errRead != nil {
+				return Unsynced{}, errRead
+			}
+			if len(chunk) == 0 {
+				break
+			}
+			text.Write(chunk)
+			offset += int64(len(chunk))
+		}
+		offset = 0
+	}
+	out.Text = text.String()
+	return out, nil
+}
+
+// ReadLocal returns the application log still on disk, for an instance that uploads none of it. Files last written before since are left out. Its At is the Unix epoch, so a reader takes nothing for this host from the store: the files are read instead of what an earlier run may have uploaded.
+func ReadLocal(logDir string, since time.Time) (Unsynced, error) {
+	s := &Syncer{cfg: Config{LogDir: logDir, MaxBatchBytes: DefaultMaxBatchBytes}}
+	files, err := s.logFiles()
+	if err != nil {
+		return Unsynced{}, err
+	}
+	var text strings.Builder
+	for _, file := range files {
+		info, errStat := os.Stat(file.path)
+		if errors.Is(errStat, os.ErrNotExist) || (errStat == nil && info.ModTime().Before(since)) {
+			continue
+		}
+		if errStat != nil {
+			return Unsynced{}, fmt.Errorf("logsync: stat log: %w", errStat)
+		}
+		data, errRead := os.ReadFile(file.path)
+		if errRead != nil && !errors.Is(errRead, os.ErrNotExist) {
+			return Unsynced{}, fmt.Errorf("logsync: read log: %w", errRead)
+		}
+		// An unfinished last line is still being written.
+		text.Write(data[:bytes.LastIndexByte(data, '\n')+1])
+	}
+	return Unsynced{At: time.Unix(0, 0), Batches: map[string]bool{}, Text: text.String()}, nil
+}
+
 // Run flushes on every tick until ctx ends, then makes one bounded final attempt. A failed flush is logged and retried on the next tick.
 func (s *Syncer) Run(ctx context.Context, ticks <-chan time.Time) {
 	for {

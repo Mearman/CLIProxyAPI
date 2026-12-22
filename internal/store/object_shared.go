@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/minio/minio-go/v7"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/fleet"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/sharedstate"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
@@ -43,12 +44,16 @@ func (s *ObjectTokenStore) GetShared(ctx context.Context, key string) ([]byte, e
 
 // ListShared returns every object whose key starts with prefix, with keys relative to the store prefix.
 func (s *ObjectTokenStore) ListShared(ctx context.Context, prefix string) ([]sharedstate.Object, error) {
+	return s.listShared(ctx, minio.ListObjectsOptions{Prefix: s.prefixedKey(prefix), Recursive: true})
+}
+
+func (s *ObjectTokenStore) listShared(ctx context.Context, options minio.ListObjectsOptions) ([]sharedstate.Object, error) {
 	if s.client == nil {
 		return nil, fmt.Errorf("object store: client not configured")
 	}
 	root := s.prefixedKey("")
 	var out []sharedstate.Object
-	for object := range s.client.ListObjects(ctx, s.cfg.Bucket, minio.ListObjectsOptions{Prefix: s.prefixedKey(prefix), Recursive: true}) {
+	for object := range s.client.ListObjects(ctx, s.cfg.Bucket, options) {
 		if object.Err != nil {
 			return nil, fmt.Errorf("object store: list objects: %w", object.Err)
 		}
@@ -89,4 +94,32 @@ func (s *ObjectTokenStore) SessionRouter() *cliproxyauth.SessionRouter {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.sessionRouter
+}
+
+// ListSharedAfter returns the objects whose key starts with prefix and sorts after startAfter, with keys relative to the store prefix.
+func (s *ObjectTokenStore) ListSharedAfter(ctx context.Context, prefix, startAfter string) ([]sharedstate.Object, error) {
+	return s.listShared(ctx, minio.ListObjectsOptions{Prefix: s.prefixedKey(prefix), Recursive: true, StartAfter: s.prefixedKey(startAfter)})
+}
+
+// ListSharedDirs returns the names of the groups directly under prefix, which must end in "/".
+func (s *ObjectTokenStore) ListSharedDirs(ctx context.Context, prefix string) ([]string, error) {
+	objects, err := s.listShared(ctx, minio.ListObjectsOptions{Prefix: s.prefixedKey(prefix)})
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, object := range objects {
+		if name, isDir := strings.CutSuffix(strings.TrimPrefix(object.Key, prefix), "/"); isDir {
+			out = append(out, name)
+		}
+	}
+	return out, nil
+}
+
+// Fleet returns the sources of this instance's live fleet telemetry.
+func (s *ObjectTokenStore) Fleet() *fleet.Local { return &s.fleetLocal }
+
+// BindInFlightSource supplies the service's count of executing requests to the fleet telemetry.
+func (s *ObjectTokenStore) BindInFlightSource(snapshot func() cliproxyauth.InFlightSnapshot) {
+	s.fleetLocal.BindInFlight(snapshot)
 }

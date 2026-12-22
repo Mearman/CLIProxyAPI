@@ -36,6 +36,7 @@ func startUsageSync(cfg *config.Config, objectStore *store.ObjectTokenStore) fun
 		log.Warnf("usage sync disabled: %v", err)
 		return noop
 	}
+	objectStore.Fleet().SetUsage(syncer.Unsynced)
 	coreusage.RegisterNamedPlugin("usage-sync", syncer)
 
 	ctx, cancel := context.WithCancel(context.Background())

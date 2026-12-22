@@ -47,6 +47,10 @@ func (s *Server) registerManagementV8Routes() {
 	v8.POST("/models/refresh", s.mgmt.RefreshModelDefinitions)
 	v8.GET("/models/status", s.mgmt.GetModelCatalogStatus)
 
+	v8.GET("/fleet/instances", s.mgmt.GetFleetInstances)
+	v8.GET("/fleet/activity", s.mgmt.GetFleetActivity)
+	v8.GET("/fleet/logs", s.mgmt.GetFleetLogs)
+
 	v8.GET("/observability/logs", s.mgmt.GetLogs)
 	v8.DELETE("/observability/logs", s.mgmt.DeleteLogs)
 	v8.GET("/observability/logs/errors", s.mgmt.GetRequestErrorLogs)

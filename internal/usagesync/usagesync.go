@@ -242,6 +242,60 @@ func (s *Syncer) Flush(ctx context.Context) error {
 	return nil
 }
 
+// Unsynced is the usage held locally that the store may not have yet.
+type Unsynced struct {
+	// At is when the local state was read. A batch sealed after it may hold records listed in Records.
+	At time.Time
+	// Batches names the sealed batches whose records are in Records, without directory or suffix.
+	Batches map[string]bool
+	Records []Record
+}
+
+// Unsynced reads the journal and the batches awaiting upload. A reader that lists the store afterwards counts every record exactly once by skipping this host's objects that are named in Batches or were sealed after At.
+func (s *Syncer) Unsynced() (Unsynced, error) {
+	// Holding mu stops the journal being sealed while the two are read.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := Unsynced{At: s.cfg.Now(), Batches: map[string]bool{}}
+	add := func(path string) (bool, error) {
+		data, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("usagesync: read unsynced usage: %w", err)
+		}
+		records, err := Decode(data)
+		if err != nil {
+			return false, err
+		}
+		out.Records = append(out.Records, records...)
+		return true, nil
+	}
+	if _, err := add(filepath.Join(s.cfg.Dir, currentName)); err != nil {
+		return Unsynced{}, err
+	}
+	dir := filepath.Join(s.cfg.Dir, pendingDir)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return Unsynced{}, fmt.Errorf("usagesync: list batches: %w", err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), batchSuffix) {
+			continue
+		}
+		// A batch gone by now was uploaded, so the listing will show it.
+		present, errAdd := add(filepath.Join(dir, entry.Name()))
+		if errAdd != nil {
+			return Unsynced{}, errAdd
+		}
+		if present {
+			out.Batches[strings.TrimSuffix(entry.Name(), batchSuffix)] = true
+		}
+	}
+	return out, nil
+}
+
 // Run flushes on every tick until ctx ends, then makes one bounded final attempt. A failed flush is logged and retried on the next tick.
 func (s *Syncer) Run(ctx context.Context, ticks <-chan time.Time) {
 	for {
