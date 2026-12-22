@@ -29,7 +29,7 @@ const (
 	// HeartbeatInterval is the longest an instance leaves its health record unwritten while nothing in it changes, so a reader can tell a running instance that served no request from one that stopped.
 	HeartbeatInterval = 5 * time.Minute
 
-	healthFormat = 5
+	healthFormat = 6
 )
 
 // HealthConfig configures a HealthStore.
@@ -50,6 +50,14 @@ type HealthConfig struct {
 	Catalogs func() map[string]registry.CatalogState
 	// UnknownModels supplies the requests refused for their model; nil leaves them out of the record.
 	UnknownModels func(now time.Time) registry.UnknownModels
+	// InFlight supplies the requests executing now; nil, or a nil result, leaves them out of the record.
+	InFlight func() *InFlight
+}
+
+// InFlight counts the requests an instance is executing.
+type InFlight struct {
+	Total      int64            `json:"total"`
+	ByProvider map[string]int64 `json:"by_provider"`
 }
 
 // Health is the small record each instance keeps about itself in the shared store, so the state of every instance can be read without reaching it.
@@ -80,6 +88,10 @@ type Health struct {
 	RecentUnknownModelRefusals int        `json:"recent_unknown_model_refusals"`
 	LastUnknownModel           string     `json:"last_unknown_model,omitempty"`
 	LastUnknownModelAt         *time.Time `json:"last_unknown_model_at,omitempty"`
+	// InFlight is the count at the time of writing. Absent from records written before format 6.
+	InFlight *InFlight `json:"in_flight,omitempty"`
+	// UTCOffsetSeconds is the offset from UTC of the zone this instance writes its log timestamps in. Absent from records written before format 6.
+	UTCOffsetSeconds *int `json:"utc_offset_seconds,omitempty"`
 }
 
 // HealthStore keeps this instance's health record in memory and uploads it when it changes, and at least once per HeartbeatInterval while it does not. It is both a usage plugin, which notes finished requests, and a logrus hook, which notes error lines. Both only update memory: the store is contacted by Sync alone, from a background loop, so a request never waits on it.
@@ -173,11 +185,8 @@ func trimBytes(text string, limit int) string {
 
 func healthKey(host string) string { return path.Join(HealthKeyPrefix, host+snapshotSuffix) }
 
-// Sync uploads the record when its content differs from the one last stored, or when HeartbeatInterval has passed since the last write. Every write carries its own time as the heartbeat. A failed upload leaves the newest record pending for the next call.
-func (h *HealthStore) Sync(ctx context.Context) error {
-	h.syncMu.Lock()
-	defer h.syncMu.Unlock()
-
+// Snapshot is the record as this instance would write it now, without a heartbeat time. It never contacts the store.
+func (h *HealthStore) Snapshot() Health {
 	h.mu.Lock()
 	record := h.health
 	h.mu.Unlock()
@@ -195,6 +204,20 @@ func (h *HealthStore) Sync(ctx context.Context) error {
 			record.RecentUnknownModelRefusals, record.LastUnknownModel, record.LastUnknownModelAt = refused.Count, trimBytes(refused.Model, MaxErrorBytes), &refused.At
 		}
 	}
+	if h.cfg.InFlight != nil {
+		record.InFlight = h.cfg.InFlight()
+	}
+	_, offset := h.cfg.Now().Zone()
+	record.UTCOffsetSeconds = &offset
+	return record
+}
+
+// Sync uploads the record when its content differs from the one last stored, or when HeartbeatInterval has passed since the last write. Every write carries its own time as the heartbeat. A failed upload leaves the newest record pending for the next call.
+func (h *HealthStore) Sync(ctx context.Context) error {
+	h.syncMu.Lock()
+	defer h.syncMu.Unlock()
+
+	record := h.Snapshot()
 	content, err := json.Marshal(record)
 	if err != nil {
 		return fmt.Errorf("sharedstate: encode health record: %w", err)

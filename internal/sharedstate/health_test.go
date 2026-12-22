@@ -258,8 +258,8 @@ func TestEveryWriteCarriesTheHeartbeatTimeAndTheLongestGapToTheNext(t *testing.T
 	s := f.store("host-a")
 	f.sync(s)
 	got := f.stored("host-a")
-	if got.Version != 5 {
-		t.Fatalf("record version = %d, want 5", got.Version)
+	if got.Version != 6 {
+		t.Fatalf("record version = %d, want 6", got.Version)
 	}
 	if got.HeartbeatAt == nil || !got.HeartbeatAt.Equal(f.clock) {
 		t.Fatalf("heartbeat = %v, want the time of the write %v", got.HeartbeatAt, f.clock)
@@ -408,8 +408,8 @@ func TestTheRecordCarriesTheSessionRoutingCounts(t *testing.T) {
 		t.Fatalf("Sync() error = %v", err)
 	}
 	got := f.stored("host-a")
-	if got.Version != 5 || got.RoutedSessions != 1 || got.UnroutedSessions != 2 || got.UnservedSessions != 1 {
-		t.Fatalf("record = version %d, routed %d, unrouted %d, unserved %d; want 5, 1, 2, 1", got.Version, got.RoutedSessions, got.UnroutedSessions, got.UnservedSessions)
+	if got.Version != 6 || got.RoutedSessions != 1 || got.UnroutedSessions != 2 || got.UnservedSessions != 1 {
+		t.Fatalf("record = version %d, routed %d, unrouted %d, unserved %d; want 6, 1, 2, 1", got.Version, got.RoutedSessions, got.UnroutedSessions, got.UnservedSessions)
 	}
 	// A new count is a change, written at once.
 	router.Note("s5", cliproxyauth.SessionRouteUnrouted)
@@ -419,5 +419,19 @@ func TestTheRecordCarriesTheSessionRoutingCounts(t *testing.T) {
 	}
 	if got = f.stored("host-a"); got.UnroutedSessions != 3 {
 		t.Fatalf("unrouted after a new session = %d, want 3", got.UnroutedSessions)
+	}
+}
+
+func TestTheSnapshotCarriesInFlightCountsAndTheZoneOffset(t *testing.T) {
+	health, err := NewHealthStore(HealthConfig{Host: "h", Remote: newFakeRemote(), SyncInterval: time.Second,
+		Now:      func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.FixedZone("x", 3600)) },
+		InFlight: func() *InFlight { return &InFlight{Total: 2, ByProvider: map[string]int64{"claude": 2}} },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := health.Snapshot()
+	if got.InFlight == nil || got.InFlight.Total != 2 || got.UTCOffsetSeconds == nil || *got.UTCOffsetSeconds != 3600 {
+		t.Fatalf("snapshot = %+v", got)
 	}
 }
