@@ -26,6 +26,7 @@ type memoryStore struct {
 	mu      sync.Mutex
 	objects map[string][]byte
 	lists   int
+	logGets int
 	// failGet and failList make that many reads fail.
 	failGet  int
 	failList int
@@ -52,6 +53,9 @@ func (m *memoryStore) PutLogBatch(_ context.Context, key string, data []byte) er
 func (m *memoryStore) GetShared(_ context.Context, key string) ([]byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if strings.HasPrefix(key, "logs/") {
+		m.logGets++
+	}
 	if m.failGet > 0 && strings.HasPrefix(key, "logs/") {
 		m.failGet--
 		return nil, errors.New("unavailable")
@@ -390,7 +394,11 @@ func TestLogsReadABoundedNumberOfBatchesPerRequest(t *testing.T) {
 	var got []string
 	query := LogQuery{Host: "peer", Window: 3 * time.Hour, Filter: "needle"}
 	for requests := 1; ; requests++ {
+		before := store.logGets
 		page := f.query(t, service, query)
+		if read := store.logGets - before; read > service.maxBatches+fetchParallel {
+			t.Fatalf("one request fetched %d batches", read)
+		}
 		got = append(got, messages(page)...)
 		if !page.HasMore {
 			break
@@ -419,4 +427,50 @@ func TestLogsRefuseImpossibleCursorsAndIgnoreQuotedFutureHeaders(t *testing.T) {
 	}
 	f.write(t, localLine(testNow.Add(-time.Second), "real"))
 	expect(t, messages(f.query(t, service, LogQuery{After: page.NextCursor})), "self:real")
+}
+
+// A zone read wrongly, as after a change of summer time, moves lines past their batch's sealing. They are clamped, not lost.
+func TestLogsKeepLinesStampedAfterTheirBatchWasSealed(t *testing.T) {
+	store := newMemoryStore()
+	store.put("health/peer.json", []byte(`{"version":6,"utc_offset_seconds":0}`))
+	sealed := testNow.Add(-10 * time.Minute)
+	ahead := sealed.Add(time.Hour)
+	putLog(t, store, "peer", sealed, logLine(ahead.Add(-time.Second), "one")+logLine(ahead, "two"))
+	at := &clock{testNow}
+	service := newService(store, nil, at)
+	f := logFixture{}
+	first := f.query(t, service, LogQuery{Host: "peer", Limit: 1})
+	putLog(t, store, "peer", testNow, logLine(testNow.Add(time.Hour), "three"))
+	at.now = at.now.Add(time.Minute)
+	rest := f.query(t, service, LogQuery{Host: "peer", After: first.NextCursor})
+	expect(t, append(messages(first), messages(rest)...), "peer:one", "peer:two", "peer:three")
+}
+
+func TestLogsIgnoreAnImpossibleZoneOffset(t *testing.T) {
+	store := newMemoryStore()
+	store.put("health/peer.json", []byte(`{"version":6,"utc_offset_seconds":999999999}`))
+	at := testNow.Add(-time.Minute)
+	putLog(t, store, "peer", testNow, logLine(at.In(time.Local), "kept"))
+	page := logFixture{}.query(t, newService(store, nil, &clock{testNow}), LogQuery{Host: "peer"})
+	if len(page.Entries) != 1 || !page.Entries[0].Timestamp.Equal(at) {
+		t.Fatalf("entries = %+v", page.Entries)
+	}
+}
+
+// A second spread over several batches is resumed from the first of them.
+func TestLogsPageThroughASecondSpanningBatches(t *testing.T) {
+	store := newMemoryStore()
+	second := testNow.Add(-time.Minute)
+	for i, message := range []string{"a", "b", "c", "d"} {
+		putLog(t, store, "peer", testNow.Add(time.Duration(i)*time.Millisecond), logLine(second.In(time.Local), message))
+	}
+	service := newService(store, nil, &clock{testNow.Add(time.Second)})
+	query := LogQuery{Host: "peer", Limit: 1}
+	var got []string
+	for range 4 {
+		page := logFixture{}.query(t, service, query)
+		got = append(got, messages(page)...)
+		query.After = page.NextCursor
+	}
+	expect(t, got, "peer:a", "peer:b", "peer:c", "peer:d")
 }

@@ -1,6 +1,8 @@
 package logsync
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -414,5 +416,19 @@ func TestReadLocalReturnsCompleteRecentLines(t *testing.T) {
 	got, err := ReadLocal(dir, time.Now().Add(-time.Hour))
 	if err != nil || got.Text != "done\n" {
 		t.Fatalf("text = %q, %v", got.Text, err)
+	}
+}
+
+func TestDecodeRefusesABatchThatExpandsTooFar(t *testing.T) {
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(make([]byte, maxDecodedBytes+1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Decode(buf.Bytes()); err == nil {
+		t.Fatal("Decode() error = nil")
 	}
 }

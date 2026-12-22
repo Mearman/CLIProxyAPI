@@ -144,12 +144,17 @@ type logParser struct {
 	entries []rawEntry
 }
 
-// add parses text. A header later than latest cannot have been written by then, so it is text quoted in a message and continues the entry before it.
-func (p *logParser) add(text string, live bool, after string, latest time.Time) {
+// add parses text. No line can have been written after latest. With clamp, a later header is moved back to latest: it comes from another instance, whose zone or clock may be read wrongly, for one across a change of summer time. Without clamp the header is text quoted in a message, which continues the entry before it.
+func (p *logParser) add(text string, live bool, after string, latest time.Time, clamp bool) {
 	for _, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
 		line = strings.TrimSuffix(line, "\r")
 		if match := logHeader.FindStringSubmatch(line); match != nil {
-			if at, err := time.ParseInLocation(logTimeLayout, match[1], p.zone); err == nil && !at.After(latest) {
+			at, err := time.ParseInLocation(logTimeLayout, match[1], p.zone)
+			if err == nil && clamp && at.After(latest) {
+				// Positions count in whole seconds.
+				at = latest.Truncate(time.Second)
+			}
+			if err == nil && !at.After(latest) {
 				p.entries = append(p.entries, rawEntry{at: at.UTC(), level: match[2], lines: []string{line}, live: live, after: after})
 				continue
 			}
@@ -182,12 +187,14 @@ type hostRead struct {
 func selectEntries(host string, raw []rawEntry, since time.Time, position logPosition, filter string, limit int) []hostEntry {
 	var out []hostEntry
 	ordinal := 0
+	// after is that of the first entry of the current second, where a position within it must resume.
+	after := ""
 	for i := range raw {
 		entry := &raw[i]
 		if i > 0 && entry.at.Equal(raw[i-1].at) {
 			ordinal++
 		} else {
-			ordinal = 0
+			ordinal, after = 0, entry.after
 		}
 		second := entry.at.Unix()
 		if entry.at.Before(since) || second < position.At || (second == position.At && ordinal < position.Count) {
@@ -201,7 +208,7 @@ func selectEntries(host string, raw []rawEntry, since time.Time, position logPos
 		if entry.live {
 			source = SourceLive
 		}
-		out = append(out, hostEntry{LogEntry: LogEntry{Host: host, Timestamp: entry.at, Level: entry.level, Line: line, Source: source}, ordinal: ordinal, after: entry.after})
+		out = append(out, hostEntry{LogEntry: LogEntry{Host: host, Timestamp: entry.at, Level: entry.level, Line: line, Source: source}, ordinal: ordinal, after: after})
 		if len(out) == limit {
 			break
 		}
@@ -268,13 +275,17 @@ scan:
 				undecodable, errDecoded = undecodable+1, errDecode
 				continue
 			}
-			latest := read.latest
-			if sealed, errParse := strconv.ParseInt(strings.Split(name, "-")[0], 10, 64); errParse == nil {
-				if bound := time.Unix(0, sealed).Add(latest.Sub(s.cfg.Now())); bound.Before(latest) {
-					latest = bound
+			latest, own := read.latest, read.host == s.cfg.Host
+			if nanos, errParse := strconv.ParseInt(strings.Split(name, "-")[0], 10, 64); errParse == nil {
+				sealed := time.Unix(0, nanos)
+				if own {
+					sealed = sealed.Add(clockSkew)
+				}
+				if sealed.Before(latest) {
+					latest = sealed
 				}
 			}
-			parser.add(text, false, previous, latest)
+			parser.add(text, false, previous, latest, !own)
 			previous = name
 			count, size = count+1, size+len(text)
 			more := start+i+1 < len(objects)
@@ -300,7 +311,7 @@ scan:
 	}
 	// The local text follows the stored batches, so it is only read once they all have been.
 	if local.Text != "" && !broken && !truncated {
-		parser.add(local.Text, true, "", read.latest)
+		parser.add(local.Text, true, "", read.latest, false)
 		truncated = local.Truncated
 	}
 	out := finish(read.host, parser.entries, read.since, read.position, read.filter, read.limit+1, truncated)
