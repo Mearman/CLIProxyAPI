@@ -27,10 +27,13 @@ const (
 	// handshake, with the protocol and client metadata carried in params._meta of every request. Team
 	// organisations are served only this revision and answer the stateful handshake with a bare 404.
 	artifactsProtocol = "2026-07-28"
+	// artifactsClientVersion is the Claude Code release the proxy declares to the Artifacts server, the one
+	// captured from a real client.
+	artifactsClientVersion = "2.1.354"
 	// artifactsUserAgent is the Claude Code user agent the Artifacts server expects. Team organisations
 	// answer a bare 404 to any other agent and to claude-code releases older than 2.1.334 (checked by
-	// bisecting versions against a Team login); the version below is the one captured from a real client.
-	artifactsUserAgent = "claude-code/2.1.354 (sdk-cli)"
+	// bisecting versions against a Team login).
+	artifactsUserAgent = "claude-code/" + artifactsClientVersion + " (sdk-cli)"
 )
 
 type connector struct {
@@ -153,6 +156,9 @@ func (s *session) request(ctx context.Context, client *http.Client, token, metho
 	if s.endpoint == artifactsURL {
 		req.Header.Set("Anthropic-Beta", "oauth-2025-04-20")
 		req.Header.Set("User-Agent", artifactsUserAgent)
+		// Content written from outside the organisation is refused with a 403 unless this header declares a
+		// release of 2.1.273 or later; the server does not read the version from the user agent for this.
+		req.Header.Set("X-Frame-Client-Version", artifactsClientVersion)
 		req.Header.Set("Mcp-Method", method)
 		if method == "tools/call" {
 			if fields, ok := params.(map[string]any); ok {

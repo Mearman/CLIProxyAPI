@@ -62,6 +62,11 @@ func teamGate(t *testing.T) roundTrip {
 			if r.Header.Get("Mcp-Name") != call.Params.Name {
 				t.Error("Artifact call omitted the MCP tool name")
 			}
+			// Content written from outside the organisation is served only to a client that declares a
+			// release able to open it, in x-frame-client-version; the user agent does not count.
+			if r.Header.Get("X-Frame-Client-Version") != "2.1.354" {
+				return reply(http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":[{"type":"text","text":"HTTP 403: content written from outside your organization"}]}}`), nil
+			}
 			return reply(http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"served"}]}}`), nil
 		}
 		return reply(http.StatusBadRequest, ""), nil
