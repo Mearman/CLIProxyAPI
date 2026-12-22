@@ -205,6 +205,12 @@ access:
 #     credential-id: "stored-personal-auth-id"
 #     subject: "personal-account-uuid"
 #     organization: "personal-organization-uuid"
+# Restrict the credentials with a given prefix to named client keys (access.prefix-client-keys in the v8
+# layout). Other keys are told the prefixed model does not exist, and no unprefixed request of theirs reaches
+# those credentials. A prefix not listed is open to every key. Model lists still show the names.
+# prefix-client-keys:
+#   novus:
+#     - "your-api-key-2"
 # oauth-capability-grants:
 #   - client-key: "your-api-key-1"
 #     accounts:

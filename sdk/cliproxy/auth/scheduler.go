@@ -43,6 +43,8 @@ type scheduledGenerationMeta struct {
 
 // authScheduler keeps the incremental provider/model scheduling state used by Manager.
 type authScheduler struct {
+	// eligibilityFor adds the owning manager's restrictions to a request's eligibility; nil leaves it unrestricted.
+	eligibilityFor      func(context.Context, cliproxyexecutor.Options) authSelectionEligibility
 	mu                  sync.Mutex
 	strategy            schedulerStrategy
 	weightedSelector    *WeightedRoundRobinSelector
@@ -157,6 +159,13 @@ func restoreReadyViewCursors(view *readyView, state readyViewCursorState) {
 	}
 	view.weightedState.current = current
 	view.weightedState.weights = weights
+}
+
+func (s *authScheduler) selectionEligibility(ctx context.Context, opts cliproxyexecutor.Options) authSelectionEligibility {
+	if s.eligibilityFor != nil {
+		return s.eligibilityFor(ctx, opts)
+	}
+	return authSelectionEligibilityForRequest(ctx, opts)
 }
 
 // newAuthScheduler constructs an empty scheduler configured for the supplied selector strategy.
@@ -476,7 +485,7 @@ func (s *authScheduler) pickSingleWithStrategy(ctx context.Context, provider, mo
 	providerKey := canonicalSchedulingProvider(provider)
 	modelKey := canonicalModelLookupKey(model)
 	pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
-	eligibility := authSelectionEligibilityForRequest(ctx, opts)
+	eligibility := s.selectionEligibility(ctx, opts)
 	preferWebsocket := cliproxyexecutor.DownstreamWebsocket(ctx) && providerPrefersWebsocketTransport(providerKey) && pinnedAuthID == ""
 
 	s.mu.Lock()
@@ -574,7 +583,7 @@ func (s *authScheduler) pickMixedWithStrategy(ctx context.Context, providers []s
 		return picked, providerKey, nil
 	}
 	pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
-	eligibility := authSelectionEligibilityForRequest(ctx, opts)
+	eligibility := s.selectionEligibility(ctx, opts)
 	modelKey := canonicalModelLookupKey(model)
 
 	s.mu.Lock()

@@ -590,7 +590,7 @@ func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxye
 		}
 		lastErr = keepPreferredCandidateError(lastErr, errExec)
 		if upstreamAttempted && m.isCodexAttemptFailure(errExec, roundAttempted) {
-			eligibility := authSelectionEligibilityForRequest(ctx, opts)
+			eligibility := m.selectionEligibility(ctx, opts)
 			pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
 			if _, okContinuity := m.canRunCodexContinuity(ctx, normalized); okContinuity &&
 				isPositiveQuotaRejectionError(errExec) {
@@ -944,7 +944,7 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 			lastErr = keepPreferredCandidateError(lastErr, errStream)
 		}
 		if upstreamAttempted && m.isCodexAttemptFailure(errStream, roundAttempted) {
-			eligibility := authSelectionEligibilityForRequest(ctx, opts)
+			eligibility := m.selectionEligibility(ctx, opts)
 			pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
 			if _, okContinuity := m.canRunCodexContinuity(ctx, normalized); okContinuity &&
 				isPositiveQuotaRejectionError(errStream) {
@@ -2847,7 +2847,7 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 		}
 
 		if homeMode {
-			if eligibility := authSelectionEligibilityForRequest(ctx, opts); eligibility.disallowsForImageGeneration(auth) {
+			if eligibility := m.selectionEligibility(ctx, opts); eligibility.disallowsForImageGeneration(auth) {
 				homeExcludedAuthIDs[auth.ID] = struct{}{}
 				tried[auth.ID] = struct{}{}
 				if selection != nil {

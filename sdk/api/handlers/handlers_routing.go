@@ -323,6 +323,10 @@ func (h *BaseAPIHandler) providersForExecution(modelName, originalRequestedModel
 		return []string{routeDecision.Provider}, normalizedModel, nil
 	}
 	providers, model, errMsg := h.getRequestDetailsWithOptions(modelName, allowImageModel, execOptions.AllowSpeechModel)
+	// A client that may not use a prefix is told the model does not exist. This is not counted as an unknown-model refusal, which reports a host that lacks a model.
+	if errMsg == nil && len(requestContexts) > 0 && h != nil && h.AuthManager != nil && !h.AuthManager.ClientMayUseModel(requestContexts[0], model) {
+		return nil, "", unknownModelError(modelName)
+	}
 	if len(requestContexts) > 0 && h != nil && h.AuthManager != nil && errMsg != nil && errMsg.StatusCode == http.StatusBadRequest && len(RegisteredModelProviders(modelName, thinking.ParseSuffix(modelName).ModelName)) == 0 {
 		h.AuthManager.EnsureLazyAntigravityCatalog(requestContexts[0], modelName)
 		return h.getRequestDetailsWithOptions(modelName, allowImageModel, execOptions.AllowSpeechModel)
@@ -371,27 +375,23 @@ func (h *BaseAPIHandler) getRequestDetailsWithOptions(modelName string, allowIma
 
 	if len(providers) == 0 {
 		registry.UnknownModelRefusals.Note(modelName, time.Now())
-		// The client asked for a model this proxy cannot route. Report it as a request
-		// error so streaming clients receive an actionable message instead of a
-		// gateway failure they would keep retrying. 400 is used rather than 404 to keep
-		// it distinguishable from an unregistered HTTP route.
-		// The model name is client supplied, so it is inserted through sjson rather
-		// than formatted into the JSON literal: an unescaped quote would otherwise
-		// corrupt the body or let the caller overwrite the error code.
-		body := `{"error":{"message":"","type":"invalid_request_error","code":"model_not_found","param":"model"}}`
-		body, errSet := ojson.Set(body, "error.message", "unknown provider for model "+modelName)
-		if errSet != nil {
-			body = `{"error":{"message":"unknown provider for model","type":"invalid_request_error","code":"model_not_found","param":"model"}}`
-		}
-		return nil, "", &interfaces.ErrorMessage{
-			StatusCode: http.StatusBadRequest,
-			Error:      errors.New(body),
-		}
+		return nil, "", unknownModelError(modelName)
 	}
 
 	// The thinking suffix is preserved in the model name itself, so no
 	// metadata-based configuration passing is needed.
 	return providers, resolvedModelName, nil
+}
+
+// unknownModelError reports a model this proxy cannot route as a request error, so streaming clients receive an actionable message instead of a gateway failure they would keep retrying. 400 is used rather than 404 to keep it distinguishable from an unregistered HTTP route.
+func unknownModelError(modelName string) *interfaces.ErrorMessage {
+	// The model name is client supplied, so it is inserted through ojson rather than formatted into the JSON literal: an unescaped quote would otherwise corrupt the body or let the caller overwrite the error code.
+	body := `{"error":{"message":"","type":"invalid_request_error","code":"model_not_found","param":"model"}}`
+	body, errSet := ojson.Set(body, "error.message", "unknown provider for model "+modelName)
+	if errSet != nil {
+		body = `{"error":{"message":"unknown provider for model","type":"invalid_request_error","code":"model_not_found","param":"model"}}`
+	}
+	return &interfaces.ErrorMessage{StatusCode: http.StatusBadRequest, Error: errors.New(body)}
 }
 
 // RegisteredModelProviders resolves a model and its suffix-free base against
