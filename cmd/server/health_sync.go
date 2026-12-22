@@ -30,7 +30,7 @@ func startHealthSync(cfg *config.Config, objectStore *store.ObjectTokenStore, ro
 		return noop
 	}
 	interval := time.Duration(cfg.HealthSyncIntervalSeconds) * time.Second
-	health, err := sharedstate.NewHealthStore(sharedstate.HealthConfig{Host: host, BinaryVersion: buildinfo.Version, Remote: objectStore, SyncInterval: interval, Router: router, Catalogs: registry.ModelCatalogStates})
+	health, err := sharedstate.NewHealthStore(sharedstate.HealthConfig{Host: host, BinaryVersion: buildinfo.Version, Remote: objectStore, SyncInterval: interval, Router: router, Catalogs: registry.ModelCatalogStates, UnknownModels: registry.UnknownModelRefusals.Recent})
 	if err != nil {
 		log.Warnf("health sync disabled: %v", err)
 		return noop

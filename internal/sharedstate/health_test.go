@@ -258,8 +258,8 @@ func TestEveryWriteCarriesTheHeartbeatTimeAndTheLongestGapToTheNext(t *testing.T
 	s := f.store("host-a")
 	f.sync(s)
 	got := f.stored("host-a")
-	if got.Version != 4 {
-		t.Fatalf("record version = %d, want 4", got.Version)
+	if got.Version != 5 {
+		t.Fatalf("record version = %d, want 5", got.Version)
 	}
 	if got.HeartbeatAt == nil || !got.HeartbeatAt.Equal(f.clock) {
 		t.Fatalf("heartbeat = %v, want the time of the write %v", got.HeartbeatAt, f.clock)
@@ -358,6 +358,32 @@ func TestTheRecordSaysWhenACatalogIsOnAFallback(t *testing.T) {
 	}
 }
 
+func TestTheRecordCountsRecentUnknownModelRefusalsAndClearsThem(t *testing.T) {
+	f := newHealthFixture(t)
+	var refusals registry.UnknownModelLog
+	s, err := NewHealthStore(HealthConfig{Host: "host-a", Remote: f.remote, SyncInterval: testSyncInterval, Now: func() time.Time { return f.clock }, UnknownModels: refusals.Recent})
+	if err != nil {
+		t.Fatalf("NewHealthStore() error = %v", err)
+	}
+	refusals.Note("older-model", f.clock)
+	f.advance(time.Minute)
+	refusals.Note("new-model", f.clock)
+	f.sync(s)
+	if got := f.stored("host-a"); got.RecentUnknownModelRefusals != 2 || got.LastUnknownModel != "new-model" || got.LastUnknownModelAt == nil || !got.LastUnknownModelAt.Equal(f.clock) {
+		t.Fatalf("record = %+v, want two refusals, the latest new-model", got)
+	}
+	f.advance(registry.UnknownModelWindow - time.Minute)
+	f.sync(s)
+	if got := f.stored("host-a"); got.RecentUnknownModelRefusals != 1 {
+		t.Fatalf("refusals = %d, want only the one still inside the window", got.RecentUnknownModelRefusals)
+	}
+	f.advance(time.Minute)
+	f.sync(s)
+	if got := f.stored("host-a"); got.RecentUnknownModelRefusals != 0 || got.LastUnknownModel != "" || got.LastUnknownModelAt != nil {
+		t.Fatalf("record = %+v, want a recovered host to clear", got)
+	}
+}
+
 func TestNewHealthStoreRefusesANonPositiveSyncInterval(t *testing.T) {
 	f := newHealthFixture(t)
 	for _, interval := range []time.Duration{0, -time.Second} {
@@ -382,8 +408,8 @@ func TestTheRecordCarriesTheSessionRoutingCounts(t *testing.T) {
 		t.Fatalf("Sync() error = %v", err)
 	}
 	got := f.stored("host-a")
-	if got.Version != 4 || got.RoutedSessions != 1 || got.UnroutedSessions != 2 || got.UnservedSessions != 1 {
-		t.Fatalf("record = version %d, routed %d, unrouted %d, unserved %d; want 4, 1, 2, 1", got.Version, got.RoutedSessions, got.UnroutedSessions, got.UnservedSessions)
+	if got.Version != 5 || got.RoutedSessions != 1 || got.UnroutedSessions != 2 || got.UnservedSessions != 1 {
+		t.Fatalf("record = version %d, routed %d, unrouted %d, unserved %d; want 5, 1, 2, 1", got.Version, got.RoutedSessions, got.UnroutedSessions, got.UnservedSessions)
 	}
 	// A new count is a change, written at once.
 	router.Note("s5", cliproxyauth.SessionRouteUnrouted)

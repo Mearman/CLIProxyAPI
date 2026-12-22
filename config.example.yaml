@@ -1697,7 +1697,8 @@ observability:
     # changes, at most once per interval, and at least every five minutes as a heartbeat while it does not, with
     # the time of each write, so a reader can tell a running instance that served no request from one that
     # stopped. Requests never wait on the store. The record also says which model catalogs are being served
-    # from a saved or compiled-in fallback (catalogs_degraded, catalogs).
+    # from a saved or compiled-in fallback (catalogs_degraded, catalogs), and how many requests in the past hour
+    # named a model no provider serves (recent_unknown_model_refusals, last_unknown_model, last_unknown_model_at).
     health-sync-enabled: false
 
     # The shortest time (in seconds) between two uploads of the health record. Default: 60.

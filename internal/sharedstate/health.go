@@ -29,7 +29,7 @@ const (
 	// HeartbeatInterval is the longest an instance leaves its health record unwritten while nothing in it changes, so a reader can tell a running instance that served no request from one that stopped.
 	HeartbeatInterval = 5 * time.Minute
 
-	healthFormat = 4
+	healthFormat = 5
 )
 
 // HealthConfig configures a HealthStore.
@@ -48,6 +48,8 @@ type HealthConfig struct {
 	Router *cliproxyauth.SessionRouter
 	// Catalogs supplies what each model catalog is serving; nil leaves them out of the record.
 	Catalogs func() map[string]registry.CatalogState
+	// UnknownModels supplies the requests refused for their model; nil leaves them out of the record.
+	UnknownModels func(now time.Time) registry.UnknownModels
 }
 
 // Health is the small record each instance keeps about itself in the shared store, so the state of every instance can be read without reaching it.
@@ -74,6 +76,10 @@ type Health struct {
 	// CatalogsDegraded is true while any model catalog is serving a fallback, and Catalogs says which and from where. Absent from records written before format 4.
 	CatalogsDegraded bool                             `json:"catalogs_degraded"`
 	Catalogs         map[string]registry.CatalogState `json:"catalogs,omitempty"`
+	// RecentUnknownModelRefusals counts the requests refused in the past registry.UnknownModelWindow because no provider serves their model. LastUnknownModel and LastUnknownModelAt describe the latest and are omitted when there was none in that window. Absent from records written before format 5.
+	RecentUnknownModelRefusals int        `json:"recent_unknown_model_refusals"`
+	LastUnknownModel           string     `json:"last_unknown_model,omitempty"`
+	LastUnknownModelAt         *time.Time `json:"last_unknown_model_at,omitempty"`
 }
 
 // HealthStore keeps this instance's health record in memory and uploads it when it changes, and at least once per HeartbeatInterval while it does not. It is both a usage plugin, which notes finished requests, and a logrus hook, which notes error lines. Both only update memory: the store is contacted by Sync alone, from a background loop, so a request never waits on it.
@@ -181,6 +187,12 @@ func (h *HealthStore) Sync(ctx context.Context) error {
 		record.Catalogs = h.cfg.Catalogs()
 		for _, state := range record.Catalogs {
 			record.CatalogsDegraded = record.CatalogsDegraded || state.Degraded
+		}
+	}
+	if h.cfg.UnknownModels != nil {
+		if refused := h.cfg.UnknownModels(h.cfg.Now()); refused.Count > 0 {
+			// The name is client supplied, so it is bounded like the last error.
+			record.RecentUnknownModelRefusals, record.LastUnknownModel, record.LastUnknownModelAt = refused.Count, trimBytes(refused.Model, MaxErrorBytes), &refused.At
 		}
 	}
 	content, err := json.Marshal(record)
