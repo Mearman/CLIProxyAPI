@@ -119,9 +119,14 @@ func (g *Gateway) PrepareLocal(ctx context.Context, principal string, payload []
 			names[entry.Name] = true
 		}
 	}
-	if deferred && len(local.targets) > 0 && !hasToolSearch(doc) {
-		// At least one tool must stay loaded, and the model finds the deferred ones through this tool, which the API runs itself.
-		_ = doc.Set("tools.-1", map[string]any{"type": ToolSearchType, "name": ToolSearchName})
+	if deferred && len(local.targets) > 0 {
+		search := searchToolName(doc)
+		if search == "" {
+			// At least one tool must stay loaded, and the model finds the deferred ones through this tool, which the API runs itself.
+			search = ToolSearchName
+			_ = doc.Set("tools.-1", map[string]any{"type": ToolSearchType, "name": ToolSearchName})
+		}
+		announceDeferredTools(doc, search)
 	}
 	if len(local.targets) == 0 {
 		return doc.Bytes(), nil
@@ -129,13 +134,39 @@ func (g *Gateway) PrepareLocal(ctx context.Context, principal string, payload []
 	return doc.Bytes(), local
 }
 
-func hasToolSearch(doc *ojson.Doc) bool {
+// searchToolName returns the name of the API's own tool search tool in the request, or "" when it has none.
+func searchToolName(doc *ojson.Doc) string {
 	for _, entry := range doc.Get("tools").Array() {
 		if strings.HasPrefix(entry.Get("type").String(), "tool_search_tool_") {
-			return true
+			return entry.Get("name").String()
 		}
 	}
-	return false
+	return ""
+}
+
+// announceDeferredTools tells the model that deferred tools exist and which tool finds them. A client such as Claude
+// Code has a ToolSearch of its own that lists only the tools the client knows, so without this the model never looks
+// for the connector tools. The note is the last system block and carries no cache marker, so the cached prefix is
+// unchanged; a request that already carries it is left as it is.
+func announceDeferredTools(doc *ojson.Doc, search string) {
+	note := fmt.Sprintf("Tools from the user's connected claude.ai accounts (mail, calendar, documents, chat, boards, research databases and read-only Artifact tools) are deferred. They are not in ToolSearch, which lists only the client's own tools. To use one, call the %s tool with a few keywords, then call a tool it returns.", search)
+	system := doc.Get("system")
+	var blocks []any
+	switch {
+	case !system.Exists():
+	case system.IsArray():
+		for _, block := range system.Array() {
+			if block.Get("text").String() == note {
+				return
+			}
+		}
+		_ = doc.Set("system.-1", map[string]any{"type": "text", "text": note})
+		return
+	default:
+		blocks = append(blocks, map[string]any{"type": "text", "text": system.String()})
+	}
+	blocks = append(blocks, map[string]any{"type": "text", "text": note})
+	_ = doc.Set("system", blocks)
 }
 
 func (l *LocalTools) Owns(name string) bool {

@@ -19,6 +19,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/mcpgateway"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+	log "github.com/sirupsen/logrus"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -167,6 +168,10 @@ func (g *Gateway) accountTools(ctx context.Context, auth *coreauth.Auth, token s
 	if discoverConnectors {
 		connectors, err = listConnectors(ctx, client, token)
 	}
+	if err != nil {
+		// The error carries the upstream status only, never the token or a response body.
+		log.Warnf("claude connectors: listing the connectors of %s failed: %v", auth.ID, err)
+	}
 	if err != nil && !artifacts {
 		return nil
 	}
@@ -182,6 +187,7 @@ func (g *Gateway) accountTools(ctx context.Context, auth *coreauth.Auth, token s
 		s := connectorSession(connector.ID)
 		tools, errList := s.tools(ctx, client, token)
 		if errList != nil {
+			log.Warnf("claude connectors: listing the tools of connector %s on %s failed: %v", connector.ID, auth.ID, errList)
 			ttl = 30 * time.Second
 			continue
 		}
@@ -194,7 +200,11 @@ func (g *Gateway) accountTools(ctx context.Context, auth *coreauth.Auth, token s
 	}
 	if artifacts {
 		s := session{endpoint: artifactsURL}
-		if entries, errArtifacts := s.tools(ctx, client, token); errArtifacts == nil {
+		entries, errArtifacts := s.tools(ctx, client, token)
+		if errArtifacts != nil {
+			log.Warnf("claude connectors: listing the artifact tools of %s failed: %v", auth.ID, errArtifacts)
+			ttl = 30 * time.Second
+		} else {
 			canUpload := slices.ContainsFunc(entries, func(entry tool) bool {
 				return entry.Name == "authorize_upload" && len(entry.InputSchema) != 0
 			})

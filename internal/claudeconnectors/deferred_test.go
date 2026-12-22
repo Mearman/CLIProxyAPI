@@ -15,8 +15,9 @@ import (
 )
 
 // A grant of every connector on a rich account lists far more tool definitions than a model window holds. The one-word request below is what took the fleet down: it must stay small, and the tools must stay reachable.
-func TestGrantedKeyDefersConnectorToolsInsteadOfFillingTheContext(t *testing.T) {
-	const toolCount = 400
+// newDeferredGateway returns a gateway whose single account offers toolCount large connector tools to the key "allowed", and the names the connector was called with.
+func newDeferredGateway(t *testing.T, toolCount int) (*Gateway, *[]string) {
+	t.Helper()
 	ctx := context.Background()
 	manager := coreauth.NewManager(nil, nil, nil)
 	if _, err := manager.Register(ctx, &coreauth.Auth{ID: "rich", Provider: "claude", Metadata: map[string]any{"access_token": "sk-ant-oat-rich"}}); err != nil {
@@ -62,7 +63,13 @@ func TestGrantedKeyDefersConnectorToolsInsteadOfFillingTheContext(t *testing.T) 
 		}
 		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
 	})
+	return gateway, &called
+}
 
+func TestGrantedKeyDefersConnectorToolsInsteadOfFillingTheContext(t *testing.T) {
+	const toolCount = 400
+	ctx := context.Background()
+	gateway, calledNames := newDeferredGateway(t, toolCount)
 	payload := []byte(`{"model":"claude-sonnet-5-5","max_tokens":16,"messages":[{"role":"user","content":"say ok"}]}`)
 	prepared, local := gateway.PrepareLocal(ctx, "allowed", payload)
 	if local == nil {
@@ -111,7 +118,7 @@ func TestGrantedKeyDefersConnectorToolsInsteadOfFillingTheContext(t *testing.T) 
 	if err != nil || done.Continue == nil || ojson.GetBytes(done.Continue, "messages.2.content.0.content.0.text").String() != "done" {
 		t.Fatalf("a tool found by the API's search did not run in the proxy: %v", err)
 	}
-	if len(called) != 1 || called[0] != "op137" {
+	if called := *calledNames; len(called) != 1 || called[0] != "op137" {
 		t.Fatalf("the connector received %v, want op137", called)
 	}
 	// The search blocks go back to the API unchanged, as the API requires for the next request.
