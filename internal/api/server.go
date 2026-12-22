@@ -37,6 +37,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers/openai"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/net/http2"
 	"gopkg.in/yaml.v3"
@@ -47,6 +48,8 @@ import (
 type Server struct {
 	// claudeConnectors holds the granted Claude accounts, which the interception proxy shares.
 	claudeConnectors *claudeconnectors.Gateway
+	// claudeIntercept is nil unless interception is configured.
+	claudeIntercept *claudeintercept.Proxy
 
 	// engine is the Gin web framework engine instance.
 	engine *gin.Engine
@@ -323,18 +326,32 @@ func (s *Server) withClaudeIntercept(cfg *config.Config, next http.Handler) http
 		log.Errorf("claude intercept is off: %v", err)
 		return next
 	}
-	proxy, err := claudeintercept.New(caDir, s.claudeConnectors, next)
+	proxy, err := claudeintercept.New(caDir, s.claudeConnectors, s.acceptsNativeKey, next)
 	if err != nil {
 		log.Errorf("claude intercept is off: %v", err)
 		return next
 	}
+	s.claudeIntercept = proxy
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodConnect {
+		// Only a proxy's authority-form CONNECT. A CONNECT with a path, such as an HTTP/2 extended CONNECT for a
+		// WebSocket route, belongs to the server's own routes.
+		if r.Method == http.MethodConnect && r.URL.Path == "" && r.ProtoMajor == 1 {
 			proxy.ServeHTTP(w, r)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// acceptsNativeKey reports whether the access check the API routes use accepts key as one of the built-in client keys.
+func (s *Server) acceptsNativeKey(ctx context.Context, key string) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "/v1/messages", nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	result, errAuth := s.accessManager.Authenticate(ctx, req)
+	return errAuth == nil && result != nil && coreusage.IsNativeAccessProvider(result.Provider) && result.Principal == key
 }
 
 func (s *Server) getConfig() *config.Config {
@@ -485,6 +502,9 @@ func (s *Server) Start() error {
 // Returns:
 //   - error: An error if the server fails to stop
 func (s *Server) Stop(ctx context.Context) error {
+	if s.claudeIntercept != nil {
+		s.claudeIntercept.Close()
+	}
 	log.Debug("Stopping API server...")
 
 	if s.keepAliveEnabled {

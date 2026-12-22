@@ -3,6 +3,8 @@ package claudeconnectors
 import (
 	"context"
 	"net/http"
+
+	"github.com/MoeForge/moego/json"
 )
 
 // ToolsHeader lets one client turn off the injection of granted tools into its Messages requests. A client that
@@ -45,25 +47,24 @@ func (g *Gateway) InterceptAccount(principal, alias string) (*InterceptAccount, 
 // AllowsArtifactRead reports whether the account grants reading Artifacts.
 func (a *InterceptAccount) AllowsArtifactRead() bool { return a.grant.allows("claude.artifacts.read") }
 
-// AllowsArtifactUpload reports whether the account grants sending files into an Artifact.
-func (a *InterceptAccount) AllowsArtifactUpload() bool {
-	return a.grant.allows(artifactFilesCreateCapability) || a.grant.allows(artifactFilesUpdateCapability) || a.grant.allows(artifactAssetsUploadCapability)
-}
-
-// AllowsArtifactTool reports whether the grants cover calling the Artifacts server's tool called name: the
-// capability of a write tool, or for any other tool the inspection grant and the server's own read-only hint.
-func (a *InterceptAccount) AllowsArtifactTool(ctx context.Context, name string) bool {
-	if capability := artifactBuiltinCapability(name); capability != "" {
-		return a.grant.allows(capability)
+// CallArtifactTool runs the Artifacts server tool called name for the account, through the same path as an injected
+// tool call: the same grants, argument checks and handling of file uploads. granted is false when the key's grants do
+// not cover the tool on that account.
+func (g *Gateway) CallArtifactTool(ctx context.Context, principal, alias, name string, arguments map[string]json.RawMessage) (json.RawMessage, bool, error) {
+	account, ok := g.InterceptAccount(principal, alias)
+	if !ok {
+		return nil, false, nil
 	}
-	auth, found := a.gateway.manager.GetByID(a.auth)
+	auth, found := g.manager.GetByID(account.auth)
 	if !found {
-		return false
+		return nil, false, nil
 	}
-	for _, entry := range a.gateway.accountTools(ctx, auth, a.Token, true, false) {
-		if entry.upstreamName == name && artifactReadOnlyHint(entry.Annotations) {
-			return a.grant.allows(entry.capability())
+	for _, entry := range g.accountTools(ctx, auth, account.Token, true, false) {
+		if entry.upstreamName != name || !account.grant.allows(entry.capability()) {
+			continue
 		}
+		result, err := g.invoke(ctx, principal, entry.forAlias(alias), arguments)
+		return result, true, err
 	}
-	return false
+	return nil, false, nil
 }
