@@ -162,7 +162,7 @@ func searchToolName(doc *ojson.Doc) string {
 // accounts are the names of the granted accounts. Several accounts offer the same tools, and a search returns only a
 // handful of them, so without the names the model takes the accounts it did not see to be missing.
 func announceDeferredTools(doc *ojson.Doc, search string, accounts []string) {
-	note := fmt.Sprintf("Tools from the user's connected claude.ai accounts (mail, calendar, documents, chat, boards, research databases and read-only Artifact tools) are deferred. They are not in ToolSearch, which lists only the client's own tools. To use one, call the %s tool with a few keywords, then call a tool it returns.", search)
+	note := fmt.Sprintf("Tools from the user's connected claude.ai accounts (mail, calendar, documents, chat, boards, research databases and Artifact tools) are deferred. They are not in ToolSearch, which lists only the client's own tools. To use one, call the %s tool with a few keywords, then call a tool it returns.", search)
 	if len(accounts) > 0 {
 		note += fmt.Sprintf(" The connected accounts are named: %s. Each tool's description starts with the account it acts on, so to use one account's tools put its exact name in the search.", strings.Join(accounts, ", "))
 	}

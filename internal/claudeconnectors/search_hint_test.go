@@ -47,6 +47,10 @@ func TestDeferredConnectorToolsAreAnnouncedToTheModel(t *testing.T) {
 				t.Fatalf("the note must sit after the cached prefix, not inside it: %s", note.Raw)
 			}
 			text := note.Get("text").String()
+			// A key may be granted Artifact writes, so the note must not tell the model the tools only read.
+			if strings.Contains(text, "read-only") {
+				t.Fatalf("the note must not call the Artifact tools read-only: %q", text)
+			}
 			if !strings.Contains(text, ToolSearchName) || !strings.Contains(text, "ToolSearch") {
 				t.Fatalf("the note must name the search tool to use and the one not to: %q", text)
 			}
