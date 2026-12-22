@@ -46,6 +46,8 @@ type ModelInfo struct {
 	SourceModelID string `json:"-"`
 	// MetadataModelID identifies the catalog key used to resolve client metadata.
 	MetadataModelID string `json:"-"`
+	// PrefixOnly marks a route that exists so that a credential is reached only by naming its prefix. Nothing may select it for a request that did not name it.
+	PrefixOnly bool `json:"-"`
 	// OAuthAlias is the configured alias that produced this route, before adding any auth prefix.
 	OAuthAlias string `json:"-"`
 	// OAuthAliasSource is the exact published source of that alias, including any suffix.
@@ -2342,7 +2344,7 @@ func (r *ModelRegistry) GetFirstAvailableModel(handlerType string) (string, erro
 
 	// Find the first model with available clients
 	for _, model := range models {
-		if model.ID == "" {
+		if model.ID == "" || model.PrefixOnly {
 			continue
 		}
 		if count := r.GetModelCount(model.ID); count > 0 {

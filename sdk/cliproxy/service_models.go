@@ -686,6 +686,7 @@ func applyModelPrefixes(models []*ModelInfo, prefix string, forceModelPrefix boo
 		}
 		clone := cloneModelInfoForCatalogRoute(model)
 		clone.ID = prefixedID
+		clone.PrefixOnly = forceModelPrefix
 		if clone.MetadataModelID == "" {
 			clone.MetadataModelID = baseID
 		}
