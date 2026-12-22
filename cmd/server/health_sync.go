@@ -6,6 +6,7 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/buildinfo"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/sharedstate"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/store"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -29,7 +30,7 @@ func startHealthSync(cfg *config.Config, objectStore *store.ObjectTokenStore, ro
 		return noop
 	}
 	interval := time.Duration(cfg.HealthSyncIntervalSeconds) * time.Second
-	health, err := sharedstate.NewHealthStore(sharedstate.HealthConfig{Host: host, BinaryVersion: buildinfo.Version, Remote: objectStore, SyncInterval: interval, Router: router})
+	health, err := sharedstate.NewHealthStore(sharedstate.HealthConfig{Host: host, BinaryVersion: buildinfo.Version, Remote: objectStore, SyncInterval: interval, Router: router, Catalogs: registry.ModelCatalogStates})
 	if err != nil {
 		log.Warnf("health sync disabled: %v", err)
 		return noop

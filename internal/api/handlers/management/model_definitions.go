@@ -60,6 +60,16 @@ func (h *Handler) RefreshModelDefinitions(c *gin.Context) {
 	})
 }
 
+// GetModelCatalogStatus reports what each model catalog is serving and whether any is on a fallback.
+func (h *Handler) GetModelCatalogStatus(c *gin.Context) {
+	states := registry.ModelCatalogStates()
+	degraded := false
+	for _, state := range states {
+		degraded = degraded || state.Degraded
+	}
+	c.JSON(http.StatusOK, gin.H{"catalogs_degraded": degraded, "catalogs": states})
+}
+
 // GetStaticModelDefinitions returns static model metadata for a given channel.
 // Channel is provided via path param (:channel) or query param (?channel=...).
 func (h *Handler) GetStaticModelDefinitions(c *gin.Context) {

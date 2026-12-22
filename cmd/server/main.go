@@ -291,6 +291,7 @@ func run() (exitStatus int) {
 		return "", false
 	}
 	writableBase := util.WritablePath()
+	var catalogCacheRoot string
 
 	if strings.TrimSpace(homeJWT) == "" {
 		if v, ok := lookupEnv("HOME_JWT", "home_jwt"); ok {
@@ -507,6 +508,7 @@ func run() (exitStatus int) {
 			return 1
 		}
 		cfg.AuthDir = pgStoreInst.AuthDir()
+		catalogCacheRoot = pgStoreInst.WorkDir()
 		authSyncer = pgStoreInst
 		log.Infof("postgres-backed token store enabled, workspace path: %s", pgStoreInst.WorkDir())
 	} else if useObjectStore {
@@ -553,6 +555,7 @@ func run() (exitStatus int) {
 			return 1
 		}
 		cfg.AuthDir = objectStoreInst.AuthDir()
+		catalogCacheRoot = objectStoreInst.LocalRoot()
 		authSyncer = objectStoreInst
 		log.Infof("object-backed token store enabled, bucket: %s, prefix: %q", objectStoreBucket, objectStorePrefix)
 	} else if useGitStore {
@@ -576,6 +579,8 @@ func run() (exitStatus int) {
 		}
 		configFilePath = gitStoreInst.ConfigPath()
 		cfg.AuthDir = gitStoreInst.AuthDir()
+		// Beside the repository, not inside it, so the catalogs are never committed.
+		catalogCacheRoot = gitStoreLocalPath
 		log.Infof("git-backed token store enabled, repository path: %s", gitStoreRoot)
 	} else if configPath != "" {
 		configFilePath = configPath
@@ -646,6 +651,16 @@ func run() (exitStatus int) {
 		matches := safemode.ExampleAPIKeys(cfg.APIKeys)
 		log.WithField("api_keys", strings.Join(matches, ",")).Error("unsafe example API key configured; proxy API endpoints disabled until api-keys is updated")
 		serverOptions = append(serverOptions, api.WithExampleAPIKeySafeMode())
+	}
+
+	if catalogCacheRoot == "" {
+		catalogCacheRoot = writableBase
+	}
+	if catalogCacheRoot == "" && configFilePath != "" {
+		catalogCacheRoot = filepath.Dir(configFilePath)
+	}
+	if catalogCacheRoot != "" {
+		registry.SetCatalogCacheDir(filepath.Join(catalogCacheRoot, "catalogs"))
 	}
 
 	// Register the shared token store once so all components use the same persistence backend.

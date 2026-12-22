@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/MoeForge/moego/json"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 	log "github.com/sirupsen/logrus"
@@ -28,7 +29,7 @@ const (
 	// HeartbeatInterval is the longest an instance leaves its health record unwritten while nothing in it changes, so a reader can tell a running instance that served no request from one that stopped.
 	HeartbeatInterval = 5 * time.Minute
 
-	healthFormat = 3
+	healthFormat = 4
 )
 
 // HealthConfig configures a HealthStore.
@@ -45,6 +46,8 @@ type HealthConfig struct {
 	Now func() time.Time
 	// Router is the session router whose counts the record carries; nil leaves them zero.
 	Router *cliproxyauth.SessionRouter
+	// Catalogs supplies what each model catalog is serving; nil leaves them out of the record.
+	Catalogs func() map[string]registry.CatalogState
 }
 
 // Health is the small record each instance keeps about itself in the shared store, so the state of every instance can be read without reaching it.
@@ -68,6 +71,9 @@ type Health struct {
 	RoutedSessions   int64 `json:"routed_sessions"`
 	UnroutedSessions int64 `json:"unrouted_sessions"`
 	UnservedSessions int64 `json:"unserved_sessions"`
+	// CatalogsDegraded is true while any model catalog is serving a fallback, and Catalogs says which and from where. Absent from records written before format 4.
+	CatalogsDegraded bool                             `json:"catalogs_degraded"`
+	Catalogs         map[string]registry.CatalogState `json:"catalogs,omitempty"`
 }
 
 // HealthStore keeps this instance's health record in memory and uploads it when it changes, and at least once per HeartbeatInterval while it does not. It is both a usage plugin, which notes finished requests, and a logrus hook, which notes error lines. Both only update memory: the store is contacted by Sync alone, from a background loop, so a request never waits on it.
@@ -171,6 +177,12 @@ func (h *HealthStore) Sync(ctx context.Context) error {
 	h.mu.Unlock()
 	counts := h.cfg.Router.Counts()
 	record.RoutedSessions, record.UnroutedSessions, record.UnservedSessions = counts.Routed, counts.Unrouted, counts.Unserved
+	if h.cfg.Catalogs != nil {
+		record.Catalogs = h.cfg.Catalogs()
+		for _, state := range record.Catalogs {
+			record.CatalogsDegraded = record.CatalogsDegraded || state.Degraded
+		}
+	}
 	content, err := json.Marshal(record)
 	if err != nil {
 		return fmt.Errorf("sharedstate: encode health record: %w", err)

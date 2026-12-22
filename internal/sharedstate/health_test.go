@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 	log "github.com/sirupsen/logrus"
@@ -257,8 +258,8 @@ func TestEveryWriteCarriesTheHeartbeatTimeAndTheLongestGapToTheNext(t *testing.T
 	s := f.store("host-a")
 	f.sync(s)
 	got := f.stored("host-a")
-	if got.Version != 3 {
-		t.Fatalf("record version = %d, want 3", got.Version)
+	if got.Version != 4 {
+		t.Fatalf("record version = %d, want 4", got.Version)
 	}
 	if got.HeartbeatAt == nil || !got.HeartbeatAt.Equal(f.clock) {
 		t.Fatalf("heartbeat = %v, want the time of the write %v", got.HeartbeatAt, f.clock)
@@ -338,6 +339,25 @@ func TestAFailedRequestIsNotedApartFromTheLastSuccess(t *testing.T) {
 	}
 }
 
+func TestTheRecordSaysWhenACatalogIsOnAFallback(t *testing.T) {
+	f := newHealthFixture(t)
+	states := map[string]registry.CatalogState{"models": {Origin: registry.CatalogOriginEmbedded, Degraded: true}, "codex": {Origin: registry.CatalogOriginFetched}}
+	s, err := NewHealthStore(HealthConfig{Host: "host-a", Remote: f.remote, SyncInterval: testSyncInterval, Now: func() time.Time { return f.clock }, Catalogs: func() map[string]registry.CatalogState { return states }})
+	if err != nil {
+		t.Fatalf("NewHealthStore() error = %v", err)
+	}
+	f.sync(s)
+	f.sync(s)
+	if got := f.stored("host-a"); !got.CatalogsDegraded || got.Catalogs["models"] != states["models"] || f.writes("host-a") != 1 {
+		t.Fatalf("record = %+v after %d writes, want the degraded catalog written once", got, f.writes("host-a"))
+	}
+	states = map[string]registry.CatalogState{"models": {Origin: registry.CatalogOriginFetched}}
+	f.sync(s)
+	if got := f.stored("host-a"); got.CatalogsDegraded || f.writes("host-a") != 2 {
+		t.Fatalf("record = %+v, want the recovery written at once", got)
+	}
+}
+
 func TestNewHealthStoreRefusesANonPositiveSyncInterval(t *testing.T) {
 	f := newHealthFixture(t)
 	for _, interval := range []time.Duration{0, -time.Second} {
@@ -362,8 +382,8 @@ func TestTheRecordCarriesTheSessionRoutingCounts(t *testing.T) {
 		t.Fatalf("Sync() error = %v", err)
 	}
 	got := f.stored("host-a")
-	if got.Version != 3 || got.RoutedSessions != 1 || got.UnroutedSessions != 2 || got.UnservedSessions != 1 {
-		t.Fatalf("record = version %d, routed %d, unrouted %d, unserved %d; want 3, 1, 2, 1", got.Version, got.RoutedSessions, got.UnroutedSessions, got.UnservedSessions)
+	if got.Version != 4 || got.RoutedSessions != 1 || got.UnroutedSessions != 2 || got.UnservedSessions != 1 {
+		t.Fatalf("record = version %d, routed %d, unrouted %d, unserved %d; want 4, 1, 2, 1", got.Version, got.RoutedSessions, got.UnroutedSessions, got.UnservedSessions)
 	}
 	// A new count is a change, written at once.
 	router.Note("s5", cliproxyauth.SessionRouteUnrouted)

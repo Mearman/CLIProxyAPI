@@ -61,6 +61,14 @@ type catalogUpdater struct {
 	fetch           func(context.Context, string) ([]byte, error)
 	fetchWithSource func(context.Context, string) ([]byte, string, error)
 	publish         func([]byte) ([]string, error)
+
+	// name identifies the catalog in logs, status and the cache file name; empty disables caching.
+	name string
+	// origin and fresh describe the published data: where it came from, and whether it was fetched from source.
+	origin string
+	fresh  bool
+	// after supplies the wait between refreshes. Nil means time.After.
+	after func(time.Duration) <-chan time.Time
 }
 
 func (u *catalogUpdater) fetchCatalog(ctx context.Context, source string) ([]byte, string, error) {
@@ -90,6 +98,9 @@ func (u *catalogUpdater) configureWithProxy(ctx context.Context, source, proxyUR
 	}
 	u.generation++
 	u.publishedSeq = 0
+	if u.source != source {
+		u.fresh = false
+	}
 	u.source = source
 	u.proxyURL = proxyKey
 	refreshCtx, cancel := context.WithCancel(ctx)
@@ -99,26 +110,19 @@ func (u *catalogUpdater) configureWithProxy(ctx context.Context, source, proxyUR
 	if source == "disabled" {
 		return
 	}
+	// The saved catalog is published before configure returns, so credentials registered at startup already see it. Callbacks run outside the locks.
+	var restored []string
+	if !u.fresh {
+		restored = u.restoreLocked()
+	}
 	generation := u.generation
 	fetchCtx := refreshCtx
 	if isRemoteCatalogSource(source) {
 		fetchCtx = withCatalogProxyURL(refreshCtx, proxyKey)
 	}
 	go func() {
-		u.refresh(fetchCtx, source, generation)
-		if source == embeddedCatalogSource {
-			return
-		}
-		ticker := time.NewTicker(ModelsRefreshInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-refreshCtx.Done():
-				return
-			case <-ticker.C:
-				u.refresh(fetchCtx, source, generation)
-			}
-		}
+		notifyModelRefresh(restored)
+		u.run(fetchCtx, source, generation)
 	}()
 }
 
@@ -141,7 +145,8 @@ type CatalogRefreshResult struct {
 	ChangedProviders []string                       `json:"changed_providers"`
 }
 
-func (u *catalogUpdater) refresh(ctx context.Context, source string, generation uint64) {
+// refresh fetches and publishes source once, and reports false when it should be retried.
+func (u *catalogUpdater) refresh(ctx context.Context, source string, generation uint64) bool {
 	u.mu.Lock()
 	u.requestSeq++
 	seq := u.requestSeq
@@ -150,25 +155,26 @@ func (u *catalogUpdater) refresh(ctx context.Context, source string, generation 
 	data, _, errFetch := u.fetchCatalog(ctx, source)
 	if errFetch != nil {
 		if ctx.Err() == nil {
-			log.Warn("model catalog refresh failed; keeping last valid catalog")
+			log.Warnf("%s model catalog refresh failed; keeping last valid catalog", u.name)
 		}
-		return
+		return false
 	}
 	u.mu.Lock()
 	if generation != u.generation || seq <= u.publishedSeq || ctx.Err() != nil {
 		u.mu.Unlock()
-		return
+		return true
 	}
-	changed, errPublish := u.publish(data)
+	changed, errPublish := u.publishFetchedLocked(source, data)
 	if errPublish == nil {
 		u.publishedSeq = seq
 	}
 	u.mu.Unlock()
 	if errPublish != nil {
-		log.Warn("model catalog rejected; keeping last valid catalog")
-		return
+		log.Warnf("%s model catalog rejected; keeping last valid catalog", u.name)
+		return false
 	}
 	notifyModelRefresh(changed)
+	return true
 }
 
 func (u *catalogUpdater) refreshOnDemand(ctx context.Context, fallbackSource string, defaultURLs []string) (CatalogSourceStatus, error) {
@@ -267,7 +273,7 @@ func (u *catalogUpdater) refreshOnDemandWithProxy(ctx context.Context, fallbackS
 			Refreshed: true,
 		}, nil
 	}
-	changed, errPublish := u.publish(data)
+	changed, errPublish := u.publishFetchedLocked(source, data)
 	if errPublish == nil {
 		u.publishedSeq = seq
 	}
@@ -412,10 +418,12 @@ func dynamicCatalogFetcherWithSource(embedded []byte, urls *[]string, validate f
 }
 
 var generalCatalogUpdater = &catalogUpdater{
+	name:            "models",
 	fetchWithSource: dynamicCatalogFetcherWithSource(embeddedModelsJSON, &modelsURLs, validateCatalogBytes),
 	publish:         publishCatalogBytes,
 }
 var codexCatalogUpdater = &catalogUpdater{
+	name:            "codex",
 	fetchWithSource: dynamicCatalogFetcherWithSource(embeddedCodexClientModelsJSON, &codexClientModelsURLs, ValidateCodexClientModelsJSON),
 	publish: func(data []byte) ([]string, error) {
 		changed, errLoad := loadCodexClientModelsFromBytes(data, "catalog")
@@ -426,6 +434,7 @@ var codexCatalogUpdater = &catalogUpdater{
 	},
 }
 var devinCatalogUpdater = &catalogUpdater{
+	name:            "devin",
 	fetchWithSource: dynamicCatalogFetcherWithSource(embeddedDevinModelsJSON, &devinModelsURLs, validateDevinCatalogBytes),
 	publish: func(data []byte) ([]string, error) {
 		changed, errLoad := loadDevinModelsFromBytes(data, "catalog")
