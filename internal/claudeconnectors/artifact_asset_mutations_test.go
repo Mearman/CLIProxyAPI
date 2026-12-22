@@ -33,16 +33,12 @@ func TestArtifactAssetMutationsUseIndependentAccountGrants(t *testing.T) {
 	cfg := &config.SDKConfig{OAuthCapabilityAccounts: accounts, OAuthCapabilityGrants: &grants}
 	gateway := New(manager, func() *config.SDKConfig { return cfg })
 	var steps []string
-	var revokeDelete bool
 	gateway.client.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
 		var status = http.StatusOK
 		var body string
 		switch r.Header.Get("Mcp-Method") {
 		case "initialize":
 			body = `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}`
-			if revokeDelete && r.Header.Get("Authorization") == "Bearer sk-ant-oat-b" {
-				delete(grants[0].Accounts, "b")
-			}
 		case "notifications/initialized":
 			status = http.StatusAccepted
 		case "tools/list":
@@ -116,7 +112,7 @@ func TestArtifactAssetMutationsUseIndependentAccountGrants(t *testing.T) {
 	if _, err := gateway.invoke(ctx, "operator", deleteTool, deleteArgs); err != nil {
 		t.Fatal(err)
 	}
-	revokeDelete = true
+	delete(grants[0].Accounts, "b")
 	if _, err := gateway.invoke(ctx, "operator", deleteTool, deleteArgs); err == nil ||
 		!slices.Equal(steps, []string{artifactCopyAssetsTool, artifactDeleteAssetTool}) {
 		t.Fatal("revoked asset grant reached deletion")

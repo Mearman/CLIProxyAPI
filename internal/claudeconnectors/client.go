@@ -22,6 +22,15 @@ const (
 	artifactsURL     = "https://api.anthropic.com/api/artifacts/mcp"
 	protocolVersion  = "2025-11-25"
 	maxResponseBytes = 8 << 20
+
+	// artifactsProtocol is the stateless MCP revision the Artifacts server is spoken to in: no initialize
+	// handshake, with the protocol and client metadata carried in params._meta of every request. Team
+	// organisations are served only this revision and answer the stateful handshake with a bare 404.
+	artifactsProtocol = "2026-07-28"
+	// artifactsUserAgent is the Claude Code user agent the Artifacts server expects. Team organisations
+	// answer a bare 404 to any other agent and to claude-code releases older than 2.1.334 (checked by
+	// bisecting versions against a Team login); the version below is the one captured from a real client.
+	artifactsUserAgent = "claude-code/2.1.354 (sdk-cli)"
 )
 
 type connector struct {
@@ -71,12 +80,12 @@ type session struct {
 }
 
 func (s *session) initialize(ctx context.Context, client *http.Client, token string) error {
-	s.protocol = protocolVersion
 	if s.endpoint == artifactsURL {
-		s.protocol = "2025-06-18"
-	} else {
-		s.clientID = uuid.NewString()
+		s.protocol = artifactsProtocol
+		return nil
 	}
+	s.protocol = protocolVersion
+	s.clientID = uuid.NewString()
 	params := map[string]any{
 		"protocolVersion": s.protocol,
 		"capabilities":    map[string]any{},
@@ -98,7 +107,34 @@ func (s *session) initialize(ctx context.Context, client *http.Client, token str
 	return err
 }
 
+// artifactsParams adds the per-request client metadata the stateless Artifacts protocol requires to params,
+// which is nil or any value that encodes to a JSON object.
+func artifactsParams(params any) (map[string]any, error) {
+	fields := map[string]any{}
+	if params != nil {
+		encoded, err := json.Marshal(params)
+		if err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal(encoded, &fields); err != nil {
+			return nil, err
+		}
+	}
+	fields["_meta"] = map[string]any{
+		"io.modelcontextprotocol/protocolVersion":    artifactsProtocol,
+		"io.modelcontextprotocol/clientInfo":         map[string]string{"name": "CLIProxyAPI", "version": "1"},
+		"io.modelcontextprotocol/clientCapabilities": map[string]any{},
+	}
+	return fields, nil
+}
+
 func (s *session) request(ctx context.Context, client *http.Client, token, method string, params any) (json.RawMessage, string, error) {
+	if s.endpoint == artifactsURL {
+		var err error
+		if params, err = artifactsParams(params); err != nil {
+			return nil, "", err
+		}
+	}
 	msg := rpcMessage{JSONRPC: "2.0", Method: method, Params: params}
 	if method != "notifications/initialized" {
 		msg.ID = json.RawMessage("1")
@@ -116,6 +152,7 @@ func (s *session) request(ctx context.Context, client *http.Client, token, metho
 	req.Header.Set("Mcp-Protocol-Version", s.protocol)
 	if s.endpoint == artifactsURL {
 		req.Header.Set("Anthropic-Beta", "oauth-2025-04-20")
+		req.Header.Set("User-Agent", artifactsUserAgent)
 		req.Header.Set("Mcp-Method", method)
 		if method == "tools/call" {
 			if fields, ok := params.(map[string]any); ok {
