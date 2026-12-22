@@ -106,6 +106,11 @@ type syncListResult struct {
 	IsTruncated           bool               `xml:"IsTruncated"`
 	NextContinuationToken string             `xml:"NextContinuationToken,omitempty"`
 	Contents              []syncListContents `xml:"Contents"`
+	CommonPrefixes        []syncListGroup    `xml:"CommonPrefixes"`
+}
+
+type syncListGroup struct {
+	Prefix string `xml:"Prefix"`
 }
 
 type syncListContents struct {
@@ -141,20 +146,37 @@ func (s *syncObjectServer) serveList(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
+	startAfter := r.URL.Query().Get("start-after")
+	delimiter := r.URL.Query().Get("delimiter")
 	s.mu.Lock()
 	keys := make([]string, 0, len(s.objects))
 	for path := range s.objects {
 		key := strings.TrimPrefix(path, "/test-bucket/")
-		if strings.HasPrefix(key, prefix) {
+		if strings.HasPrefix(key, prefix) && key > startAfter {
 			keys = append(keys, key)
 		}
 	}
 	sort.Strings(keys)
+	var groups []syncListGroup
+	if delimiter != "" {
+		leaves := keys[:0]
+		for _, key := range keys {
+			head, _, grouped := strings.Cut(strings.TrimPrefix(key, prefix), delimiter)
+			group := prefix + head + delimiter
+			switch {
+			case !grouped:
+				leaves = append(leaves, key)
+			case len(groups) == 0 || groups[len(groups)-1].Prefix != group:
+				groups = append(groups, syncListGroup{Prefix: group})
+			}
+		}
+		keys = leaves
+	}
 	start := 0
 	if token != "" {
 		start, _ = strconv.Atoi(token)
 	}
-	result := syncListResult{}
+	result := syncListResult{CommonPrefixes: groups}
 	for index := start; index < len(keys) && index < start+s.pageSize; index++ {
 		result.Contents = append(result.Contents, syncListContents{Key: keys[index], ETag: objectETag(s.objects["/test-bucket/"+keys[index]])})
 	}

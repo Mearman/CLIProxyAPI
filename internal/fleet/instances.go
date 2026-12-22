@@ -47,7 +47,7 @@ func instanceFrom(record sharedstate.Health, source string) Instance {
 	out := Instance{
 		Host: record.Host, Source: source, Version: record.BinaryVersion,
 		Heartbeat: record.HeartbeatAt, HeartbeatEvery: record.HeartbeatEverySeconds,
-		LastSuccess: record.LastSuccessAt, Errors: record.ErrorCount, LastError: record.LastError, LastErrorAt: record.LastErrorAt,
+		LastSuccess: record.LastSuccessAt, Errors: record.ErrorCount, LastError: redact(record.LastError), LastErrorAt: record.LastErrorAt,
 		CatalogsDegraded: record.CatalogsDegraded, Catalogs: record.Catalogs,
 		SessionCounts: SessionCounts{Routed: record.RoutedSessions, Unrouted: record.UnroutedSessions, Unserved: record.UnservedSessions},
 		InFlight:      record.InFlight,
@@ -109,6 +109,8 @@ func (s *Service) Instances(ctx context.Context) (Instances, error) {
 		live.HeartbeatAt = own.HeartbeatAt
 		own = live
 	} else {
+		// The stored record is an earlier write, possibly of an earlier run, so only its time is kept.
+		own = sharedstate.Health{HeartbeatAt: own.HeartbeatAt}
 		own.InFlight = s.cfg.Local.InFlight()
 		catalogs := registry.ModelCatalogStates()
 		own.Catalogs, own.CatalogsDegraded = catalogs, false

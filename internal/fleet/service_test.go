@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -24,6 +25,9 @@ type memoryStore struct {
 	mu      sync.Mutex
 	objects map[string][]byte
 	lists   int
+	// failGet and failList make that many reads fail.
+	failGet  int
+	failList int
 }
 
 func newMemoryStore() *memoryStore { return &memoryStore{objects: map[string][]byte{}} }
@@ -47,6 +51,10 @@ func (m *memoryStore) PutLogBatch(_ context.Context, key string, data []byte) er
 func (m *memoryStore) GetShared(_ context.Context, key string) ([]byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.failGet > 0 && strings.HasPrefix(key, "logs/") {
+		m.failGet--
+		return nil, errors.New("unavailable")
+	}
 	data, ok := m.objects[key]
 	if !ok {
 		return nil, os.ErrNotExist
@@ -58,6 +66,10 @@ func (m *memoryStore) ListSharedAfter(_ context.Context, prefix, startAfter stri
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.lists++
+	if m.failList > 0 && strings.HasPrefix(prefix, "logs/") {
+		m.failList--
+		return nil, errors.New("unavailable")
+	}
 	var out []sharedstate.Object
 	for key, data := range m.objects {
 		if strings.HasPrefix(key, prefix) && key > startAfter {
@@ -335,4 +347,26 @@ func TestLogsReturnLateRemoteBatchesAndOrderAcrossZones(t *testing.T) {
 
 	filtered := f.query(t, service, LogQuery{Host: "utc", Filter: "SECOND"})
 	expect(t, messages(filtered), "utc:second")
+}
+
+// A failed read must not move the cursor past lines it never returned.
+func TestLogsLoseNothingToAFailedRead(t *testing.T) {
+	for name, fail := range map[string]func(*memoryStore){
+		"get":  func(m *memoryStore) { m.failGet = 1 },
+		"list": func(m *memoryStore) { m.failList = 1 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newLogFixture(t)
+			putLog(t, f.store, "self", testNow.Add(-2*time.Minute), localLine(testNow.Add(-3*time.Minute), "stored"))
+			f.write(t, localLine(testNow.Add(-time.Minute), "live"))
+			fail(f.store)
+			service := newService(f.store, f.local, f.at)
+			broken, err := service.Logs(context.Background(), LogQuery{Window: time.Hour, Limit: 10})
+			if err != nil || len(broken.Errors) != 1 {
+				t.Fatalf("broken = %+v, %v", broken, err)
+			}
+			again := f.query(t, service, LogQuery{After: broken.NextCursor})
+			expect(t, append(messages(broken), messages(again)...), "self:stored", "self:live")
+		})
+	}
 }

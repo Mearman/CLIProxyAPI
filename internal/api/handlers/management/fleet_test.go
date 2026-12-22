@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/store"
 )
 
 func TestFleetEndpointsWithoutAnObjectStoreAndBounds(t *testing.T) {
@@ -38,3 +39,6 @@ func TestFleetEndpointsWithoutAnObjectStoreAndBounds(t *testing.T) {
 		}
 	}
 }
+
+// The handlers find the store by a type assertion, so a drifting signature would silently report no object store.
+var _ fleetStore = (*store.ObjectTokenStore)(nil)

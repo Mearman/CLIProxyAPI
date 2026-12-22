@@ -70,3 +70,21 @@ func TestSharedObjectRepliesFailWhileTheStoreIsDown(t *testing.T) {
 		t.Fatal("ListShared() during an outage error = nil")
 	}
 }
+
+func TestSharedListingsStartAfterAKeyAndNameGroups(t *testing.T) {
+	store, _ := newSharedTestStore(t, "pool")
+	ctx := context.Background()
+	for _, key := range []string{"usage/host-a/1.jsonl", "usage/host-a/2.jsonl", "usage/host-b/1.jsonl"} {
+		if err := store.PutShared(ctx, key, []byte("{}")); err != nil {
+			t.Fatalf("PutShared() error = %v", err)
+		}
+	}
+	listed, err := store.ListSharedAfter(ctx, "usage/host-a/", "usage/host-a/1.jsonl")
+	if err != nil || len(listed) != 1 || listed[0].Key != "usage/host-a/2.jsonl" {
+		t.Fatalf("ListSharedAfter() = %v, %v", listed, err)
+	}
+	dirs, err := store.ListSharedDirs(ctx, "usage/")
+	if err != nil || len(dirs) != 2 || dirs[0] != "host-a" || dirs[1] != "host-b" {
+		t.Fatalf("ListSharedDirs() = %v, %v", dirs, err)
+	}
+}

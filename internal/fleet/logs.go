@@ -66,6 +66,11 @@ type LogQuery struct {
 	After  string
 }
 
+// redact removes credential-shaped strings from log text.
+func redact(text string) string {
+	return secretPatterns.ReplaceAllString(text, "${1}[redacted]")
+}
+
 // logPosition is how far one host has been read: Count entries of the second At, and everything before it. Counting within the second survives a line moving from the instance to the store.
 type logPosition struct {
 	At    int64 `json:"t"`
@@ -147,7 +152,7 @@ func selectEntries(host string, raw []rawEntry, since time.Time, position logPos
 		if entry.at.Before(since) || second < position.At || (second == position.At && ordinal < position.Count) {
 			continue
 		}
-		line := secretPatterns.ReplaceAllString(strings.Join(entry.lines, "\n"), "${1}[redacted]")
+		line := redact(strings.Join(entry.lines, "\n"))
 		if filter != "" && !strings.Contains(strings.ToLower(line), filter) {
 			continue
 		}
@@ -158,6 +163,16 @@ func selectEntries(host string, raw []rawEntry, since time.Time, position logPos
 		out = append(out, hostEntry{LogEntry: LogEntry{Host: host, Timestamp: entry.at, Level: entry.level, Line: line, Source: source}, ordinal: ordinal})
 	}
 	return out
+}
+
+// lastPosition is the position just past the last of the entries, which must be in time order.
+func lastPosition(entries []rawEntry) logPosition {
+	last := entries[len(entries)-1].at
+	count := 0
+	for i := len(entries) - 1; i >= 0 && entries[i].at.Equal(last); i-- {
+		count++
+	}
+	return logPosition{At: last.Unix(), Count: count}
 }
 
 // zones gives the zone each instance writes its log timestamps in. An instance whose health record carries none is taken to share this one's.
@@ -205,6 +220,8 @@ func (s *Service) Logs(ctx context.Context, query LogQuery) (Logs, error) {
 	}
 	_, _, unsynced := s.cfg.Local.sources()
 	var merged []hostEntry
+	// ends holds how far each fully read host got, matching entries or not.
+	ends := map[string]logPosition{}
 	for _, host := range hosts {
 		position := cursor.Hosts[host]
 		zone := zones[host]
@@ -227,6 +244,9 @@ func (s *Service) Logs(ctx context.Context, query LogQuery) (Logs, error) {
 		}
 		// The listing starts at the window start, not the cursor, so that the ordinals within a second are counted over every batch holding it.
 		objects, errList := s.batches(ctx, logsync.KeyPrefix, host, from.Add(-sinceSlack))
+		// A read that failed may succeed later, so nothing past it is returned: the cursor must not move beyond unread lines.
+		broken := errList != nil
+		healthy := errList == nil
 		if errList != nil {
 			out.Errors = append(out.Errors, host+": "+errList.Error())
 		}
@@ -242,15 +262,19 @@ func (s *Service) Logs(ctx context.Context, query LogQuery) (Logs, error) {
 		parser := &logParser{zone: zone}
 		// Batches are in the order their lines were written, so reading stops once the page is full, after one more round for lines written slightly out of order.
 		full := false
-		for start := 0; start < len(objects); start += fetchParallel {
+		for start := 0; !broken && start < len(objects); start += fetchParallel {
 			chunk := objects[start:min(start+fetchParallel, len(objects))]
 			for i, result := range s.fetch(ctx, chunk) {
-				text, errRead := "", result.err
-				if errRead == nil {
-					text, errRead = logsync.Decode(result.data)
+				if result.err != nil {
+					out.Errors = append(out.Errors, host+": "+chunk[i].Key+": "+result.err.Error())
+					broken, healthy = true, false
+					break
 				}
-				if errRead != nil {
-					out.Errors = append(out.Errors, host+": "+chunk[i].Key+": "+errRead.Error())
+				// A batch that cannot be decoded never will be, so it is reported and passed over.
+				text, errDecode := logsync.Decode(result.data)
+				if errDecode != nil {
+					out.Errors = append(out.Errors, host+": "+chunk[i].Key+": "+errDecode.Error())
+					healthy = false
 					continue
 				}
 				parser.add(text, false)
@@ -260,10 +284,13 @@ func (s *Service) Logs(ctx context.Context, query LogQuery) (Logs, error) {
 			}
 			full = len(selectEntries(host, append([]rawEntry(nil), parser.entries...), since, position, filter)) > query.Limit
 		}
-		if local.Text != "" {
+		if local.Text != "" && !broken {
 			parser.add(local.Text, true)
 		}
 		merged = append(merged, selectEntries(host, parser.entries, since, position, filter)...)
+		if healthy && !full && len(parser.entries) > 0 {
+			ends[host] = lastPosition(parser.entries)
+		}
 		out.Instances = append(out.Instances, LogInstance{Host: host, Source: source})
 	}
 
@@ -281,6 +308,14 @@ func (s *Service) Logs(ctx context.Context, query LogQuery) (Logs, error) {
 	for _, entry := range merged {
 		out.Entries = append(out.Entries, entry.LogEntry)
 		cursor.Hosts[entry.Host] = logPosition{At: entry.Timestamp.Unix(), Count: entry.ordinal + 1}
+	}
+	// With nothing held back for the next page, a poll need not rescan what did not match.
+	if !out.HasMore {
+		for host, end := range ends {
+			if position := cursor.Hosts[host]; end.At > position.At || (end.At == position.At && end.Count > position.Count) {
+				cursor.Hosts[host] = end
+			}
+		}
 	}
 	if out.NextCursor, err = encodeCursor(cursor); err != nil {
 		return Logs{}, err
