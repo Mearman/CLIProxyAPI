@@ -432,3 +432,29 @@ func TestDecodeRefusesABatchThatExpandsTooFar(t *testing.T) {
 		t.Fatal("Decode() error = nil")
 	}
 }
+
+func TestUnsyncedLeavesOutUnsealedFilesWrittenBeforeSince(t *testing.T) {
+	logDir := t.TempDir()
+	old := filepath.Join(logDir, "main-2026-12-02T07-10-00.000.log")
+	for path, text := range map[string]string{old: "old\n", filepath.Join(logDir, "main.log"): "new\n"} {
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	since := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(old, since.Add(-time.Hour), since.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	syncer, err := New(Config{LogDir: logDir, Dir: t.TempDir(), Host: "h", Sink: nopSink{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := syncer.Unsynced(since)
+	if err != nil || got.Text != "new\n" {
+		t.Fatalf("text = %q, %v", got.Text, err)
+	}
+}
+
+type nopSink struct{}
+
+func (nopSink) PutLogBatch(context.Context, string, []byte) error { return nil }

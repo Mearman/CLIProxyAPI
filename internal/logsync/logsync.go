@@ -501,6 +501,15 @@ func (s *Syncer) Unsynced(since time.Time) (Unsynced, error) {
 		if offset > file.size {
 			offset = 0
 		}
+		// A file last written before since holds nothing wanted. Skipping it lets a reader that advances since get past more than MaxUnsyncedBytes of unsealed log.
+		info, errStat := os.Stat(file.path)
+		if errStat != nil && !errors.Is(errStat, os.ErrNotExist) {
+			return Unsynced{}, fmt.Errorf("logsync: stat log: %w", errStat)
+		}
+		if errStat == nil && info.ModTime().Before(since) {
+			offset = 0
+			continue
+		}
 		for !out.Truncated {
 			chunk, errRead := s.readChunk(file.path, offset, index == len(files)-1)
 			if errRead != nil {
