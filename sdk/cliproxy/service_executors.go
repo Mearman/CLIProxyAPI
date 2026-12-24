@@ -35,6 +35,8 @@ type openAICompatibilityRegistrationEntry struct {
 	compatName  string
 	baseURL     string
 	models      []*ModelInfo
+	// discover is set for a discover-models provider, whose models are not fixed by the configuration.
+	discover *config.OpenAICompatibility
 }
 
 func (s *Service) newOpenAICompatibilityRegistrationCache() *openAICompatibilityRegistrationCache {
@@ -70,6 +72,9 @@ func newOpenAICompatibilityRegistrationCacheForConfig(cfg *config.Config) *openA
 			compatName:  compatName,
 			baseURL:     strings.TrimSpace(compat.BaseURL),
 			models:      buildOpenAICompatibilityConfigModels(compat),
+		}
+		if compat.DiscoverModels {
+			entry.discover = compat
 		}
 		cache.byIndex[i] = entry
 		if _, exists := cache.byName[key]; !exists {

@@ -104,6 +104,9 @@ type SDKConfig struct {
 	// PrefixClientKeys restricts the credentials with a given prefix to the listed client keys. A prefix not listed here is open to every client key; an empty list closes it to all.
 	PrefixClientKeys map[string][]string `yaml:"prefix-client-keys,omitempty" json:"-"`
 
+	// ClientKeyProviders restricts a client key to the named openai-compatibility providers: it sees only their models, may call only the model list and text generation endpoints, and is answered 503 by the model list while none of them serves a model. A key not listed here is unrestricted.
+	ClientKeyProviders map[string][]string `yaml:"client-key-providers,omitempty" json:"-"`
+
 	OAuthCapabilityAccounts map[string]OAuthCapabilityAccount `yaml:"oauth-capability-accounts,omitempty" json:"-"`
 	ClaudeIntercept         ClaudeInterceptConfig             `yaml:"claude-intercept,omitempty" json:"claude-intercept,omitempty"`
 	OAuthCapabilityGrants   *[]OAuthCapabilityGrant           `yaml:"oauth-capability-grants,omitempty" json:"-"`

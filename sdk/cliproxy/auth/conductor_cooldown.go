@@ -1991,6 +1991,10 @@ func (m *Manager) cooldownStateRecordsSnapshot() []CooldownStateRecord {
 
 	m.mu.RLock()
 	for _, auth := range m.auths {
+		// A route that fails from here may work from another instance, so its state is neither saved nor shared.
+		if auth != nil && auth.Attributes[AttributeRouteProvider] == "true" {
+			continue
+		}
 		records = append(records, m.cooldownStateRecordsForAuthLocked(auth, now)...)
 	}
 	m.mu.RUnlock()

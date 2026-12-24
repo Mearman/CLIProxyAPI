@@ -260,7 +260,7 @@ func (s *Service) registerModelsForAuthWithConfigAndCache(ctx context.Context, c
 					return false
 				}
 				isCompatAuth = true
-				ms := buildOpenAICompatibilityConfigModels(compat)
+				ms := s.openAICompatModels(compat)
 				if providerKey == "" {
 					providerKey = "openai-compatibility"
 				}
@@ -293,6 +293,9 @@ func (s *Service) registerModelsForAuthWithConfigAndCache(ctx context.Context, c
 						providerKey = "openai-compatibility"
 					}
 					ms := cached.models
+					if cached.discover != nil {
+						ms = s.openAICompatModels(cached.discover)
+					}
 					if len(ms) > 0 {
 						ms = s.appendPluginModels(providerKey, ms, nil)
 						published = s.registerResolvedModelsForAuthFenced(a, fence, providerKey, applyModelPrefixes(ms, a.Prefix, cfg.ForceModelPrefix))

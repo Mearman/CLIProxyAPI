@@ -142,7 +142,9 @@ type requiredAuthKindContextKey struct{}
 type credentialPolicyContextKey struct{}
 
 type authSelectionEligibility struct {
-	deniesPrefix              func(prefix string) bool
+	deniesPrefix func(prefix string) bool
+	// providers, when not nil, are the only provider keys the client may use.
+	providers                 map[string]bool
 	decisions                 bool
 	requiredKind              string
 	credentialPolicy          string
@@ -239,6 +241,9 @@ func (e authSelectionEligibility) allows(auth *Auth, model string) bool {
 		return false
 	}
 	if e.disallowsForImageGeneration(auth) {
+		return false
+	}
+	if e.providers != nil && !e.providers[auth.Provider] {
 		return false
 	}
 	if e.deniesPrefix != nil && e.deniesPrefix(auth.Prefix) {

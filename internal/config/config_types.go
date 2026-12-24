@@ -1453,6 +1453,12 @@ type OpenAICompatibility struct {
 	// A per-key connection-pool entry overrides it field by field; omitted disables pooling.
 	ConnectionPool *ProxyConnectionPoolConfig `yaml:"connection-pool,omitempty" json:"connection-pool,omitempty"`
 
+	// DiscoverModels makes this provider a route to a server whose served models change: they are read from base-url/models on an interval, registered while that answers and withdrawn while it does not. A configured model supplies the alias and metadata of the served model of the same name, and the others are listed under their own names. Its cooldown state stays on this instance, since whether a route works depends on the network the instance is on.
+	DiscoverModels bool `yaml:"discover-models,omitempty" json:"discover-models,omitempty"`
+
+	// ConnectTimeoutSeconds bounds opening the connection to base-url, and makes each request open its own, so that a route that silently drops packets fails over instead of hanging. It does not bound the response. Zero keeps the default transport, and it is ignored when a proxy-url is set.
+	ConnectTimeoutSeconds int `yaml:"connect-timeout-seconds,omitempty" json:"connect-timeout-seconds,omitempty"`
+
 	// Models defines the model configurations including aliases for routing.
 	Models []OpenAICompatibilityModel `yaml:"models" json:"models"`
 

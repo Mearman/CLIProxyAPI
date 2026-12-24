@@ -55,6 +55,7 @@ func (s *Service) Run(ctx context.Context) error {
 	}()
 
 	s.startModelCatalogUpdaters(ctx)
+	s.startCompatDiscovery(ctx)
 
 	usage.StartDefault(ctx)
 	cfg := s.currentConfig()

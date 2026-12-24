@@ -122,7 +122,7 @@ func buildV8Paths() []configPath {
 		{"github-token", "server.github-token"},
 		{"tls", "server.tls"}, {"shutdown-timeout", "server.shutdown-timeout"}, {"commercial-mode", "server.commercial-mode"}, {"discovery", "server.discovery"}, {"kv-store", "server.kv-store"},
 		{"remote-management", "management"}, {"api-keys", "access.api-keys"}, {"claude-intercept", "access.claude-intercept"},
-		{"prefix-client-keys", "access.prefix-client-keys"}, {"oauth-capability-accounts", "access.oauth-capability-accounts"}, {"oauth-capability-grants", "access.oauth-capability-grants"},
+		{"prefix-client-keys", "access.prefix-client-keys"}, {"client-key-providers", "access.client-key-providers"}, {"oauth-capability-accounts", "access.oauth-capability-accounts"}, {"oauth-capability-grants", "access.oauth-capability-grants"},
 		{"credential-concurrency", "credentials.concurrency"}, {"credential-in-flight", "credentials.in-flight"},
 		{"force-model-prefix", "routing.force-model-prefix"},
 		{"request-retry", "routing.retry.request-retry"}, {"max-retry-credentials", "routing.retry.max-retry-credentials"},

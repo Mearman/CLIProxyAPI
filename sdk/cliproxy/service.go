@@ -117,6 +117,8 @@ type Service struct {
 
 	// copilotCatalogs owns provider-local discovery; protected by cfgMu.
 	copilotCatalogs *copilotCatalogRefresher
+	// compatDiscovered holds what the discover-models providers serve.
+	compatDiscovered compatDiscovery
 
 	// cooldownStateStore persists runtime cooldown state when enabled.
 	cooldownStateStore coreauth.CooldownStateStore

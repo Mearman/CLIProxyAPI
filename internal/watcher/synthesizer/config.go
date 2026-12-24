@@ -402,6 +402,7 @@ func (s *ConfigSynthesizer) synthesizeOpenAICompat(ctx *SynthesisContext) []Conf
 				attrs["models_hash"] = hash
 			}
 			addConfigHeadersToAttrs(compat.Headers, attrs)
+			addRouteAttrs(compat, attrs)
 			a := &coreauth.Auth{
 				ID:                  id,
 				Provider:            internalProviderKey,
@@ -450,6 +451,7 @@ func (s *ConfigSynthesizer) synthesizeOpenAICompat(ctx *SynthesisContext) []Conf
 				attrs["models_hash"] = hash
 			}
 			addConfigHeadersToAttrs(compat.Headers, attrs)
+			addRouteAttrs(compat, attrs)
 			a := &coreauth.Auth{
 				ID:                  id,
 				Provider:            internalProviderKey,
@@ -537,4 +539,14 @@ func (s *ConfigSynthesizer) synthesizeVertexCompat(ctx *SynthesisContext) []Conf
 		out = append(out, ConfigCredential{Auth: a, Family: a.Provider, Index: i, KeyIndex: -1})
 	}
 	return out
+}
+
+// addRouteAttrs carries a provider's route settings to its credentials.
+func addRouteAttrs(compat *config.OpenAICompatibility, attrs map[string]string) {
+	if compat.DiscoverModels {
+		attrs[coreauth.AttributeRouteProvider] = "true"
+	}
+	if compat.ConnectTimeoutSeconds > 0 {
+		attrs[coreauth.AttributeConnectTimeoutSeconds] = strconv.Itoa(compat.ConnectTimeoutSeconds)
+	}
 }

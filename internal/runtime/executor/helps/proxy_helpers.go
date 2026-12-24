@@ -61,6 +61,14 @@ func NewProxyAwareHTTPClient(ctx context.Context, cfg *config.Config, auth *clip
 		}
 	}
 
+	// A credential with a connect timeout dials for every request, so a route that drops packets is found at the dial.
+	if proxyURL == "" {
+		if transport := connectTimeoutTransport(auth); transport != nil {
+			httpClient.Transport = transport
+			return httpClient
+		}
+	}
+
 	// Priority 4: A credential may opt into pooling without an explicit proxy-url.
 	// With an empty proxy-url the pooled transport keeps the inherited
 	// environment-proxy behavior while isolating the credential's pool.

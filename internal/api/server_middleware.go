@@ -526,6 +526,12 @@ func accessAuthMiddleware(manager *sdkaccess.Manager, realtimeError bool) gin.Ha
 				reqCtx = coreusage.WithAccessProvider(reqCtx, result.Provider)
 				reqCtx = coreusage.WithIsNativeKey(reqCtx, coreusage.IsNativeAccessProvider(result.Provider))
 				c.Request = c.Request.WithContext(reqCtx)
+				if guard, ok := c.Value(restrictedKeyContextKey).(func(*gin.Context, string)); ok {
+					guard(c, result.Principal)
+					if c.IsAborted() {
+						return
+					}
+				}
 			}
 			middleware.CaptureAuthenticatedRequestBody(c)
 			if c.IsAborted() {

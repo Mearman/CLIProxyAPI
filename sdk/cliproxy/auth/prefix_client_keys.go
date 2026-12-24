@@ -47,5 +47,8 @@ func (m *Manager) ClientMayUseModel(ctx context.Context, model string) bool {
 func (m *Manager) selectionEligibility(ctx context.Context, opts cliproxyexecutor.Options) authSelectionEligibility {
 	eligibility := authSelectionEligibilityForRequest(ctx, opts)
 	eligibility.deniesPrefix = func(prefix string) bool { return m.prefixDenied(ctx, prefix) }
+	if providers, restricted := m.clientProviderKeys(ctx); restricted {
+		eligibility.providers = providers
+	}
 	return eligibility
 }

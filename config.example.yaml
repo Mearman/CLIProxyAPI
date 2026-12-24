@@ -211,6 +211,10 @@ access:
 # prefix-client-keys:
 #   novus:
 #     - "your-api-key-2"
+# Restrict a client key to named openai-compatibility providers (access.client-key-providers): it sees only their
+# models, may only list them and generate text, and the list answers 503 while none of them serves a model.
+# client-key-providers:
+#   "spark-only-key": ["spark-lan", "spark-tailnet"]
 # oauth-capability-grants:
 #   - client-key: "your-api-key-1"
 #     accounts:
@@ -1267,6 +1271,8 @@ upstream:
 #       disabled: false # optional: set to true to disable this provider without removing it
 #       prefix: "test" # optional: require calls like "test/kimi-k2" to target this provider's credentials
 #       base-url: "https://openrouter.ai/api/v1" # The base URL of the provider.
+#       discover-models: false # optional: read the served models from base-url/models on an interval, registering them while it answers and withdrawing them while it does not; cooldowns of such a provider are not shared
+#       connect-timeout-seconds: 0 # optional: bound opening the connection and use a fresh one per request, for a route that may silently drop packets
 #       support-prompt-cache-key: false # optional: derive prompt_cache_key for requests from all input protocols
 #       disable-cooling: false # optional provider override: true disables cooling, false enables it; omit to inherit global
 #       request-retry: 3 # optional per-provider override; 0 disables additional rounds; omit or set < 0 to inherit global
