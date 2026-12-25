@@ -9,22 +9,9 @@ import (
 	"github.com/MoeForge/moego/json"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/mcpgateway"
-	"github.com/router-for-me/CLIProxyAPI/v8/internal/oauthcapabilities"
 )
 
 const listAccountsTool = "mcp__cliproxy__list_accounts"
-
-// grantedAccounts returns the client's capabilities per remote MCP account alias, whether or not a login matches it.
-func grantedAccounts(cfg *config.SDKConfig, principal string) map[string][]string {
-	if cfg == nil || cfg.RemoteMCP == nil {
-		return nil
-	}
-	grants := oauthcapabilities.ForPrincipal(cfg, principal)
-	maps.DeleteFunc(grants, func(alias string, allowed []string) bool {
-		return alias == "" || len(allowed) == 0 || cfg.OAuthCapabilityAccounts[alias].Provider != Provider
-	})
-	return grants
-}
 
 func listingTarget() target {
 	return target{listing: true, tool: mcpgateway.Tool{
@@ -53,7 +40,7 @@ type missingServer struct {
 // sign-out for as long as it lasts.
 func (g *Gateway) listAccounts(ctx context.Context, principal string) (json.RawMessage, error) {
 	cfg := g.config()
-	grants := grantedAccounts(cfg, principal)
+	grants := g.grants(cfg, principal)
 	if len(grants) == 0 {
 		return nil, errors.New("no account is granted")
 	}
@@ -63,7 +50,7 @@ func (g *Gateway) listAccounts(ctx context.Context, principal string) (json.RawM
 	}
 	list := make([]accountStatus, 0, len(grants))
 	for _, alias := range slices.Sorted(maps.Keys(grants)) {
-		status := accountStatus{Alias: alias, Email: cfg.OAuthCapabilityAccounts[alias].Subject, Servers: []string{}}
+		status := accountStatus{Alias: alias, Email: grants[alias].binding.Subject, Servers: []string{}}
 		a, found := matched[alias]
 		if !found {
 			status.Login = "needs signing in: no enabled stored login matches this account"

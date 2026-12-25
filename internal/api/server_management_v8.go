@@ -61,6 +61,9 @@ func (s *Server) registerManagementV8Routes() {
 	v8.GET("/observability/requests/in-flight", s.mgmt.GetInFlightRequests)
 
 	v8.GET("/oauth-capabilities", s.mgmt.GetOAuthCapabilities)
+	v8.GET("/remote-mcp/accounts", s.mgmt.GetRemoteMCPAccounts)
+	v8.POST("/remote-mcp/accounts/check", s.mgmt.CheckRemoteMCPAccount)
+	v8.POST("/remote-mcp/sign-in", s.mgmt.StartRemoteMCPSignIn)
 	v8.GET("/credentials", s.mgmt.ListAuthFiles)
 	v8.POST("/credentials", s.mgmt.UploadAuthFileV8)
 	v8.DELETE("/credentials", s.mgmt.DeleteAuthFileV8)

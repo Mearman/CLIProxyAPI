@@ -15,13 +15,28 @@ import (
 // Check reports, per enabled server, whether the account's token works. Listing tools proves nothing, because servers
 // answer tools/list without any token, so it calls one read-only tool that needs no argument.
 func Check(ctx context.Context, cfg *config.Config, auth *coreauth.Auth, out io.Writer) {
+	for _, result := range CheckServers(ctx, cfg, auth) {
+		_, _ = fmt.Fprintf(out, "%s %s: %s\n", auth.Label, result.Server, result.Result)
+	}
+}
+
+// ServerCheck is what one server answered to one account.
+type ServerCheck struct {
+	Server string `json:"server"`
+	Result string `json:"result"`
+}
+
+// CheckServers runs Check for every enabled server of the account's authorization server, in name order.
+func CheckServers(ctx context.Context, cfg *config.Config, auth *coreauth.Auth) []ServerCheck {
 	g := New(nil, func() *config.SDKConfig { return &cfg.SDKConfig })
+	out := []ServerCheck{}
 	for _, s := range servers(cfg.RemoteMCP) {
 		if metadata(auth, "oauth") != s.oauth {
 			continue
 		}
-		_, _ = fmt.Fprintf(out, "%s %s: %s\n", auth.Label, s.name, g.check(ctx, auth, s))
+		out = append(out, ServerCheck{Server: s.name, Result: g.check(ctx, auth, s)})
 	}
+	return out
 }
 
 func (g *Gateway) check(ctx context.Context, auth *coreauth.Auth, s server) string {

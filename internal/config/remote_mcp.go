@@ -5,6 +5,15 @@ package config
 type RemoteMCPConfig struct {
 	Servers map[string]RemoteMCPServer `yaml:"servers,omitempty" json:"servers,omitempty"`
 	OAuth   map[string]RemoteMCPOAuth  `yaml:"oauth,omitempty" json:"oauth,omitempty"`
+	// SignedInGrants gives a client every signed-in account that oauth-capability-accounts does not name, so that a new
+	// sign-in needs no change to the configuration.
+	SignedInGrants []RemoteMCPSignedInGrant `yaml:"signed-in-grants,omitempty" json:"-"`
+}
+
+// RemoteMCPSignedInGrant maps an authenticated client key to capabilities on every signed-in account.
+type RemoteMCPSignedInGrant struct {
+	ClientKey    string   `yaml:"client-key" json:"-"`
+	Capabilities []string `yaml:"capabilities" json:"capabilities"`
 }
 
 // RemoteMCPServer is one remote MCP server reached over streamable HTTP.

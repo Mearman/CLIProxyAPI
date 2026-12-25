@@ -233,14 +233,10 @@ func (g *Gateway) accounts(cfg *config.SDKConfig, principal string) []account {
 		return nil
 	}
 	var out []account
-	for alias, allowed := range oauthcapabilities.ForPrincipal(cfg, principal) {
-		binding := cfg.OAuthCapabilityAccounts[alias]
-		if alias == "" || binding.Provider != Provider {
-			continue
-		}
-		auth, found := g.manager.GetByID(binding.CredentialID)
-		if found && oauthcapabilities.Matches(binding, auth) {
-			out = append(out, account{alias: alias, auth: auth, allowed: allowed})
+	for alias, entry := range g.grants(cfg, principal) {
+		auth, found := g.manager.GetByID(entry.binding.CredentialID)
+		if found && oauthcapabilities.Matches(entry.binding, auth) {
+			out = append(out, account{alias: alias, auth: auth, allowed: entry.allowed})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].alias < out[j].alias })
@@ -392,7 +388,7 @@ func (g *Gateway) forgetEmptyCatalogs() {
 // targets lists the tools granted to the principal. Without listing, only the proxy's own tools are returned.
 func (g *Gateway) targets(ctx context.Context, principal string) []target {
 	cfg := g.config()
-	if len(grantedAccounts(cfg, principal)) == 0 {
+	if len(g.grants(cfg, principal)) == 0 {
 		return nil
 	}
 	accounts := g.accounts(cfg, principal)
@@ -534,7 +530,7 @@ func (g *Gateway) BindTools(ctx context.Context, principal string) ([]mcpgateway
 			Tool: entry.tool,
 			Authorized: func() bool {
 				if entry.listing {
-					return len(grantedAccounts(g.config(), principal)) > 0
+					return len(g.grants(g.config(), principal)) > 0
 				}
 				return !slices.ContainsFunc(entry.accounts, func(a account) bool {
 					_, ok := g.current(principal, entry, a)
@@ -551,7 +547,7 @@ func (g *Gateway) BindTools(ctx context.Context, principal string) ([]mcpgateway
 
 // ServeClient handles the MCP endpoint for a client authenticated by the server's native access middleware.
 func (g *Gateway) ServeClient(w http.ResponseWriter, r *http.Request, principal string) {
-	if len(grantedAccounts(g.config(), principal)) == 0 {
+	if len(g.grants(g.config(), principal)) == 0 {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}

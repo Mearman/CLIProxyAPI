@@ -13,6 +13,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/MoeForge/moego/base64"
@@ -23,6 +24,9 @@ import (
 
 // credentialTimeout bounds a token request, which is credential acquisition.
 const credentialTimeout = 30 * time.Second
+
+// ConsentTimeout bounds how long a started sign-in waits for its callback.
+const ConsentTimeout = 5 * time.Minute
 
 type tokenResponse struct {
 	AccessToken  string `json:"access_token"`
@@ -58,6 +62,16 @@ func postToken(ctx context.Context, client *http.Client, endpoint string, form u
 	return out, nil
 }
 
+// ConsentOptions names what to sign in to and where the authorization server sends the browser afterwards.
+type ConsentOptions struct {
+	// OAuth names the authorization server to sign in to.
+	OAuth string
+	// Servers limits the consent to these servers; empty means every enabled server of the authorization server.
+	Servers []string
+	// RedirectURL is a loopback address the authorization server redirects to.
+	RedirectURL string
+}
+
 // LoginOptions controls an interactive sign-in.
 type LoginOptions struct {
 	// OAuth names the authorization server to sign in to.
@@ -71,6 +85,29 @@ type LoginOptions struct {
 	Warn func(string)
 	// Prompt, when set, accepts a pasted callback URL, for sign-ins from another machine.
 	Prompt func(string) (string, error)
+}
+
+// Consent is one started sign-in. It holds the PKCE verifier and the OAuth client secret, so it is never serialised.
+type Consent struct {
+	// URL is the authorization page the user visits.
+	URL string
+	// State is the value the callback must repeat.
+	State string
+	// LeftOut names the servers whose scopes the authorization server rejected.
+	LeftOut []string
+
+	oauth, redirect, verifier, clientID, clientSecret, tokenURL string
+	wanted                                                      []string
+}
+
+// ClientConfigured reports whether the process holds the OAuth client of the named authorization server, and the
+// environment variables it is read from. No variables are returned for an unknown server.
+func ClientConfigured(cfg *config.Config, oauth string) (ready bool, variables []string) {
+	issuer, found := oauthServer(cfg.RemoteMCP, oauth)
+	if !found {
+		return false, nil
+	}
+	return os.Getenv(issuer.ClientIDEnv) != "" && os.Getenv(issuer.ClientSecretEnv) != "", []string{issuer.ClientIDEnv, issuer.ClientSecretEnv}
 }
 
 func random() (string, error) {
@@ -139,8 +176,9 @@ func LeftOut(cfg *config.Config, record *coreauth.Auth) (left, all []string) {
 	return left, all
 }
 
-// Login runs one consent over the loopback redirect with PKCE and returns the credential record to store.
-func Login(ctx context.Context, cfg *config.Config, client *http.Client, opts LoginOptions) (*coreauth.Auth, error) {
+// Begin prepares one consent with PKCE, first leaving out every server whose scopes the authorization server rejects.
+// It fails when the OAuth client is not configured, a named server is not enabled, or no server's scopes are accepted.
+func Begin(ctx context.Context, cfg *config.Config, client *http.Client, opts ConsentOptions) (*Consent, error) {
 	issuer, found := oauthServer(cfg.RemoteMCP, opts.OAuth)
 	if !found {
 		return nil, fmt.Errorf("unknown OAuth server %q", opts.OAuth)
@@ -172,31 +210,10 @@ func Login(ctx context.Context, cfg *config.Config, client *http.Client, opts Lo
 	if err != nil {
 		return nil, err
 	}
-	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", opts.CallbackPort))
-	if err != nil {
-		return nil, fmt.Errorf("start the sign-in callback listener: %w", err)
-	}
-	redirect := fmt.Sprintf("http://%s/callback", listener.Addr())
-	replies := make(chan url.Values, 1)
-	callback := &http.Server{ReadHeaderTimeout: credentialTimeout, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		query := r.URL.Query()
-		if r.URL.Path != "/callback" || query.Get("state") != state {
-			http.Error(w, "unexpected request", http.StatusBadRequest)
-			return
-		}
-		select {
-		case replies <- query:
-		default:
-		}
-		_, _ = io.WriteString(w, "Signed in. You can close this tab.")
-	})}
-	go func() { _ = callback.Serve(listener) }()
-	defer func() { _ = callback.Close() }()
-
 	challenge := sha256.Sum256([]byte(verifier))
 	authorizationURL := func(scopeList []string) string {
 		query := url.Values{
-			"client_id": {clientID}, "redirect_uri": {redirect}, "response_type": {"code"}, "scope": {strings.Join(scopeList, " ")},
+			"client_id": {clientID}, "redirect_uri": {opts.RedirectURL}, "response_type": {"code"}, "scope": {strings.Join(scopeList, " ")},
 			"state": {state}, "code_challenge": {base64.RawURLEncoding.EncodeToString(challenge[:])}, "code_challenge_method": {"S256"},
 		}
 		for key, value := range issuer.AuthorizationParams {
@@ -204,60 +221,50 @@ func Login(ctx context.Context, cfg *config.Config, client *http.Client, opts Lo
 		}
 		return issuer.AuthorizationURL + "?" + query.Encode()
 	}
-	// One rejected scope fails the whole consent, so each server's scopes are tried alone first.
-	wanted := []string{"openid", "email"}
-	accepted := 0
-	for _, s := range matched {
-		rejected, errPreflight := rejects(ctx, client, authorizationURL(append([]string{"openid", "email"}, s.scopes...)))
-		if errPreflight != nil {
-			return nil, errPreflight
-		}
-		if rejected {
-			if opts.Warn != nil {
-				opts.Warn(fmt.Sprintf("Leaving out %s: the authorization server rejects its scopes", s.name))
-			}
-			continue
-		}
-		accepted++
-		for _, scope := range s.scopes {
-			if !slices.Contains(wanted, scope) {
-				wanted = append(wanted, scope)
-			}
-		}
-	}
-	if accepted == 0 {
-		return nil, errors.New("the authorization server rejects every server's scopes; check the OAuth client")
-	}
-	opts.Open(authorizationURL(wanted))
-
-	var pasted chan url.Values
-	if opts.Prompt != nil {
-		pasted = make(chan url.Values, 1)
+	// One rejected scope fails the whole consent, so each server's scopes are tried alone first, all at once so that
+	// a management request does not wait for one round trip per server.
+	rejected := make([]bool, len(matched))
+	failed := make([]error, len(matched))
+	var group sync.WaitGroup
+	for i, s := range matched {
+		group.Add(1)
 		go func() {
-			line, errPrompt := opts.Prompt("Paste the callback URL if the browser is on another machine (or wait): ")
-			if errPrompt != nil {
-				return
-			}
-			if u, errParse := url.Parse(strings.TrimSpace(line)); errParse == nil && u.Query().Get("state") == state {
-				pasted <- u.Query()
-			}
+			defer group.Done()
+			rejected[i], failed[i] = rejects(ctx, client, authorizationURL(append([]string{"openid", "email"}, s.scopes...)))
 		}()
 	}
-	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
-	var reply url.Values
-	select {
-	case reply = <-replies:
-	case reply = <-pasted:
-	case <-waitCtx.Done():
-		return nil, errors.New("sign-in timed out")
+	group.Wait()
+	consent := &Consent{
+		State: state, oauth: opts.OAuth, redirect: opts.RedirectURL, verifier: verifier,
+		clientID: clientID, clientSecret: clientSecret, tokenURL: issuer.TokenURL, wanted: []string{"openid", "email"},
 	}
-	if reply.Get("code") == "" {
-		return nil, fmt.Errorf("sign-in refused: %s", reply.Get("error"))
+	for i, s := range matched {
+		if failed[i] != nil {
+			return nil, failed[i]
+		}
+		if rejected[i] {
+			consent.LeftOut = append(consent.LeftOut, s.name)
+			continue
+		}
+		for _, scope := range s.scopes {
+			if !slices.Contains(consent.wanted, scope) {
+				consent.wanted = append(consent.wanted, scope)
+			}
+		}
 	}
-	tokens, err := postToken(ctx, client, issuer.TokenURL, url.Values{
-		"grant_type": {"authorization_code"}, "code": {reply.Get("code")}, "redirect_uri": {redirect},
-		"code_verifier": {verifier}, "client_id": {clientID}, "client_secret": {clientSecret},
+	if len(consent.LeftOut) == len(matched) {
+		return nil, errors.New("the authorization server rejects every server's scopes; check the OAuth client")
+	}
+	consent.URL = authorizationURL(consent.wanted)
+	return consent, nil
+}
+
+// Finish exchanges the callback's authorization code and returns the credential record to store. It does not check the
+// state, which the caller does to find the consent the reply belongs to.
+func (c *Consent) Finish(ctx context.Context, client *http.Client, code string) (*coreauth.Auth, error) {
+	tokens, err := postToken(ctx, client, c.tokenURL, url.Values{
+		"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {c.redirect},
+		"code_verifier": {c.verifier}, "client_id": {c.clientID}, "client_secret": {c.clientSecret},
 	})
 	if err != nil {
 		return nil, err
@@ -272,15 +279,81 @@ func Login(ctx context.Context, cfg *config.Config, client *http.Client, opts Lo
 	granted := strings.Fields(tokens.Scope)
 	if len(granted) == 0 {
 		// RFC 6749 section 5.1: scope is omitted only when the grant equals the request.
-		granted = wanted
+		granted = c.wanted
 	}
-	fileName := fmt.Sprintf("%s-%s-%s.json", Provider, opts.OAuth, safeFileName(email))
+	fileName := fmt.Sprintf("%s-%s-%s.json", Provider, c.oauth, safeFileName(email))
 	return &coreauth.Auth{ID: fileName, FileName: fileName, Provider: Provider, Label: email, Metadata: map[string]any{
-		"type": Provider, "oauth": opts.OAuth, "email": email, "sub": subject, "scopes": granted,
+		"type": Provider, "oauth": c.oauth, "email": email, "sub": subject, "scopes": granted,
 		// A refresh token is only good with the client it was issued to, so they are stored together and every
 		// instance sharing the store can refresh it.
-		"refresh_token": tokens.RefreshToken, "client_id": clientID, "client_secret": clientSecret,
+		"refresh_token": tokens.RefreshToken, "client_id": c.clientID, "client_secret": c.clientSecret,
 	}}, nil
+}
+
+// LeftOutMessage says why a server is not part of a consent.
+func LeftOutMessage(server string) string {
+	return fmt.Sprintf("Leaving out %s: the authorization server rejects its scopes", server)
+}
+
+// Login runs one consent over its own loopback listener and returns the credential record to store.
+func Login(ctx context.Context, cfg *config.Config, client *http.Client, opts LoginOptions) (*coreauth.Auth, error) {
+	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", opts.CallbackPort))
+	if err != nil {
+		return nil, fmt.Errorf("start the sign-in callback listener: %w", err)
+	}
+	defer func() { _ = listener.Close() }()
+	consent, err := Begin(ctx, cfg, client, ConsentOptions{OAuth: opts.OAuth, Servers: opts.Servers, RedirectURL: fmt.Sprintf("http://%s/callback", listener.Addr())})
+	if err != nil {
+		return nil, err
+	}
+	replies := make(chan url.Values, 1)
+	callback := &http.Server{ReadHeaderTimeout: credentialTimeout, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if r.URL.Path != "/callback" || query.Get("state") != consent.State {
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		select {
+		case replies <- query:
+		default:
+		}
+		_, _ = io.WriteString(w, "Signed in. You can close this tab.")
+	})}
+	go func() { _ = callback.Serve(listener) }()
+	defer func() { _ = callback.Close() }()
+	if opts.Warn != nil {
+		for _, name := range consent.LeftOut {
+			opts.Warn(LeftOutMessage(name))
+		}
+	}
+	opts.Open(consent.URL)
+
+	var pasted chan url.Values
+	if opts.Prompt != nil {
+		pasted = make(chan url.Values, 1)
+		go func() {
+			line, errPrompt := opts.Prompt("Paste the callback URL if the browser is on another machine (or wait): ")
+			if errPrompt != nil {
+				return
+			}
+			if u, errParse := url.Parse(strings.TrimSpace(line)); errParse == nil && u.Query().Get("state") == consent.State {
+				pasted <- u.Query()
+			}
+		}()
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, ConsentTimeout)
+	defer cancel()
+	var reply url.Values
+	select {
+	case reply = <-replies:
+	case reply = <-pasted:
+	case <-waitCtx.Done():
+		return nil, errors.New("sign-in timed out")
+	}
+	if reply.Get("code") == "" {
+		return nil, fmt.Errorf("sign-in refused: %s", reply.Get("error"))
+	}
+	return consent.Finish(ctx, client, reply.Get("code"))
 }
 
 func safeFileName(value string) string {

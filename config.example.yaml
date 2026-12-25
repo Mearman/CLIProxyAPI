@@ -198,11 +198,20 @@ access:
 # Granted tools are added to Claude Messages requests and listed at /v1/remote/mcp.
 # Attachments too large for a tool result are at GET /v1/remote/mcp/attachments?account=&message_id=&part_id=, and
 # POST /v1/remote/mcp/drafts takes a "draft" JSON field plus file parts.
+# An account can also be signed in over the management API, which the control panel uses: POST
+# /v8/management/remote-mcp/sign-in returns the consent URL, the browser is redirected to /remote-mcp/callback on this
+# proxy (or the callback URL is posted to /v8/management/oauth/callback), and /v8/management/oauth/status reports the
+# outcome. The running service needs the client's environment variables for it.
+# signed-in-grants gives a client every signed-in account that oauth-capability-accounts does not name, under its email
+# as the alias, so that a new sign-in is usable without a configuration change.
 # It sits under access: in the v8 layout (a top-level copy still loads).
 # remote-mcp:
 #   servers:
 #     search: {enabled: true}
 #     chat: {enabled: false}
+#   signed-in-grants:
+#     - client-key: "your-api-key-1"
+#       capabilities: [mcp.gmail, mcp.drive, mcp.calendar]
 
 # Account-scoped grants for Claude Messages and MCP tools and Codex Realtime.
 # When configured, these grants replace the legacy connector key above. Use [] to deny all.
