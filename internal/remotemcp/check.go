@@ -2,8 +2,10 @@ package remotemcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 
 	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
@@ -49,11 +51,11 @@ func (g *Gateway) check(ctx context.Context, auth *coreauth.Auth, s server) stri
 	}
 	sess, err := openSession(ctx, g.clientFor(ctx, auth), s.url, token)
 	if err != nil {
-		return "FAILED: " + err.Error()
+		return failed("", err)
 	}
 	tools, err := sess.tools(ctx)
 	if err != nil {
-		return "FAILED: " + err.Error()
+		return failed("", err)
 	}
 	name := probeTool(tools)
 	if name == "" {
@@ -61,12 +63,22 @@ func (g *Gateway) check(ctx context.Context, auth *coreauth.Auth, s server) stri
 	}
 	raw, err := sess.call(ctx, name, nil)
 	if err != nil {
-		return "FAILED calling " + name + ": " + err.Error()
+		return failed(" calling "+name, err)
 	}
 	if reply := ojson.ParseBytes(raw); reply.Get("isError").Bool() {
-		return "FAILED calling " + name + ": " + reply.Get("content.0.text").String()
+		return "FAILED calling " + name + ": " + oneLine(reply.Get("content.0.text").String(), token)
 	}
 	return "ok (called " + name + ")"
+}
+
+// failed reports a server's answer to a token the authorization server has just issued, so a 401 is the server
+// refusing the account and not a lapsed sign-in.
+func failed(during string, err error) string {
+	var refused *statusError
+	if errors.As(err, &refused) && refused.status == http.StatusUnauthorized {
+		return "FAILED" + during + ": calls are refused for this account: " + err.Error()
+	}
+	return "FAILED" + during + ": " + err.Error()
 }
 
 func probeTool(tools []mcpgateway.Tool) string {

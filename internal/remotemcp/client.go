@@ -115,9 +115,7 @@ func (s *session) request(ctx context.Context, method string, params any, notifi
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		// Google explains a disabled API or a missing scope in the body, which holds no credential.
-		detail, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBytes))
-		return nil, fmt.Errorf("MCP %s: HTTP %d: %s", method, resp.StatusCode, strings.ReplaceAll(strings.TrimSpace(string(detail)), s.token, "[redacted]"))
+		return nil, refusal(method, resp, s.token)
 	}
 	if id := resp.Header.Get("Mcp-Session-Id"); id != "" {
 		s.sessionID = id
@@ -163,7 +161,7 @@ func (s *session) request(ctx context.Context, method string, params any, notifi
 		return nil, fmt.Errorf("MCP %s: unreadable response", method)
 	}
 	if reply.Error != nil {
-		return nil, fmt.Errorf("MCP %s: %s", method, reply.Error.Message)
+		return nil, fmt.Errorf("MCP %s: %s", method, oneLine(reply.Error.Message, s.token))
 	}
 	return reply.Result, nil
 }

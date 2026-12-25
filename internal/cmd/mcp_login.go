@@ -64,8 +64,11 @@ func DoRemoteMCPLogin(cfg *config.Config, oauth, serverList string, options *Log
 		os.Exit(1)
 	}
 	fmt.Printf("Signed in as %s, saved to %s\n", record.Label, path)
-	fmt.Printf("access.remote-mcp.signed-in-grants covers it. To grant it on its own instead, add under access.oauth-capability-accounts:\n  <alias>:\n    provider: %s\n    credential-id: %q\n    subject: %q\n    organization: %q\n",
-		remotemcp.Provider, record.ID, record.Metadata["email"], record.Metadata["sub"])
+	// signed-in-grants already gives the configured client keys every signed-in account.
+	if cfg.RemoteMCP == nil || len(cfg.RemoteMCP.SignedInGrants) == 0 {
+		fmt.Printf("To grant it, add under access.oauth-capability-accounts:\n  <alias>:\n    provider: %s\n    credential-id: %q\n    subject: %q\n    organization: %q\n",
+			remotemcp.Provider, record.ID, record.Metadata["email"], record.Metadata["sub"])
+	}
 	remotemcp.Check(ctx, cfg, record, os.Stdout)
 	if left, all := remotemcp.LeftOut(cfg, record); len(left) > 0 {
 		fmt.Printf("Not consented: %s. To add them, sign the same account in again, naming every server wanted:\n  %s --mcp-login %s --mcp-login-servers %s\n",
