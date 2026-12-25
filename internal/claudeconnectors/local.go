@@ -275,6 +275,9 @@ func announceDeferredTools(doc *ojson.Doc, search string, accounts, byArgument [
 	_ = doc.Set("system", blocks)
 }
 
+// HasHiddenRounds reports whether a round was continued that the client has not seen.
+func (l *LocalTools) HasHiddenRounds() bool { return len(l.rounds) != 0 }
+
 func (l *LocalTools) Owns(name string) bool {
 	_, ok := l.targets[name]
 	return ok

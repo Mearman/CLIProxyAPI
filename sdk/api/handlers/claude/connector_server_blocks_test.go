@@ -28,7 +28,7 @@ func TestCarriedServerCallPrecedesItsResultInTheClientStream(t *testing.T) {
 	}
 	var kinds []string
 	var query string
-	frames, _, err := parseConnectorStream(public, func(string) bool { return false })
+	frames, _, err := parseConnectorStream(public, func(string) bool { return false }, false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -27,7 +27,7 @@ func TestConnectorStreamKeepsClientToolAndReindexesAfterInternalCall(t *testing.
 		wire = common.AppendSSEEventString(wire, ojson.Get(raw, "type").String(), raw, 2)
 	}
 	owns := func(name string) bool { return name == "connector_tool" }
-	frames, reply, err := parseConnectorStream(wire, owns)
+	frames, reply, err := parseConnectorStream(wire, owns, false)
 	if err != nil || ojson.GetBytes(reply, "content.0.input.query").String() != "test" {
 		t.Fatalf("did not reconstruct the streamed connector arguments: %v", err)
 	}
@@ -40,7 +40,7 @@ func TestConnectorStreamKeepsClientToolAndReindexesAfterInternalCall(t *testing.
 		t.Fatalf("public stream did not preserve only the reindexed external tool: %s", public)
 	}
 	cut := strings.Index(string(wire), "event: message_stop")
-	if _, _, err = parseConnectorStream(wire[:cut], owns); err == nil {
+	if _, _, err = parseConnectorStream(wire[:cut], owns, false); err == nil {
 		t.Fatal("accepted incomplete stream containing a connector call")
 	}
 }
@@ -57,7 +57,7 @@ func TestConnectorStreamHandlesEmptyToolInputDelta(t *testing.T) {
 	} {
 		wire = common.AppendSSEEventString(wire, ojson.Get(raw, "type").String(), raw, 2)
 	}
-	_, reply, err := parseConnectorStream(wire, func(name string) bool { return name == "connector_tool" })
+	_, reply, err := parseConnectorStream(wire, func(name string) bool { return name == "connector_tool" }, false)
 	if err != nil || ojson.GetBytes(reply, "content.0.input").Raw != "{}" {
 		t.Fatalf("empty input delta did not preserve the starter input object: %v", err)
 	}

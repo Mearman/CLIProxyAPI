@@ -141,7 +141,7 @@ func (h *ClaudeCodeAPIHandler) handleConnectorStream(c *gin.Context, payload []b
 			}
 			return
 		}
-		frames, reply, err := parseConnectorStream(raw, local.Owns)
+		frames, reply, err := parseConnectorStream(raw, local.Owns, local.HasHiddenRounds())
 		if err != nil {
 			fail(connectorError(err))
 			return
@@ -235,7 +235,8 @@ func resolveStreamConnectors(ctx context.Context, local *claudeconnectors.LocalT
 	}
 }
 
-func parseConnectorStream(wire []byte, owns func(string) bool) ([][]byte, []byte, error) {
+// parseConnectorStream also returns the reassembled reply when keeping is set and the response asks the client to run a tool, so that the rounds hidden before it are kept.
+func parseConnectorStream(wire []byte, owns func(string) bool, keeping bool) ([][]byte, []byte, error) {
 	if ojson.ValidBytes(wire) {
 		return nil, wire, nil
 	}
@@ -264,7 +265,7 @@ func parseConnectorStream(wire []byte, owns func(string) bool) ([][]byte, []byte
 		}
 		blocks.ObserveEvent(event)
 	}
-	if !hasConnector {
+	if !hasConnector && (!keeping || reason != "tool_use") {
 		return frames, nil, nil
 	}
 	content, complete := blocks.Content()
@@ -332,7 +333,7 @@ func withCarriedContent(response []byte, carried []json.RawMessage) ([]byte, err
 // withCarriedStream is withCarriedContent for an event stream: the carried blocks take the first indexes and every
 // later block moves up.
 func withCarriedStream(wire []byte, carried []json.RawMessage) ([]byte, error) {
-	frames, _, err := parseConnectorStream(wire, func(string) bool { return false })
+	frames, _, err := parseConnectorStream(wire, func(string) bool { return false }, false)
 	if err != nil {
 		return nil, err
 	}
