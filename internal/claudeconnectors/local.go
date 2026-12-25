@@ -159,10 +159,56 @@ func (g *Gateway) PrepareLocal(ctx context.Context, principal string, payload []
 		slices.Sort(byArgument)
 		announceDeferredTools(doc, search, accounts, byArgument)
 	}
+	dropMissingReferences(doc)
 	if len(local.targets) == 0 {
 		return doc.Bytes(), nil
 	}
 	return doc.Bytes(), local
+}
+
+// remoteToolPrefix starts the name of every tool of the remote MCP gateway.
+const remoteToolPrefix = "mcp__cliproxy__"
+
+// dropMissingReferences removes references in the history to remote MCP tools the request does not define, which the API
+// refuses. A tool goes missing when its server cannot be listed, or its grant or consent is withdrawn.
+func dropMissingReferences(doc *ojson.Doc) {
+	defined := make(map[string]bool)
+	for _, entry := range doc.Get("tools").Array() {
+		defined[entry.Get("name").String()] = true
+	}
+	prune := func(path string, list ojson.Result, emptied any) {
+		kept := []json.RawMessage{}
+		for _, item := range list.Array() {
+			name := item.Get("tool_name").String()
+			if item.Get("type").String() == "tool_reference" && strings.HasPrefix(name, remoteToolPrefix) && !defined[name] {
+				continue
+			}
+			kept = append(kept, json.RawMessage(item.Raw))
+		}
+		if len(kept) == len(list.Array()) {
+			return
+		}
+		if len(kept) == 0 && emptied != nil {
+			_ = doc.Set(path, emptied)
+			return
+		}
+		_ = doc.Set(path, kept)
+	}
+	for i, message := range doc.Get("messages").Array() {
+		for j, block := range message.Get("content").Array() {
+			path := "messages." + strconv.Itoa(i) + ".content." + strconv.Itoa(j) + ".content"
+			switch block.Get("type").String() {
+			case "tool_search_tool_result":
+				if list := block.Get("content.tool_references"); list.IsArray() {
+					prune(path+".tool_references", list, nil)
+				}
+			case "tool_result":
+				if list := block.Get("content"); list.IsArray() {
+					prune(path, list, "The tool is no longer available.")
+				}
+			}
+		}
+	}
 }
 
 // searchToolName returns the name of the API's own tool search tool in the request, or "" when it has none.

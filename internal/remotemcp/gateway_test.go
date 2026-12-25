@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/MoeForge/moego/base64"
@@ -30,6 +31,10 @@ type fakeGoogle struct {
 	forms  []url.Values
 	// stall, when set, holds every MCP request until it is closed.
 	stall chan struct{}
+	// requests counts MCP requests, broken fails them and onRefresh runs inside a token refresh.
+	requests  atomic.Int32
+	broken    atomic.Bool
+	onRefresh atomic.Pointer[func()]
 	// reads counts attachment downloads.
 	reads int
 }
@@ -40,6 +45,10 @@ func newFakeGoogle(t *testing.T) *fakeGoogle {
 	pdf := base64.RawURLEncoding.EncodeToString([]byte("%PDF-1.7\x00\xff"))
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/auth" {
+			if strings.Contains(r.URL.Query().Get("scope"), "busy") {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			target := "/v3/signin/identifier"
 			if strings.Contains(r.URL.Query().Get("scope"), "made.up") {
 				target = "/signin/oauth/error?authError=x"
@@ -49,6 +58,9 @@ func newFakeGoogle(t *testing.T) *fakeGoogle {
 		}
 		if r.URL.Path == "/token" {
 			_ = r.ParseForm()
+			if hook := f.onRefresh.Load(); hook != nil && r.PostForm.Get("grant_type") == "refresh_token" {
+				(*hook)()
+			}
 			if r.PostForm.Get("refresh_token") == "expired" {
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = io.WriteString(w, `{"error":"invalid_grant"}`)
@@ -74,6 +86,11 @@ func newFakeGoogle(t *testing.T) *fakeGoogle {
 		}
 		switch {
 		case r.URL.Path == "/mcp":
+			f.requests.Add(1)
+			if f.broken.Load() {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
 			if f.stall != nil {
 				<-f.stall
 			}

@@ -29,6 +29,7 @@ func TestAServerThatNeverAnswersDoesNotHoldUpBinding(t *testing.T) {
 	f.stall = make(chan struct{})
 	t.Cleanup(func() { close(f.stall) })
 	g, _ := testGateway(t, f, map[string][]string{"work": {"mcp.gmail"}})
+	g.firstListWait = time.Second
 	done := make(chan []string, 1)
 	go func() {
 		tools, _ := g.BindTools(context.Background(), "key")
@@ -41,6 +42,12 @@ func TestAServerThatNeverAnswersDoesNotHoldUpBinding(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("binding waits for the server")
+	}
+	// Once the first wait is over, a request does not wait for the hung server at all.
+	before := time.Now()
+	g.BindTools(context.Background(), "key")
+	if waited := time.Since(before); waited >= g.firstListWait/2 {
+		t.Fatalf("a later request waited %s", waited)
 	}
 }
 

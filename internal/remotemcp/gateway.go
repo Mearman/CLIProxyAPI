@@ -22,6 +22,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -84,12 +85,22 @@ type Gateway struct {
 	mu       sync.Mutex
 	tokens   map[string]accessToken
 	catalogs map[string]catalog
-	// inflight holds when each running tool listing started, and listing counts them.
+	// inflight holds when each running tool listing started and listed closes when it ends. There is at most one per
+	// server and account, so a server that never answers holds one goroutine and connection, not one per refresh.
 	inflight map[string]time.Time
+	listed   map[string]chan struct{}
 	listing  sync.WaitGroup
-	// refreshing serialises token refreshes per account, so that a replaced refresh token is never used again.
-	refreshing map[string]*sync.Mutex
+	// firstListWait is how long after a first listing starts that requests still wait for it. It bounds our own wait
+	// and leaves the upstream request running.
+	firstListWait time.Duration
+	// refreshes shares one token refresh per account among its callers, so that a replaced token is never used twice.
+	refreshes singleflight.Group
+	// rotations holds replacement refresh tokens the store has not accepted yet.
+	rotations map[string]rotation
 }
+
+// rotation is a refresh token and the one the authorization server replaced it with.
+type rotation struct{ used, replacement string }
 
 // New returns a gateway over the stored accounts.
 func New(manager *coreauth.Manager, currentConfig func() *config.SDKConfig) *Gateway {
@@ -97,7 +108,8 @@ func New(manager *coreauth.Manager, currentConfig func() *config.SDKConfig) *Gat
 		manager: manager, config: currentConfig, gmailAPI: "https://gmail.googleapis.com",
 		client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		tokens: make(map[string]accessToken), catalogs: make(map[string]catalog),
-		inflight: make(map[string]time.Time), refreshing: make(map[string]*sync.Mutex),
+		inflight: make(map[string]time.Time), listed: make(map[string]chan struct{}),
+		firstListWait: 5 * time.Second, rotations: make(map[string]rotation),
 	}
 }
 
@@ -153,24 +165,55 @@ func holds(auth *coreauth.Auth, oauth string, needs []string) bool {
 // share scopes, so any one of them would offer servers that were never consented to.
 func covers(auth *coreauth.Auth, s server) bool { return holds(auth, s.oauth, s.scopes) }
 
-func (g *Gateway) token(ctx context.Context, auth *coreauth.Auth) (string, error) {
-	g.mu.Lock()
-	lock := g.refreshing[auth.ID]
-	if lock == nil {
-		lock = &sync.Mutex{}
-		g.refreshing[auth.ID] = lock
-	}
-	g.mu.Unlock()
-	lock.Lock()
-	defer lock.Unlock()
+// latest returns the record as the manager now holds it.
+func (g *Gateway) latest(auth *coreauth.Auth) *coreauth.Auth {
 	if g.manager != nil {
-		if latest, found := g.manager.GetByID(auth.ID); found {
-			auth = latest
+		if current, found := g.manager.GetByID(auth.ID); found {
+			return current
 		}
 	}
-	// A refresh may replace the token, so it is finished and stored even if the request is cancelled.
-	ctx = context.WithoutCancel(ctx)
-	refresh := metadata(auth, "refresh_token")
+	return auth
+}
+
+// refreshToken returns the token to refresh with: the record's, unless the store has yet to accept its replacement.
+func (g *Gateway) refreshToken(ctx context.Context, auth *coreauth.Auth) string {
+	stored := metadata(auth, "refresh_token")
+	g.mu.Lock()
+	pending, found := g.rotations[auth.ID]
+	g.mu.Unlock()
+	if !found {
+		return stored
+	}
+	if stored != pending.used {
+		// Signed in again, or stored by another route.
+		g.mu.Lock()
+		delete(g.rotations, auth.ID)
+		g.mu.Unlock()
+		return stored
+	}
+	g.keepRefreshToken(ctx, auth, pending.used, pending.replacement)
+	return pending.replacement
+}
+
+func (g *Gateway) token(ctx context.Context, auth *coreauth.Auth) (string, error) {
+	auth = g.latest(auth)
+	hash := sha256.Sum256([]byte(metadata(auth, "refresh_token")))
+	// A refresh may replace the token, so it is finished and stored even if this request is cancelled.
+	detached := context.WithoutCancel(ctx)
+	result := g.refreshes.DoChan(auth.ID+string(hash[:]), func() (any, error) {
+		return g.refresh(detached, g.latest(auth))
+	})
+	select {
+	case done := <-result:
+		value, _ := done.Val.(string)
+		return value, done.Err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+func (g *Gateway) refresh(ctx context.Context, auth *coreauth.Auth) (string, error) {
+	refresh := g.refreshToken(ctx, auth)
 	if refresh == "" {
 		return "", errors.New("account holds no refresh token; sign it in again with --mcp-login")
 	}
@@ -200,9 +243,8 @@ func (g *Gateway) token(ctx context.Context, auth *coreauth.Auth) (string, error
 		return "", err
 	}
 	if tokens.RefreshToken != "" && tokens.RefreshToken != refresh {
-		if err = g.keepRefreshToken(ctx, auth, tokens.RefreshToken); err != nil {
-			return "", fmt.Errorf("account %s: store the replaced refresh token: %w", auth.ID, err)
-		}
+		// The record may still hold the token before this one if an earlier save failed.
+		g.keepRefreshToken(ctx, auth, metadata(auth, "refresh_token"), tokens.RefreshToken)
 		hash = sha256.Sum256([]byte(tokens.RefreshToken))
 	}
 	g.mu.Lock()
@@ -211,19 +253,27 @@ func (g *Gateway) token(ctx context.Context, auth *coreauth.Auth) (string, error
 	return tokens.AccessToken, nil
 }
 
-// keepRefreshToken stores a replacement refresh token. Without a manager the caller's record takes it, to be saved there.
-func (g *Gateway) keepRefreshToken(ctx context.Context, auth *coreauth.Auth, refresh string) error {
+// keepRefreshToken stores a replacement refresh token, provided the record still holds the one it replaces, so that a
+// sign-in made meanwhile is never overwritten. A replacement the store refuses is held and tried again at the next use.
+// Without a manager the caller's record takes it, to be saved there.
+func (g *Gateway) keepRefreshToken(ctx context.Context, auth *coreauth.Auth, used, replacement string) {
 	if g.manager != nil {
-		_, stored, err := g.manager.Modify(ctx, auth.ID, 0, func(latest *coreauth.Auth) error {
-			latest.Metadata["refresh_token"] = refresh
-			return nil
-		})
-		if stored || err != nil {
-			return err
+		if _, found := g.manager.GetByID(auth.ID); found {
+			unchanged := func(current *coreauth.Auth) bool { return metadata(current, "refresh_token") == used }
+			stored, _ := g.manager.PersistMetadataEntry(ctx, auth.ID, 0, "refresh_token", replacement, unchanged)
+			current, _ := g.manager.GetByID(auth.ID)
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			if stored || current == nil || !unchanged(current) {
+				delete(g.rotations, auth.ID)
+				return
+			}
+			g.rotations[auth.ID] = rotation{used: used, replacement: replacement}
+			log.Warnf("remote MCP: the replaced refresh token of %s is not stored yet; it is lost if the proxy stops first", auth.ID)
+			return
 		}
 	}
-	auth.Metadata["refresh_token"] = refresh
-	return nil
+	auth.Metadata["refresh_token"] = replacement
 }
 
 func (g *Gateway) accounts(cfg *config.SDKConfig, principal string) []account {
@@ -318,22 +368,42 @@ func (t *target) finish() error {
 	return nil
 }
 
-// serverTools returns the cached tools of a server without waiting for it. Servers are listed in the background, because this runs on the request path and no timeout may be put on a connected upstream: an unanswering server must only cost its own tools. A stale list is served while it is refreshed.
-func (g *Gateway) serverTools(ctx context.Context, a account, s server) []mcpgateway.Tool {
+// startListing returns the key of a server's catalogue, listing it in the background if it is out of date. Listing runs
+// off the request path because no timeout may be put on a connected upstream: a server that never answers must only cost
+// its own tools.
+func (g *Gateway) startListing(ctx context.Context, a account, s server) string {
 	key := a.auth.ID + "\x00" + s.name + "\x00" + s.url
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	cached := g.catalogs[key]
-	if time.Now().Before(cached.expires) {
-		return cached.tools
-	}
-	// A listing that outlived the catalogue is given up on, not cancelled, and another is started.
-	if started, running := g.inflight[key]; !running || time.Since(started) > catalogTTL {
+	if _, running := g.inflight[key]; !running && !time.Now().Before(g.catalogs[key].expires) {
 		g.inflight[key] = time.Now()
+		g.listed[key] = make(chan struct{})
 		g.listing.Add(1)
 		go g.list(context.WithoutCancel(ctx), key, a, s)
 	}
-	return cached.tools
+	return key
+}
+
+// serverTools returns the last good list. A server never listed yet is waited for until firstListWait after its listing
+// started, so that the first request after a restart has its tools and a hung server delays no later one.
+func (g *Gateway) serverTools(ctx context.Context, key string) []mcpgateway.Tool {
+	g.mu.Lock()
+	_, known := g.catalogs[key]
+	started, running := g.inflight[key]
+	done := g.listed[key]
+	g.mu.Unlock()
+	if !known && running {
+		timer := time.NewTimer(time.Until(started.Add(g.firstListWait)))
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.catalogs[key].tools
 }
 
 func (g *Gateway) list(ctx context.Context, key string, a account, s server) {
@@ -346,14 +416,17 @@ func (g *Gateway) list(ctx context.Context, key string, a account, s server) {
 			tools, err = sess.tools(ctx)
 		}
 	}
-	ttl := catalogTTL
-	if err != nil {
-		ttl = catalogRetryTTL
-		log.Warnf("remote MCP: listing the %s tools of %s failed: %v", s.name, a.auth.ID, err)
-	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	ttl := catalogTTL
+	if err != nil {
+		// Histories refer to these tools, so a failure keeps the last good list.
+		ttl, tools = catalogRetryTTL, g.catalogs[key].tools
+		log.Warnf("remote MCP: listing the %s tools of %s failed: %v", s.name, a.auth.ID, err)
+	}
 	g.catalogs[key] = catalog{tools: tools, expires: time.Now().Add(ttl)}
+	close(g.listed[key])
+	delete(g.listed, key)
 	delete(g.inflight, key)
 }
 
@@ -366,6 +439,15 @@ func (g *Gateway) targets(ctx context.Context, principal string) []target {
 	accounts := g.accounts(cfg, principal)
 	enabled := servers(cfg.RemoteMCP)
 	results := make([][]target, len(accounts)*len(enabled))
+	// Every listing is started before any is waited for, so that the waits overlap.
+	keys := make([]string, len(results))
+	for i, a := range accounts {
+		for j, s := range enabled {
+			if metadata(a.auth, "oauth") == s.oauth && a.allowsServer(s.name) && covers(a.auth, s) {
+				keys[i*len(enabled)+j] = g.startListing(ctx, a, s)
+			}
+		}
+	}
 	for i, a := range accounts {
 		for j, s := range enabled {
 			if metadata(a.auth, "oauth") != s.oauth {
@@ -375,10 +457,10 @@ func (g *Gateway) targets(ctx context.Context, principal string) []target {
 			if s.name == gmailServer {
 				results[slot] = attachmentTargets(a, s)
 			}
-			if !a.allowsServer(s.name) || !covers(a.auth, s) {
+			if keys[slot] == "" {
 				continue
 			}
-			for _, entry := range g.serverTools(ctx, a, s) {
+			for _, entry := range g.serverTools(ctx, keys[slot]) {
 				capability := serverCapability(s.name) + "/" + entry.Name
 				if entry.Name != "" && len(entry.InputSchema) != 0 && a.allows(capability) {
 					results[slot] = append(results[slot], target{tool: entry, server: s, upstream: entry.Name, capability: capability, needs: s.scopes, accounts: []account{a}})

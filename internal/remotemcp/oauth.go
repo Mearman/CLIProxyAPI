@@ -81,8 +81,8 @@ func random() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
-// rejects asks for the authorization page without following redirects or signing in. A refusal redirects to an error page
-// (Google: /signin/oauth/error) or back with an error (RFC 6749 section 4.1.2.1); acceptance redirects to sign-in.
+// rejects asks for the authorization page without following redirects or signing in. Google refuses scopes by
+// redirecting to /signin/oauth/error and accepts them by redirecting to sign-in.
 func rejects(ctx context.Context, client *http.Client, authorizationURL string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, credentialTimeout)
 	defer cancel()
@@ -102,14 +102,21 @@ func rejects(ctx context.Context, client *http.Client, authorizationURL string) 
 		return false, fmt.Errorf("check the scopes with the authorization server: %w", err)
 	}
 	_ = resp.Body.Close()
-	if resp.StatusCode >= http.StatusBadRequest {
-		return true, nil
-	}
-	location, err := resp.Location()
-	if err != nil {
+	// Only the error page means the scopes are refused. Anything else unexpected stops the sign-in, because carrying on
+	// without a server would replace the stored consent with a narrower one.
+	if location, errLocation := resp.Location(); errLocation == nil {
+		if strings.HasSuffix(location.Path, "/oauth/error") {
+			return true, nil
+		}
+		if reason := location.Query().Get("error"); reason != "" {
+			return false, fmt.Errorf("check the scopes with the authorization server: it answered %s", reason)
+		}
 		return false, nil
 	}
-	return strings.HasSuffix(location.Path, "/oauth/error") || location.Query().Has("error"), nil
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("check the scopes with the authorization server: HTTP %d; try again", resp.StatusCode)
+	}
+	return false, nil
 }
 
 // LeftOut returns the enabled servers of the record's authorization server that its consent does not cover, and every
