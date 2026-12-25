@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -87,7 +88,7 @@ func TestOAuthCapabilityCatalogueIsOrderedAndComplete(t *testing.T) {
 		}
 		previous = capability.ID
 		seen[capability.ID] = true
-		if capability.Summary == "" || (capability.Provider != "claude" && capability.Provider != "codex") ||
+		if capability.Summary == "" || !slices.Contains([]string{"claude", "codex", "mcp"}, capability.Provider) ||
 			!strings.HasPrefix(capability.ID, capability.Provider+".") {
 			t.Fatalf("incomplete capability %+v", capability)
 		}
@@ -100,7 +101,7 @@ func TestOAuthCapabilityCatalogueIsOrderedAndComplete(t *testing.T) {
 	for id, access := range map[string]string{
 		"claude.cloud.sessions.list": "read", "claude.cloud.sessions.create": "write", "claude.cloud.sessions.delete": "destructive",
 		"claude.cloud.environments.delete_shared": "destructive", "claude.artifacts.assets.delete": "destructive",
-		"codex.account.usage": "read", "claude.account.skills.list": "read",
+		"codex.account.usage": "read", "mcp.gmail.attachments.read": "read", "claude.account.skills.list": "read",
 	} {
 		found := false
 		for _, capability := range response.Capabilities {
@@ -128,8 +129,8 @@ func TestOAuthCapabilityCatalogueCoversGrantNames(t *testing.T) {
 	for _, pattern := range response.Patterns {
 		listed[pattern.Prefix] = true
 	}
-	grantName := regexp.MustCompile(`^(claude\.(account|artifacts|cloud|voice|connectors)|codex\.(account|apps|cloud|workspace|realtime))(\.[a-z_-]+)*$`)
-	for _, dir := range []string{"../../../claudeconnectors", "../../../client/codex/account", "../../../client/codex/live"} {
+	grantName := regexp.MustCompile(`^(claude\.(account|artifacts|cloud|voice|connectors)|codex\.(account|apps|cloud|workspace|realtime)|mcp\.gmail)(\.[a-z_-]+)*$`)
+	for _, dir := range []string{"../../../claudeconnectors", "../../../client/codex/account", "../../../client/codex/live", "../../../remotemcp"} {
 		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
 		if err != nil || len(files) == 0 {
 			t.Fatalf("no sources in %s: %v", dir, err)

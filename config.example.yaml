@@ -188,7 +188,7 @@ access:
 # and off). Sign an account in with GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET set:
 #   cli-proxy-api --mcp-login google [--mcp-login-servers gmail,drive]
 # which stores it with the other logins and calls each server once; --mcp-check repeats the calls.
-# Nothing is offered until a client key is granted: add the account under oauth-capability-accounts (provider mcp-oauth,
+# Nothing is offered until a client key is granted: add the account under oauth-capability-accounts (provider mcp,
 # subject the email, organization the OpenID subject, both printed at sign-in) and grant mcp.<server>,
 # mcp.<server>/<tool>, mcp.gmail.attachments.read or mcp.gmail.attachments.draft. mcp.gmail includes every tool the
 # server lists, sending included. Granted tools are added to Claude Messages requests and listed at /v1/remote/mcp.

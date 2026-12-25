@@ -92,7 +92,7 @@ func testGateway(t *testing.T, f *fakeGoogle, grants map[string][]string) (*Gate
 	}
 	manager := coreauth.NewManager(nil, nil, nil)
 	for alias := range grants {
-		id := "mcp-oauth-google-" + alias + ".json"
+		id := "mcp-google-" + alias + ".json"
 		if _, err := manager.Register(context.Background(), &coreauth.Auth{ID: id, Provider: Provider, Metadata: map[string]any{
 			"oauth": "google", "email": alias + "@example.com", "sub": alias, "refresh_token": alias,
 			"scopes": []any{"https://www.googleapis.com/auth/gmail.readonly"},

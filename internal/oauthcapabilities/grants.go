@@ -36,7 +36,7 @@ func Matches(account config.OAuthCapabilityAccount, auth *coreauth.Auth) bool {
 		subjectKey, organizationKey = "account_uuid", "organization_uuid"
 	case "codex":
 		subjectKey, organizationKey = "email", "account_id"
-	case "mcp-oauth":
+	case "mcp":
 		// The email names the account; the OpenID subject catches a reassigned address.
 		subjectKey, organizationKey = "email", "sub"
 	default:

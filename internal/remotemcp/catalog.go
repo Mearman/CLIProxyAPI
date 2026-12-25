@@ -9,7 +9,7 @@ import (
 )
 
 // Provider is the stored credential type of a signed-in remote MCP account. No model is ever registered for it.
-const Provider = "mcp-oauth"
+const Provider = "mcp"
 
 const (
 	scopePrefix = "https://www.googleapis.com/auth/"
