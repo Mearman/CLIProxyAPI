@@ -1301,7 +1301,7 @@ upstream:
 #       disabled: false # optional: set to true to disable this provider without removing it
 #       prefix: "test" # optional: require calls like "test/kimi-k2" to target this provider's credentials
 #       base-url: "https://openrouter.ai/api/v1" # The base URL of the provider.
-#       discover-models: false # optional: read the served models from base-url/models on an interval, registering them while it answers and withdrawing them while it does not; cooldowns of such a provider are not shared
+#       discover-models: false # optional: read the served models from base-url/models on an interval, registering them while it answers and withdrawing them while it does not, except that a failed read keeps models no other provider serves; cooldowns of such a provider are not shared
 #       connect-timeout-seconds: 0 # optional: bound opening the connection and use a fresh one per request, for a route that may silently drop packets
 #       support-prompt-cache-key: false # optional: derive prompt_cache_key for requests from all input protocols
 #       disable-cooling: false # optional provider override: true disables cooling, false enables it; omit to inherit global

@@ -18,7 +18,7 @@ import (
 const (
 	// compatDiscoveryInterval is how often the served models of discover-models providers are read.
 	compatDiscoveryInterval = 5 * time.Second
-	// compatDiscoveryTimeout bounds one read, so a route that drops packets is withdrawn within an interval and this.
+	// compatDiscoveryTimeout bounds one read, so a route that drops packets is withdrawn within an interval and this while another route serves its models.
 	compatDiscoveryTimeout = 3 * time.Second
 	// compatDiscoveryBodyLimit bounds the listing read from a server.
 	compatDiscoveryBodyLimit = 1 << 20
@@ -86,34 +86,61 @@ func (s *Service) startCompatDiscovery(ctx context.Context) {
 	}()
 }
 
+// compatRead is the outcome of one read of a discover-models provider's listing.
+type compatRead struct {
+	name   string
+	served []string
+	err    error
+}
+
 // discoverCompatModels reads every discover-models provider once, concurrently, and registers again the credentials of those whose models changed.
+//
+// A failed read withdraws a provider's models only when another provider answered this round for all of them. A read fails as readily on a loaded host or a busy server as on a dead one, and withdrawing a model's last route turns its requests into "unknown provider" errors that clients do not retry. A route that is really down then answers requests with its connection error instead.
 func (s *Service) discoverCompatModels(ctx context.Context) {
 	cfg := s.currentConfig()
 	if cfg == nil {
 		return
 	}
+	var reads []*compatRead
 	var wg sync.WaitGroup
 	for i := range cfg.OpenAICompatibility {
 		compat := cfg.OpenAICompatibility[i]
 		if compat.Disabled || !compat.DiscoverModels {
 			continue
 		}
+		read := &compatRead{name: compat.Name}
+		reads = append(reads, read)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			served, err := readServedModels(ctx, &compat)
-			if ctx.Err() != nil || !s.compatDiscovered.set(compat.Name, served) {
-				return
-			}
-			if err != nil {
-				log.Warnf("openai-compatibility %s: models withdrawn: %v", compat.Name, err)
-			} else {
-				log.Infof("openai-compatibility %s: serves %v", compat.Name, served)
-			}
-			s.registerCompatProviderAgain(ctx, compat.Name)
+			read.served, read.err = readServedModels(ctx, &compat)
 		}()
 	}
 	wg.Wait()
+	if ctx.Err() != nil {
+		return
+	}
+	answered := map[string]bool{}
+	for _, read := range reads {
+		for _, model := range read.served {
+			answered[model] = true
+		}
+	}
+	for _, read := range reads {
+		if read.err != nil && slices.ContainsFunc(s.compatDiscovered.models(read.name), func(model string) bool { return !answered[model] }) {
+			log.Debugf("openai-compatibility %s: keeping the last listing, no other route answers for its models: %v", read.name, read.err)
+			continue
+		}
+		if !s.compatDiscovered.set(read.name, read.served) {
+			continue
+		}
+		if read.err != nil {
+			log.Warnf("openai-compatibility %s: models withdrawn: %v", read.name, read.err)
+		} else {
+			log.Infof("openai-compatibility %s: serves %v", read.name, read.served)
+		}
+		s.registerCompatProviderAgain(ctx, read.name)
+	}
 }
 
 func (s *Service) registerCompatProviderAgain(ctx context.Context, name string) {

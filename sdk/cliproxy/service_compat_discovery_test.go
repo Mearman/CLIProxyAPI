@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
@@ -55,4 +56,47 @@ func TestOpenAICompatModelsFollowDiscovery(t *testing.T) {
 	if got := ids(); got != nil {
 		t.Fatalf("withdrawn: %v", got)
 	}
+}
+
+func TestFailedReadKeepsTheLastRouteOfAModel(t *testing.T) {
+	var lanDown, tailnetDown atomic.Bool
+	listing := func(down *atomic.Bool) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if down.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":[{"id":"m"}]}`))
+		}))
+	}
+	lan, tailnet := listing(&lanDown), listing(&tailnetDown)
+	defer lan.Close()
+	defer tailnet.Close()
+	s := &Service{cfg: &config.Config{OpenAICompatibility: []config.OpenAICompatibility{
+		{Name: "lan", BaseURL: lan.URL, DiscoverModels: true},
+		{Name: "tailnet", BaseURL: tailnet.URL, DiscoverModels: true},
+	}}}
+	check := func(step string, wantLan, wantTailnet []string) {
+		t.Helper()
+		s.discoverCompatModels(context.Background())
+		if got := s.compatDiscovered.models("lan"); !slices.Equal(got, wantLan) {
+			t.Fatalf("%s: lan serves %v, want %v", step, got, wantLan)
+		}
+		if got := s.compatDiscovered.models("tailnet"); !slices.Equal(got, wantTailnet) {
+			t.Fatalf("%s: tailnet serves %v, want %v", step, got, wantTailnet)
+		}
+	}
+	m := []string{"m"}
+	check("both answer", m, m)
+	lanDown.Store(true)
+	check("one route down is withdrawn", nil, m)
+	tailnetDown.Store(true)
+	check("the last route is kept", nil, m)
+	lanDown.Store(false)
+	check("a recovered route lets the failing one go", m, nil)
+	tailnetDown.Store(false)
+	check("both back", m, m)
+	lanDown.Store(true)
+	tailnetDown.Store(true)
+	check("both failing at once keeps both", m, m)
 }
