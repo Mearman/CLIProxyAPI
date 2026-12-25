@@ -14,6 +14,7 @@ import (
 	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/mcpgateway"
+	log "github.com/sirupsen/logrus"
 )
 
 type LocalTools struct {
@@ -27,6 +28,9 @@ type LocalTools struct {
 	remote map[string]bool
 	// carried holds the server tool blocks of the rounds continued without the client seeing them.
 	carried []json.RawMessage
+	// rounds holds the whole messages of those rounds, and ran the tools they called.
+	rounds []json.RawMessage
+	ran    []mcpgateway.BoundTool
 }
 
 type wireToolsKey struct{}
@@ -58,10 +62,14 @@ func ObserveWireTools(ctx context.Context, doc *ojson.Doc, native bool, original
 	tracker.names.Store(names)
 }
 
+// mixedTurn is what the client did not see of a response that asked it to run tools: the earlier rounds as whole messages,
+// the final round as the model wrote it, and the results of the connector calls in that final round.
 type mixedTurn struct {
 	targets   []mcpgateway.BoundTool
+	prior     []json.RawMessage
 	assistant []json.RawMessage
 	results   []json.RawMessage
+	size      int
 	expires   time.Time
 }
 
@@ -71,8 +79,10 @@ type LocalTurn struct {
 	Hidden   map[string]bool
 }
 
-const mixedTurnLimit = 32
-const mixedTurnMaxBytes = 512 << 10
+// The kept turns share one byte budget, so that busy sessions do not push each other out after a handful of turns. A turn
+// stays for mixedTurnTTL after the last request that replayed it.
+const mixedTurnsMaxBytes = 64 << 20
+const mixedTurnTTL = time.Hour
 
 // PrepareLocal injects only the tools granted to this authenticated client.
 func (g *Gateway) PrepareLocal(ctx context.Context, principal string, payload []byte) ([]byte, *LocalTools) {
@@ -297,6 +307,10 @@ func (l *LocalTools) Resolve(ctx context.Context, payload, response []byte, allo
 		turn.Hidden[id] = true
 	}
 	if len(turn.Hidden) == 0 {
+		// The client keeps none of the rounds continued before this response, so they are kept for its next request.
+		if len(l.rounds) != 0 {
+			l.saveMixed(clientToolIDs(reply.Get("content")), all, nil, nil)
+		}
 		return turn, nil
 	}
 	if reply.Get("stop_reason").String() != "tool_use" {
@@ -326,7 +340,7 @@ func (l *LocalTools) Resolve(ctx context.Context, payload, response []byte, allo
 		if err := out.Set("content", visible); err != nil {
 			return LocalTurn{}, err
 		}
-		l.saveMixed(clientIDs, append(l.Carried(), all...), results, executed)
+		l.saveMixed(clientIDs, all, results, executed)
 		turn.Response = out.Bytes()
 		return turn, nil
 	}
@@ -337,6 +351,8 @@ func (l *LocalTools) Resolve(ctx context.Context, payload, response []byte, allo
 		return LocalTurn{}, err
 	}
 	l.carried = append(l.carried, serverBlocks(all)...)
+	l.rounds = append(l.rounds, marshal(map[string]any{"role": "assistant", "content": all}), marshal(map[string]any{"role": "user", "content": results}))
+	l.ran = append(l.ran, executed...)
 	turn.Continue = doc.Bytes()
 	turn.Response = nil
 	return turn, nil
@@ -441,76 +457,124 @@ func (l *LocalTools) mixedKey(ids []string) [32]byte {
 }
 
 func (l *LocalTools) saveMixed(ids []string, assistant, results []json.RawMessage, targets []mcpgateway.BoundTool) {
+	if len(ids) == 0 {
+		return
+	}
 	size := 0
-	for _, blocks := range [][]json.RawMessage{assistant, results} {
+	for _, blocks := range [][]json.RawMessage{l.rounds, assistant, results} {
 		for _, block := range blocks {
 			size += len(block)
 		}
 	}
-	if size > mixedTurnMaxBytes {
+	if size > mixedTurnsMaxBytes {
+		log.Warnf("claude connectors: a turn of %d bytes is too large to keep, so the model will not see its connector calls again", size)
 		return
 	}
+	now := time.Now()
+	key := l.mixedKey(ids)
+	g := l.gateway
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.mixed, key)
+	total := size
+	for other, turn := range g.mixed {
+		if now.After(turn.expires) {
+			delete(g.mixed, other)
+			continue
+		}
+		total += turn.size
+	}
+	for total > mixedTurnsMaxBytes {
+		var oldestKey [32]byte
+		var oldest time.Time
+		for other, turn := range g.mixed {
+			if oldest.IsZero() || turn.expires.Before(oldest) {
+				oldestKey, oldest = other, turn.expires
+			}
+		}
+		total -= g.mixed[oldestKey].size
+		delete(g.mixed, oldestKey)
+	}
+	g.mixed[key] = mixedTurn{
+		targets:   append(slices.Clone(l.ran), targets...),
+		prior:     slices.Clone(l.rounds),
+		assistant: assistant,
+		results:   results,
+		size:      size,
+		expires:   now.Add(mixedTurnTTL),
+	}
+}
+
+// kept returns the turn saved for these client tool calls, and keeps it for longer.
+func (l *LocalTools) kept(ids []string) (mixedTurn, bool) {
+	key := l.mixedKey(ids)
 	now := time.Now()
 	g := l.gateway
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	var oldestKey [32]byte
-	var oldest time.Time
-	for key, turn := range g.mixed {
-		if now.After(turn.expires) {
-			delete(g.mixed, key)
-		} else if oldest.IsZero() || turn.expires.Before(oldest) {
-			oldestKey, oldest = key, turn.expires
-		}
+	turn, found := g.mixed[key]
+	if !found || now.After(turn.expires) {
+		return mixedTurn{}, false
 	}
-	if len(g.mixed) >= mixedTurnLimit {
-		delete(g.mixed, oldestKey)
-	}
-	g.mixed[l.mixedKey(ids)] = mixedTurn{targets: targets, assistant: assistant, results: results, expires: now.Add(15 * time.Minute)}
+	turn.expires = now.Add(mixedTurnTTL)
+	g.mixed[key] = turn
+	return turn, true
 }
 
+// restoreMixed puts back into the history what the proxy did not show the client.
 func (l *LocalTools) restoreMixed(doc *ojson.Doc) {
 	messages := doc.Get("messages").Array()
-	for i := 0; i+1 < len(messages); i++ {
-		assistant, user := messages[i], messages[i+1]
-		if assistant.Get("role").String() != "assistant" || user.Get("role").String() != "user" {
+	var out []json.RawMessage
+	changed := false
+	for i := 0; i < len(messages); i++ {
+		restored, turn, ok := l.restored(messages, i)
+		if !ok {
+			out = append(out, json.RawMessage(messages[i].Raw))
 			continue
 		}
-		ids := clientToolIDs(assistant.Get("content"))
-		if len(ids) == 0 {
-			continue
+		out = append(out, turn.prior...)
+		out = append(out, restored...)
+		changed = true
+		i++
+	}
+	if changed {
+		_ = doc.Set("messages", out)
+	}
+}
+
+// restored returns the assistant and user messages that replace messages i and i+1, when a turn was kept for them.
+func (l *LocalTools) restored(messages []ojson.Result, i int) ([]json.RawMessage, mixedTurn, bool) {
+	if i+1 >= len(messages) || messages[i].Get("role").String() != "assistant" || messages[i+1].Get("role").String() != "user" {
+		return nil, mixedTurn{}, false
+	}
+	ids := clientToolIDs(messages[i].Get("content"))
+	if len(ids) == 0 {
+		return nil, mixedTurn{}, false
+	}
+	turn, found := l.kept(ids)
+	if !found {
+		return nil, mixedTurn{}, false
+	}
+	answered := make(map[string]bool)
+	results := slices.Clone(turn.results)
+	for _, block := range messages[i+1].Get("content").Array() {
+		if block.Get("type").String() == "tool_result" {
+			answered[block.Get("tool_use_id").String()] = true
 		}
-		g := l.gateway
-		g.mu.Lock()
-		turn, found := g.mixed[l.mixedKey(ids)]
-		g.mu.Unlock()
-		if !found || time.Now().After(turn.expires) {
-			continue
-		}
-		answered := make(map[string]bool)
-		var trailing []json.RawMessage
-		for _, block := range user.Get("content").Array() {
-			if block.Get("type").String() == "tool_result" {
-				answered[block.Get("tool_use_id").String()] = true
-			}
-			trailing = append(trailing, json.RawMessage(block.Raw))
-		}
-		match := true
-		for _, id := range ids {
-			if !answered[id] {
-				match = false
-				break
-			}
-		}
-		for _, entry := range turn.targets {
-			if !entry.Authorized() {
-				match = false
-				break
-			}
-		}
-		if match {
-			_ = doc.Set("messages."+strconv.Itoa(i)+".content", turn.assistant)
-			_ = doc.Set("messages."+strconv.Itoa(i+1)+".content", append(append([]json.RawMessage(nil), turn.results...), trailing...))
+		results = append(results, json.RawMessage(block.Raw))
+	}
+	for _, id := range ids {
+		if !answered[id] {
+			return nil, mixedTurn{}, false
 		}
 	}
+	for _, entry := range turn.targets {
+		if !entry.Authorized() {
+			return nil, mixedTurn{}, false
+		}
+	}
+	return []json.RawMessage{
+		marshal(map[string]any{"role": "assistant", "content": turn.assistant}),
+		marshal(map[string]any{"role": "user", "content": results}),
+	}, turn, true
 }

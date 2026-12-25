@@ -115,6 +115,8 @@ func TestGatewayDiscoversAccountsAndCallsWithOwningCredential(t *testing.T) {
 		t.Fatal("calls did not reach the two distinct owning accounts")
 	}
 
+	// A request has its own LocalTools, so the mixed turn must not inherit the rounds of the one above.
+	_, local = gateway.PrepareLocal(ctx, "allowed", payload)
 	response = marshal(map[string]any{"type": "message", "stop_reason": "tool_use", "content": append(calls[:1], map[string]any{
 		"type": "tool_use", "name": "local", "id": "external", "input": map[string]any{},
 	})})
