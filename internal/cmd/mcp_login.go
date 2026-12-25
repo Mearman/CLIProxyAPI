@@ -12,7 +12,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/remotemcp"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	sdkAuth "github.com/router-for-me/CLIProxyAPI/v8/sdk/auth"
-	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
 // DoRemoteMCPLogin signs an account in to a remote MCP authorization server, stores it and checks each server with it.
@@ -66,7 +65,7 @@ func DoRemoteMCPLogin(cfg *config.Config, oauth, serverList string, options *Log
 	fmt.Printf("Signed in as %s, saved to %s\n", record.Label, path)
 	fmt.Printf("To grant it, add under access.oauth-capability-accounts:\n  <alias>:\n    provider: %s\n    credential-id: %q\n    subject: %q\n    organization: %q\n",
 		remotemcp.Provider, record.ID, record.Metadata["email"], record.Metadata["sub"])
-	checkAndKeep(ctx, cfg, store, record)
+	remotemcp.Check(ctx, cfg, record, os.Stdout)
 	if left, all := remotemcp.LeftOut(cfg, record); len(left) > 0 {
 		fmt.Printf("Not consented: %s. To add them, sign the same account in again, naming every server wanted:\n  %s --mcp-login %s --mcp-login-servers %s\n",
 			strings.Join(left, ", "), os.Args[0], oauth, strings.Join(all, ","))
@@ -91,24 +90,11 @@ func DoRemoteMCPCheck(cfg *config.Config) {
 			if auth.Label == "" {
 				auth.Label = auth.ID
 			}
-			checkAndKeep(context.Background(), cfg, store, auth)
+			remotemcp.Check(context.Background(), cfg, auth, os.Stdout)
 		}
 	}
 	if !found {
 		fmt.Println("No remote MCP account is signed in")
-		os.Exit(1)
-	}
-}
-
-// checkAndKeep checks the account and saves it again if the check's token refresh replaced the refresh token.
-func checkAndKeep(ctx context.Context, cfg *config.Config, store coreauth.Store, record *coreauth.Auth) {
-	before := record.Metadata["refresh_token"]
-	remotemcp.Check(ctx, cfg, record, os.Stdout)
-	if record.Metadata["refresh_token"] == before {
-		return
-	}
-	if _, err := store.Save(ctx, record); err != nil {
-		fmt.Printf("The replaced refresh token of %s could not be saved, so sign it in again: %v\n", record.Label, err)
 		os.Exit(1)
 	}
 }

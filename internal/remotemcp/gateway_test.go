@@ -50,6 +50,9 @@ func newFakeGoogle(t *testing.T) *fakeGoogle {
 				return
 			}
 			target := "/v3/signin/identifier"
+			if strings.Contains(r.URL.Query().Get("scope"), "refused") {
+				target = "/callback?error=invalid_scope"
+			}
 			if strings.Contains(r.URL.Query().Get("scope"), "made.up") {
 				target = "/signin/oauth/error?authError=x"
 			}

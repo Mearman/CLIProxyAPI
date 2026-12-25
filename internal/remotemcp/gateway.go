@@ -93,14 +93,9 @@ type Gateway struct {
 	// firstListWait is how long after a first listing starts that requests still wait for it. It bounds our own wait
 	// and leaves the upstream request running.
 	firstListWait time.Duration
-	// refreshes shares one token refresh per account among its callers, so that a replaced token is never used twice.
+	// refreshes shares one token refresh per account among its callers.
 	refreshes singleflight.Group
-	// rotations holds replacement refresh tokens the store has not accepted yet.
-	rotations map[string]rotation
 }
-
-// rotation is a refresh token and the one the authorization server replaced it with.
-type rotation struct{ used, replacement string }
 
 // New returns a gateway over the stored accounts.
 func New(manager *coreauth.Manager, currentConfig func() *config.SDKConfig) *Gateway {
@@ -109,7 +104,7 @@ func New(manager *coreauth.Manager, currentConfig func() *config.SDKConfig) *Gat
 		client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		tokens: make(map[string]accessToken), catalogs: make(map[string]catalog),
 		inflight: make(map[string]time.Time), listed: make(map[string]chan struct{}),
-		firstListWait: 5 * time.Second, rotations: make(map[string]rotation),
+		firstListWait: 5 * time.Second,
 	}
 }
 
@@ -175,30 +170,10 @@ func (g *Gateway) latest(auth *coreauth.Auth) *coreauth.Auth {
 	return auth
 }
 
-// refreshToken returns the token to refresh with: the record's, unless the store has yet to accept its replacement.
-func (g *Gateway) refreshToken(ctx context.Context, auth *coreauth.Auth) string {
-	stored := metadata(auth, "refresh_token")
-	g.mu.Lock()
-	pending, found := g.rotations[auth.ID]
-	g.mu.Unlock()
-	if !found {
-		return stored
-	}
-	if stored != pending.used {
-		// Signed in again, or stored by another route.
-		g.mu.Lock()
-		delete(g.rotations, auth.ID)
-		g.mu.Unlock()
-		return stored
-	}
-	g.keepRefreshToken(ctx, auth, pending.used, pending.replacement)
-	return pending.replacement
-}
-
 func (g *Gateway) token(ctx context.Context, auth *coreauth.Auth) (string, error) {
 	auth = g.latest(auth)
 	hash := sha256.Sum256([]byte(metadata(auth, "refresh_token")))
-	// A refresh may replace the token, so it is finished and stored even if this request is cancelled.
+	// The other callers sharing this refresh must not lose it when this request is cancelled.
 	detached := context.WithoutCancel(ctx)
 	result := g.refreshes.DoChan(auth.ID+string(hash[:]), func() (any, error) {
 		return g.refresh(detached, g.latest(auth))
@@ -213,7 +188,7 @@ func (g *Gateway) token(ctx context.Context, auth *coreauth.Auth) (string, error
 }
 
 func (g *Gateway) refresh(ctx context.Context, auth *coreauth.Auth) (string, error) {
-	refresh := g.refreshToken(ctx, auth)
+	refresh := metadata(auth, "refresh_token")
 	if refresh == "" {
 		return "", errors.New("account holds no refresh token; sign it in again with --mcp-login")
 	}
@@ -242,38 +217,15 @@ func (g *Gateway) refresh(ctx context.Context, auth *coreauth.Auth) (string, err
 		}
 		return "", err
 	}
+	// Keeping a replaced token safe against failed saves and sign-ins by other processes is not supported, so a
+	// provider that replaces it is refused plainly rather than failing later. Google does not replace it.
 	if tokens.RefreshToken != "" && tokens.RefreshToken != refresh {
-		// The record may still hold the token before this one if an earlier save failed.
-		g.keepRefreshToken(ctx, auth, metadata(auth, "refresh_token"), tokens.RefreshToken)
-		hash = sha256.Sum256([]byte(tokens.RefreshToken))
+		return "", fmt.Errorf("account %s: the authorization server replaced the refresh token, which is not supported", auth.ID)
 	}
 	g.mu.Lock()
 	g.tokens[auth.ID] = accessToken{refreshHash: hash, value: tokens.AccessToken, expires: time.Now().Add(time.Duration(tokens.ExpiresIn)*time.Second - expiryMargin)}
 	g.mu.Unlock()
 	return tokens.AccessToken, nil
-}
-
-// keepRefreshToken stores a replacement refresh token, provided the record still holds the one it replaces, so that a
-// sign-in made meanwhile is never overwritten. A replacement the store refuses is held and tried again at the next use.
-// Without a manager the caller's record takes it, to be saved there.
-func (g *Gateway) keepRefreshToken(ctx context.Context, auth *coreauth.Auth, used, replacement string) {
-	if g.manager != nil {
-		if _, found := g.manager.GetByID(auth.ID); found {
-			unchanged := func(current *coreauth.Auth) bool { return metadata(current, "refresh_token") == used }
-			stored, _ := g.manager.PersistMetadataEntry(ctx, auth.ID, 0, "refresh_token", replacement, unchanged)
-			current, _ := g.manager.GetByID(auth.ID)
-			g.mu.Lock()
-			defer g.mu.Unlock()
-			if stored || current == nil || !unchanged(current) {
-				delete(g.rotations, auth.ID)
-				return
-			}
-			g.rotations[auth.ID] = rotation{used: used, replacement: replacement}
-			log.Warnf("remote MCP: the replaced refresh token of %s is not stored yet; it is lost if the proxy stops first", auth.ID)
-			return
-		}
-	}
-	auth.Metadata["refresh_token"] = replacement
 }
 
 func (g *Gateway) accounts(cfg *config.SDKConfig, principal string) []account {
@@ -428,6 +380,13 @@ func (g *Gateway) list(ctx context.Context, key string, a account, s server) {
 	close(g.listed[key])
 	delete(g.listed, key)
 	delete(g.inflight, key)
+}
+
+// forgetEmptyCatalogs makes servers with no tools cold again, so that they are listed anew and waited for.
+func (g *Gateway) forgetEmptyCatalogs() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	maps.DeleteFunc(g.catalogs, func(_ string, c catalog) bool { return len(c.tools) == 0 })
 }
 
 // targets lists the tools granted to the principal. Without listing, only the proxy's own tools are returned.
@@ -603,9 +562,15 @@ func (g *Gateway) ServeClient(w http.ResponseWriter, r *http.Request, principal 
 		}
 		return tools
 	}, func(ctx context.Context, name string, args map[string]json.RawMessage) (json.RawMessage, error) {
-		for _, entry := range g.targets(ctx, principal) {
-			if entry.tool.Name == name {
-				return g.invoke(ctx, principal, entry, args)
+		// An unknown name may belong to a server whose listing failed, so that is tried once more.
+		for attempt := range 2 {
+			if attempt > 0 {
+				g.forgetEmptyCatalogs()
+			}
+			for _, entry := range g.targets(ctx, principal) {
+				if entry.tool.Name == name {
+					return g.invoke(ctx, principal, entry, args)
+				}
 			}
 		}
 		return nil, mcpgateway.ErrUnknownTool

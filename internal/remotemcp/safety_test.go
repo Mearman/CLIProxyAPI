@@ -72,17 +72,3 @@ func TestGoogleTokensAreOnlySentToGoogle(t *testing.T) {
 		t.Fatalf("servers = %v", got)
 	}
 }
-
-func TestARotatedRefreshTokenIsKept(t *testing.T) {
-	f := newFakeGoogle(t)
-	g, cfg := testGateway(t, f, map[string][]string{"rotate": {"mcp.gmail"}})
-	id := cfg.OAuthCapabilityAccounts["rotate"].CredentialID
-	auth, _ := g.manager.GetByID(id)
-	if _, err := g.token(context.Background(), auth); err != nil {
-		t.Fatal(err)
-	}
-	auth, _ = g.manager.GetByID(id)
-	if got := metadata(auth, "refresh_token"); got != "rotated" {
-		t.Fatalf("stored refresh token = %q", got)
-	}
-}

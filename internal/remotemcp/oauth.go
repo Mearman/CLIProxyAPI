@@ -82,7 +82,8 @@ func random() (string, error) {
 }
 
 // rejects asks for the authorization page without following redirects or signing in. Google refuses scopes by
-// redirecting to /signin/oauth/error and accepts them by redirecting to sign-in.
+// redirecting to /signin/oauth/error and accepts them by redirecting to sign-in; other servers answer invalid_scope
+// (RFC 6749 section 4.1.2.1).
 func rejects(ctx context.Context, client *http.Client, authorizationURL string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, credentialTimeout)
 	defer cancel()
@@ -108,7 +109,11 @@ func rejects(ctx context.Context, client *http.Client, authorizationURL string) 
 		if strings.HasSuffix(location.Path, "/oauth/error") {
 			return true, nil
 		}
-		if reason := location.Query().Get("error"); reason != "" {
+		reason := location.Query().Get("error")
+		if reason == "invalid_scope" {
+			return true, nil
+		}
+		if reason != "" {
 			return false, fmt.Errorf("check the scopes with the authorization server: it answered %s", reason)
 		}
 		return false, nil

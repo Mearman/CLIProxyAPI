@@ -4,51 +4,17 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
-	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
 const searchTool = "mcp__cliproxy__gmail_search_threads"
-
-// flakyStore fails saves on demand.
-type flakyStore struct {
-	failing atomic.Bool
-	// saved is the refresh token of the last successful save.
-	saved atomic.Value
-}
-
-func (s *flakyStore) List(context.Context) ([]*coreauth.Auth, error) { return nil, nil }
-func (s *flakyStore) Delete(context.Context, string) error           { return nil }
-func (s *flakyStore) Save(_ context.Context, auth *coreauth.Auth) (string, error) {
-	if s.failing.Load() {
-		return "", errors.New("store is down")
-	}
-	s.saved.Store(metadata(auth, "refresh_token"))
-	return "", nil
-}
-
-func storedToken(t *testing.T, g *Gateway, id string) string {
-	t.Helper()
-	auth, found := g.manager.GetByID(id)
-	if !found {
-		t.Fatalf("no record %s", id)
-	}
-	return metadata(auth, "refresh_token")
-}
-
-func refreshNow(t *testing.T, g *Gateway, id string) (string, error) {
-	t.Helper()
-	g.mu.Lock()
-	clear(g.tokens)
-	g.mu.Unlock()
-	auth, _ := g.manager.GetByID(id)
-	return g.token(context.Background(), auth)
-}
 
 func expire(g *Gateway) {
 	g.mu.Lock()
@@ -115,49 +81,6 @@ func TestAPreflightFailureDoesNotNarrowTheConsent(t *testing.T) {
 	}
 }
 
-func TestARotatedTokenSurvivesAFailedSave(t *testing.T) {
-	f := newFakeGoogle(t)
-	g, cfg := testGateway(t, f, map[string][]string{"rotate": {"mcp.gmail"}})
-	store := &flakyStore{}
-	g.manager.SetStore(store)
-	id := cfg.OAuthCapabilityAccounts["rotate"].CredentialID
-	store.failing.Store(true)
-	if _, err := refreshNow(t, g, id); err != nil {
-		t.Fatal(err)
-	}
-	// The replaced token must be the one used next, although it is not stored yet.
-	if got, err := refreshNow(t, g, id); err != nil || got != "access-rotated" {
-		t.Fatalf("access token = %q, error = %v", got, err)
-	}
-	store.failing.Store(false)
-	if _, err := refreshNow(t, g, id); err != nil {
-		t.Fatal(err)
-	}
-	if got := store.saved.Load(); got != "rotated" {
-		t.Fatalf("the store holds %v", got)
-	}
-}
-
-func TestARefreshDoesNotOverwriteANewSignIn(t *testing.T) {
-	f := newFakeGoogle(t)
-	g, cfg := testGateway(t, f, map[string][]string{"rotate": {"mcp.gmail"}})
-	id := cfg.OAuthCapabilityAccounts["rotate"].CredentialID
-	signedIn := func() {
-		auth, _ := g.manager.GetByID(id)
-		auth.Metadata["refresh_token"] = "new-sign-in"
-		if _, err := g.manager.Update(context.Background(), auth); err != nil {
-			t.Error(err)
-		}
-	}
-	f.onRefresh.Store(&signedIn)
-	if _, err := refreshNow(t, g, id); err != nil {
-		t.Fatal(err)
-	}
-	if got := storedToken(t, g, id); got != "new-sign-in" {
-		t.Fatalf("stored refresh token = %q", got)
-	}
-}
-
 func TestAWaiterForARefreshHonoursItsRequest(t *testing.T) {
 	f := newFakeGoogle(t)
 	release, started := make(chan struct{}), make(chan struct{})
@@ -192,5 +115,58 @@ func TestAWaiterForARefreshHonoursItsRequest(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("a cancelled request still waits for the refresh")
+	}
+}
+
+// Keeping a replaced refresh token safe across processes is not supported, so it fails plainly. Google does not replace it.
+func TestAReplacedRefreshTokenIsRefused(t *testing.T) {
+	f := newFakeGoogle(t)
+	g, cfg := testGateway(t, f, map[string][]string{"rotate": {"mcp.gmail"}})
+	auth, _ := g.manager.GetByID(cfg.OAuthCapabilityAccounts["rotate"].CredentialID)
+	token, err := g.token(context.Background(), auth)
+	if err == nil || token != "" || !strings.Contains(err.Error(), "replaced the refresh token") {
+		t.Fatalf("token = %q, error = %v", token, err)
+	}
+}
+
+func TestACallAfterAFailedFirstListingListsAgain(t *testing.T) {
+	f := newFakeGoogle(t)
+	g, _ := testGateway(t, f, map[string][]string{"work": {"mcp.gmail"}})
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { g.ServeClient(w, r, "key") }))
+	t.Cleanup(endpoint.Close)
+	f.broken.Store(true)
+	bind(g, "key")
+	f.broken.Store(false)
+	session, err := openSession(context.Background(), http.DefaultClient, endpoint.URL, "key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := session.call(context.Background(), searchTool, nil)
+	if err != nil || !strings.Contains(string(result), "called search_threads") {
+		t.Fatalf("result = %s, error = %v", result, err)
+	}
+}
+
+func TestAnInvalidScopeAnswerDropsOnlyThatServer(t *testing.T) {
+	f := newFakeGoogle(t)
+	t.Setenv("GOOGLE_OAUTH_CLIENT_ID", "client")
+	t.Setenv("GOOGLE_OAUTH_CLIENT_SECRET", "secret")
+	cfg := &config.Config{}
+	cfg.RemoteMCP = &config.RemoteMCPConfig{
+		OAuth:   map[string]config.RemoteMCPOAuth{googleOAuth: {TokenURL: f.URL + "/token", AuthorizationURL: f.URL + "/auth"}},
+		Servers: map[string]config.RemoteMCPServer{"refused": {URL: f.URL + "/mcp", OAuth: googleOAuth, Scopes: []string{"refused.scope"}}},
+	}
+	var warned []string
+	opened := false
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, err := Login(ctx, cfg, http.DefaultClient, LoginOptions{
+		OAuth: googleOAuth, Servers: []string{"gmail", "refused"},
+		Warn: func(message string) { warned = append(warned, message) },
+		// The consent request is all this test needs, so the sign-in is abandoned there.
+		Open: func(string) { opened = true; cancel() },
+	})
+	if !opened || len(warned) != 1 || !strings.Contains(warned[0], "refused") {
+		t.Fatalf("opened = %v, warnings = %v, error = %v", opened, warned, err)
 	}
 }
