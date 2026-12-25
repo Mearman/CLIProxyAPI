@@ -27,6 +27,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/home"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/remotemcp"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	responsesclaude "github.com/router-for-me/CLIProxyAPI/v8/internal/translator/claude/openai/responses"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
@@ -65,6 +66,8 @@ func (s *Server) setupRoutes() {
 	connectorGateway := claudeconnectors.New(s.handlers.AuthManager, s.handlers.CurrentConfig)
 	codexAccountGateway := codexaccount.New(s.handlers.AuthManager, s.handlers.CurrentConfig)
 	connectorGateway.CodexAccounts = codexAccountGateway
+	remoteMCPGateway := remotemcp.New(s.handlers.AuthManager, s.handlers.CurrentConfig)
+	connectorGateway.RemoteMCP = remoteMCPGateway
 	claudeCodeHandlers.OAuthConnectors = connectorGateway
 	s.claudeConnectors = connectorGateway
 	openaiResponsesHandlers := openai.NewOpenAIResponsesAPIHandler(s.handlers)
@@ -106,6 +109,18 @@ func (s *Server) setupRoutes() {
 			}
 			codexAccountGateway.ServeClient(c.Writer, c.Request, c.GetString("userApiKey"))
 		})
+		remoteMCP := func(serve func(http.ResponseWriter, *http.Request, string)) gin.HandlerFunc {
+			return func(c *gin.Context) {
+				if !coreusage.IsNativeAccessProvider(c.GetString("accessProvider")) {
+					c.Status(http.StatusForbidden)
+					return
+				}
+				serve(c.Writer, c.Request, c.GetString("userApiKey"))
+			}
+		}
+		v1.Any(remotemcp.ClientPath, remoteMCP(remoteMCPGateway.ServeClient))
+		v1.GET(remotemcp.AttachmentPath, remoteMCP(remoteMCPGateway.ServeAttachment))
+		v1.POST(remotemcp.DraftPath, remoteMCP(remoteMCPGateway.ServeDraft))
 		v1.GET("/responses", openaiResponsesHandlers.ResponsesWebsocket)
 		v1.POST("/responses", openaiResponsesHandlers.Responses)
 		v1.POST("/responses/compact", openaiResponsesHandlers.Compact)

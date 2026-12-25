@@ -19,6 +19,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/claudeconnectors"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/remotemcp"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	log "github.com/sirupsen/logrus"
 )
@@ -564,7 +565,9 @@ func decodeCapturedZstdRequestBodyWithLimit(raw []byte, limit int64) ([]byte, bo
 // Management requests, uploaded media and multipart repository or Artifact uploads may contain private data.
 func shouldLogRequest(path string) bool {
 	// Never spool uploaded media, including on malformed multipart requests.
-	if path == "/v1/files" || path == claudeconnectors.CloudBundlePath || strings.HasPrefix(path, claudeconnectors.ArtifactMultipartPath+"/") {
+	if path == "/v1/files" || path == claudeconnectors.CloudBundlePath || strings.HasPrefix(path, claudeconnectors.ArtifactMultipartPath+"/") ||
+		// Mail and attachment contents travel through these routes.
+		strings.HasPrefix(path, "/v1"+remotemcp.ClientPath) {
 		return false
 	}
 	if strings.HasPrefix(path, "/v0/management") || strings.HasPrefix(path, "/v8/management") || strings.HasPrefix(path, "/management") {

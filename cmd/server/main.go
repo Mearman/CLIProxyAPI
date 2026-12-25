@@ -119,6 +119,9 @@ func run() (exitStatus int) {
 	var codexLogin bool
 	var codexDeviceLogin bool
 	var claudeLogin bool
+	var mcpLogin string
+	var mcpLoginServers string
+	var mcpCheck bool
 	var noBrowser bool
 	var oauthCallbackPort int
 	var loginProxyURL string
@@ -152,6 +155,9 @@ func run() (exitStatus int) {
 	flag.BoolVar(&codexLogin, "codex-login", false, "Login to Codex using OAuth")
 	flag.BoolVar(&codexDeviceLogin, "codex-device-login", false, "Login to Codex using device code flow")
 	flag.BoolVar(&claudeLogin, "claude-login", false, "Login to Claude using OAuth")
+	flag.StringVar(&mcpLogin, "mcp-login", "", "Sign an account in to remote MCP servers through the named OAuth server (google)")
+	flag.StringVar(&mcpLoginServers, "mcp-login-servers", "", "Comma-separated remote MCP servers to consent to (default: every enabled one)")
+	flag.BoolVar(&mcpCheck, "mcp-check", false, "Call each remote MCP server with every signed-in account")
 	flag.BoolVar(&noBrowser, "no-browser", false, "Don't open browser automatically for OAuth")
 	flag.IntVar(&oauthCallbackPort, "oauth-callback-port", 0, "Override OAuth callback port (defaults to provider-specific port)")
 	flag.StringVar(&loginProxyURL, "login-proxy", "", "Proxy URL used for the OAuth login flow and saved as the new credential's proxy_url (http, https, socks5, socks5h)")
@@ -642,7 +648,7 @@ func run() (exitStatus int) {
 		ProxyURL:     loginProxyURL,
 	}
 
-	commandMode := vertexImport != "" || siwcBind != "" || antigravityLogin || codexLogin || codexDeviceLogin || claudeLogin || kimiLogin || kimiAILogin || xaiLogin || copilotLogin || devinLogin || metaLogin || googleUltraLogin
+	commandMode := mcpLogin != "" || mcpCheck || vertexImport != "" || siwcBind != "" || antigravityLogin || codexLogin || codexDeviceLogin || claudeLogin || kimiLogin || kimiAILogin || xaiLogin || copilotLogin || devinLogin || metaLogin || googleUltraLogin
 	cloudConfigMissing := isCloudDeploy && !configFileExists
 	homeMode := configLoadedFromHome || (cfg != nil && cfg.Home.Enabled)
 	exampleAPIKeySafeMode := shouldEnableExampleAPIKeySafeMode(cfg, commandMode, tuiMode, standalone, cloudConfigMissing, homeMode)
@@ -730,6 +736,10 @@ func run() (exitStatus int) {
 	} else if codexDeviceLogin {
 		// Handle Codex device-code login
 		cmd.DoCodexDeviceLogin(cfg, options)
+	} else if mcpLogin != "" {
+		cmd.DoRemoteMCPLogin(cfg, mcpLogin, mcpLoginServers, options)
+	} else if mcpCheck {
+		cmd.DoRemoteMCPCheck(cfg)
 	} else if claudeLogin {
 		// Handle Claude login
 		cmd.DoClaudeLogin(cfg, options)
@@ -997,7 +1007,7 @@ func argvEnablesBoolFlag(args []string, name string) bool {
 
 func argvFlagConsumesValue(name string) bool {
 	switch name {
-	case "codex-login", "codex-device-login", "claude-login", "no-browser",
+	case "codex-login", "codex-device-login", "claude-login", "mcp-check", "no-browser",
 		"antigravity-login", "kimi-login", "kimi-ai-login", "xai-login", "copilot-login", "devin-login", "meta-login",
 		"discover", "discover-json", "home-disable-cluster-discovery",
 		"tui", "standalone", "local-model":

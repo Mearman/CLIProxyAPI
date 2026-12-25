@@ -111,6 +111,8 @@ type SDKConfig struct {
 	ClaudeIntercept         ClaudeInterceptConfig             `yaml:"claude-intercept,omitempty" json:"claude-intercept,omitempty"`
 	OAuthCapabilityGrants   *[]OAuthCapabilityGrant           `yaml:"oauth-capability-grants,omitempty" json:"-"`
 
+	RemoteMCP *RemoteMCPConfig `yaml:"remote-mcp,omitempty" json:"-"`
+
 	// CodexAccountAppServer is the executable used for granted account queries.
 	CodexAccountAppServer string `yaml:"codex-account-app-server,omitempty" json:"-"`
 

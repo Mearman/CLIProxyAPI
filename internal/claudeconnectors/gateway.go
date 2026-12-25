@@ -17,6 +17,7 @@ import (
 	codexaccount "github.com/router-for-me/CLIProxyAPI/v8/internal/client/codex/account"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/mcpgateway"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/remotemcp"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
@@ -51,6 +52,7 @@ type accountCatalog struct {
 
 type Gateway struct {
 	CodexAccounts *codexaccount.Gateway
+	RemoteMCP     *remotemcp.Gateway
 	manager       *coreauth.Manager
 	config        func() *config.SDKConfig
 	client        *http.Client

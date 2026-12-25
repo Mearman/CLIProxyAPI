@@ -183,6 +183,23 @@ access:
 #   client-key: "a-dedicated-key-listed-under-access"
 #   artifacts: true # Allow listing, reading, and editing existing native Artifacts.
 
+# Remote MCP servers reached with signed-in accounts. The section being present turns this on with the built-in Google
+# servers (gmail, drive, calendar, docs, sheets, slides, tasks, people, chat, maps, home; search is a Developer Preview
+# and off). Sign an account in with GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET set:
+#   cli-proxy-api --mcp-login google [--mcp-login-servers gmail,drive]
+# which stores it with the other logins and calls each server once; --mcp-check repeats the calls.
+# Nothing is offered until a client key is granted: add the account under oauth-capability-accounts (provider mcp-oauth,
+# subject the email, organization the OpenID subject, both printed at sign-in) and grant mcp.<server>,
+# mcp.<server>/<tool>, mcp.gmail.attachments.read or mcp.gmail.attachments.draft. mcp.gmail includes every tool the
+# server lists, sending included. Granted tools are added to Claude Messages requests and listed at /v1/remote/mcp.
+# Attachments too large for a tool result are at GET /v1/remote/mcp/attachments?account=&message_id=&part_id=, and
+# POST /v1/remote/mcp/drafts takes a "draft" JSON field plus file parts.
+# remote-mcp:
+#   servers:
+#     search: {enabled: true}
+#     chat: {enabled: false}
+#     internal: {url: "https://mcp.example.com/mcp", oauth: google, scopes: ["https://www.googleapis.com/auth/drive.readonly"]}
+
 # Account-scoped grants for Claude Messages and MCP tools and Codex Realtime.
 # When configured, these grants replace the legacy connector key above. Use [] to deny all.
 # Each client key must also be listed under access.api-keys.

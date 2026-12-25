@@ -89,6 +89,11 @@ func (g *Gateway) PrepareLocal(ctx context.Context, principal string, payload []
 	}
 	tools := g.CodexAccounts.BindTools(principal)
 	aliases := make(map[string]string)
+	if g.RemoteMCP != nil {
+		remote, remoteAliases := g.RemoteMCP.BindTools(ctx, principal)
+		tools = append(tools, remote...)
+		aliases = remoteAliases
+	}
 	for _, entry := range g.tools(ctx, principal) {
 		aliases[entry.tool.Name] = entry.alias
 		tools = append(tools, mcpgateway.BoundTool{
@@ -162,7 +167,7 @@ func searchToolName(doc *ojson.Doc) string {
 // accounts are the names of the granted accounts. Several accounts offer the same tools, and a search returns only a
 // handful of them, so without the names the model takes the accounts it did not see to be missing.
 func announceDeferredTools(doc *ojson.Doc, search string, accounts []string) {
-	note := fmt.Sprintf("Tools from the user's connected claude.ai accounts (mail, calendar, documents, chat, boards, research databases and Artifact tools) are deferred. They are not in ToolSearch, which lists only the client's own tools. To use one, call the %s tool with a few keywords, then call a tool it returns. The client's built-in Artifact tool signs in separately: when it is refused, now or earlier in this conversation, these deferred tools still work, so search for get_artifact or read_artifact and pass the last part of the artifact URL as the slug, trying another account if one refuses it.", search)
+	note := fmt.Sprintf("Tools from the user's connected accounts (mail, calendar, documents, chat, boards, research databases and Artifact tools) are deferred. They are not in ToolSearch, which lists only the client's own tools. To use one, call the %s tool with a few keywords, then call a tool it returns. The client's built-in Artifact tool signs in separately: when it is refused, now or earlier in this conversation, these deferred tools still work, so search for get_artifact or read_artifact and pass the last part of the artifact URL as the slug, trying another account if one refuses it.", search)
 	if len(accounts) > 0 {
 		note += fmt.Sprintf(" The connected accounts are named: %s. Each tool's description starts with the account it acts on, so to use one account's tools put its exact name in the search.", strings.Join(accounts, ", "))
 	}
@@ -288,6 +293,8 @@ func (l *LocalTools) result(ctx context.Context, id string, entry mcpgateway.Bou
 				content = append(content, map[string]any{"type": "image", "source": map[string]any{
 					"type": "base64", "media_type": item.Get("mimeType").String(), "data": item.Get("data").String(),
 				}})
+			case "resource":
+				content = append(content, resourceBlock(item.Get("resource")))
 			default:
 				content = append(content, map[string]any{"type": "text", "text": item.Raw})
 			}
@@ -304,6 +311,23 @@ func (l *LocalTools) result(ctx context.Context, id string, entry mcpgateway.Bou
 		}
 	}
 	return marshal(record)
+}
+
+// resourceBlock keeps embedded binary content out of the context as raw base64: a PDF is passed as a document, and a
+// type the Messages API cannot read is only named.
+func resourceBlock(resource ojson.Result) map[string]any {
+	if text := resource.Get("text"); text.Exists() {
+		return map[string]any{"type": "text", "text": text.String()}
+	}
+	mimeType := resource.Get("mimeType").String()
+	if mimeType == "application/pdf" {
+		return map[string]any{"type": "document", "source": map[string]any{"type": "base64", "media_type": mimeType, "data": resource.Get("blob").String()}}
+	}
+	name := resource.Get("name").String()
+	if name == "" {
+		name = resource.Get("uri").String()
+	}
+	return map[string]any{"type": "text", "text": fmt.Sprintf("Binary content %q (%s) cannot be shown here.", name, mimeType)}
 }
 
 func wireToolAllowed(ctx context.Context, name string) bool {

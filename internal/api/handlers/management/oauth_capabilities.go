@@ -9,6 +9,7 @@ import (
 	codexaccount "github.com/router-for-me/CLIProxyAPI/v8/internal/client/codex/account"
 	codexlive "github.com/router-for-me/CLIProxyAPI/v8/internal/client/codex/live"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/oauthcapabilities"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/remotemcp"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
@@ -38,10 +39,11 @@ func (h *Handler) GetOAuthCapabilities(c *gin.Context) {
 	}
 	capabilities := append(claudeconnectors.Capabilities(), codexaccount.Capabilities()...)
 	capabilities = append(capabilities, codexlive.GrantCatalogue()...)
+	capabilities = append(capabilities, remotemcp.Capabilities()...)
 	sort.Slice(capabilities, func(i, j int) bool { return capabilities[i].ID < capabilities[j].ID })
 	response := oauthCapabilitiesResponse{
 		Capabilities: capabilities,
-		Patterns:     claudeconnectors.CapabilityPatterns(),
+		Patterns:     append(claudeconnectors.CapabilityPatterns(), remotemcp.CapabilityPatterns()...),
 		Accounts:     []oauthCapabilityAccount{},
 	}
 	if h.authManager != nil {
@@ -72,6 +74,8 @@ func oauthCapabilityAccountOf(auth *coreauth.Auth) (oauthCapabilityAccount, bool
 		subjectKey, organizationKey = "account_uuid", "organization_uuid"
 	case "codex":
 		subjectKey, organizationKey = "email", "account_id"
+	case remotemcp.Provider:
+		subjectKey, organizationKey = "email", "sub"
 	default:
 		return oauthCapabilityAccount{}, false
 	}
