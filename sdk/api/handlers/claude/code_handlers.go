@@ -27,6 +27,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -94,6 +95,12 @@ func (h *ClaudeCodeAPIHandler) ClaudeMessages(c *gin.Context) {
 	var local *claudeconnectors.LocalTools
 	if h.OAuthConnectors != nil && coreusage.IsNativeAccessProvider(c.GetString("accessProvider")) && !claudeconnectors.DeclinesInjectedTools(c.Request.Header) {
 		rawJSON, local = h.OAuthConnectors.PrepareLocal(c.Request.Context(), c.GetString("userApiKey"), rawJSON)
+		if local != nil {
+			local.SetCaller(claudeconnectors.Caller{
+				Session: helps.ExtractClaudeCodeSessionID(c.Request.Context(), rawJSON, c.Request.Header),
+				Agent:   helps.ExtractClaudeCodeAgentID(c.Request.Context(), c.Request.Header),
+			})
+		}
 	}
 
 	// Check if the client requested a streaming response.

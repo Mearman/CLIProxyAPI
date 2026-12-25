@@ -17,6 +17,9 @@ import (
 )
 
 type LocalTools struct {
+	// ledger records each call under caller, the client session; nil records nothing.
+	ledger    *CallLedger
+	caller    Caller
 	gateway   *Gateway
 	principal string
 	targets   map[string]mcpgateway.BoundTool
@@ -83,7 +86,7 @@ func (g *Gateway) PrepareLocal(ctx context.Context, principal string, payload []
 	if existing.Exists() && !existing.IsArray() {
 		return payload, nil
 	}
-	local := &LocalTools{gateway: g, principal: principal, targets: make(map[string]mcpgateway.BoundTool), remote: make(map[string]bool)}
+	local := &LocalTools{ledger: g.Ledger, gateway: g, principal: principal, targets: make(map[string]mcpgateway.BoundTool), remote: make(map[string]bool)}
 	local.restoreMixed(doc)
 	names := make(map[string]bool)
 	for _, entry := range doc.Get("tools").Array() {
@@ -384,6 +387,7 @@ func (l *LocalTools) result(ctx context.Context, id string, entry mcpgateway.Bou
 			record["is_error"] = true
 		}
 	}
+	l.ledger.record(l.caller, entry.Name, record["is_error"] != true)
 	return marshal(record)
 }
 

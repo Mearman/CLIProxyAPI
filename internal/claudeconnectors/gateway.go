@@ -51,6 +51,8 @@ type accountCatalog struct {
 }
 
 type Gateway struct {
+	// Ledger records the connector calls run for Messages clients; nil records nothing.
+	Ledger        *CallLedger
 	CodexAccounts *codexaccount.Gateway
 	RemoteMCP     *remotemcp.Gateway
 	manager       *coreauth.Manager

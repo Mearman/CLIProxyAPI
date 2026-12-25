@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -68,6 +69,13 @@ func (s *Server) setupRoutes() {
 	connectorGateway.CodexAccounts = codexAccountGateway
 	remoteMCPGateway := remotemcp.New(s.handlers.AuthManager, s.handlers.CurrentConfig)
 	connectorGateway.RemoteMCP = remoteMCPGateway
+	// Beside the log directory, not in it: the log size cleaner and log syncing must not touch the ledger.
+	ledgerPath := filepath.Join(filepath.Dir(logging.ResolveLogDirectory(s.cfg)), "connector-calls", "calls.jsonl")
+	if ledger, errLedger := claudeconnectors.OpenCallLedger(ledgerPath); errLedger != nil {
+		log.Warnf("connector calls are not recorded: %v", errLedger)
+	} else {
+		connectorGateway.Ledger = ledger
+	}
 	claudeCodeHandlers.OAuthConnectors = connectorGateway
 	s.claudeConnectors = connectorGateway
 	openaiResponsesHandlers := openai.NewOpenAIResponsesAPIHandler(s.handlers)
