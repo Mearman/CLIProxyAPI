@@ -103,6 +103,8 @@ func (h *ClaudeCodeAPIHandler) ClaudeMessages(c *gin.Context) {
 		}
 	}
 
+	rawJSON = claudeconnectors.RepairOrphanServerResults(rawJSON)
+
 	// Check if the client requested a streaming response.
 	streamResult := ojson.GetBytesNoCopy(rawJSON, "stream")
 	if !streamResult.Exists() || streamResult.Type == ojson.False {
@@ -145,6 +147,7 @@ func (h *ClaudeCodeAPIHandler) ClaudeCountTokens(c *gin.Context) {
 
 	// Decode claude-fable-5-dd-<reversed> model IDs back to the real model name for routing.
 	rawJSON = rewriteClaudeDDModelInBody(rawJSON)
+	rawJSON = claudeconnectors.RepairOrphanServerResults(rawJSON)
 	rawJSON = routeSessionModel(h.AuthManager.SessionRouter(), c.Request.Header, rawJSON)
 
 	c.Header("Content-Type", "application/json")

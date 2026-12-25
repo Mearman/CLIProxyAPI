@@ -25,6 +25,8 @@ type LocalTools struct {
 	targets   map[string]mcpgateway.BoundTool
 	// remote names the remote MCP tools, whose embedded resources are turned into blocks the Messages API reads.
 	remote map[string]bool
+	// carried holds the server tool blocks of the rounds continued without the client seeing them.
+	carried []json.RawMessage
 }
 
 type wireToolsKey struct{}
@@ -324,7 +326,7 @@ func (l *LocalTools) Resolve(ctx context.Context, payload, response []byte, allo
 		if err := out.Set("content", visible); err != nil {
 			return LocalTurn{}, err
 		}
-		l.saveMixed(clientIDs, all, results, executed)
+		l.saveMixed(clientIDs, append(l.Carried(), all...), results, executed)
 		turn.Response = out.Bytes()
 		return turn, nil
 	}
@@ -334,6 +336,7 @@ func (l *LocalTools) Resolve(ctx context.Context, payload, response []byte, allo
 	if err := doc.Set("messages.-1", map[string]any{"role": "user", "content": results}); err != nil {
 		return LocalTurn{}, err
 	}
+	l.carried = append(l.carried, serverBlocks(all)...)
 	turn.Continue = doc.Bytes()
 	turn.Response = nil
 	return turn, nil

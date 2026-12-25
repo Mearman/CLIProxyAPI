@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/claudeconnectors"
@@ -56,7 +57,11 @@ func (h *ClaudeCodeAPIHandler) executeConnectorMessages(ctx context.Context, mod
 			return nil, nil, connectorError(err)
 		}
 		if turn.Continue == nil {
-			return turn.Response, headers, nil
+			response, errCarry := withCarriedContent(turn.Response, local.Carried())
+			if errCarry != nil {
+				return nil, nil, connectorError(errCarry)
+			}
+			return response, headers, nil
 		}
 		payload = turn.Continue
 		ctx = pinConnectorInference(ctx, selected)
@@ -156,6 +161,13 @@ func (h *ClaudeCodeAPIHandler) handleConnectorStream(c *gin.Context, payload []b
 			}
 			if len(turn.Hidden) != 0 {
 				raw = publicConnectorStream(frames, turn)
+			}
+		}
+		if carried := local.Carried(); len(carried) != 0 {
+			raw, err = withCarriedStream(raw, carried)
+			if err != nil {
+				fail(connectorError(err))
+				return
 			}
 		}
 		setHeaders()
@@ -299,4 +311,80 @@ func publicConnectorStream(frames [][]byte, turn claudeconnectors.LocalTurn) []b
 		wire = common.AppendSSEEventBytes(wire, typ, frame, 2)
 	}
 	return wire
+}
+
+// withCarriedContent puts the blocks of the hidden rounds at the start of a Messages response.
+func withCarriedContent(response []byte, carried []json.RawMessage) ([]byte, error) {
+	content := ojson.GetBytes(response, "content")
+	if len(carried) == 0 || !content.IsArray() {
+		return response, nil
+	}
+	for _, block := range content.Array() {
+		carried = append(carried, json.RawMessage(block.Raw))
+	}
+	doc := ojson.NewDoc(response)
+	if err := doc.Set("content", carried); err != nil {
+		return nil, fmt.Errorf("carry Claude server tool blocks: %w", err)
+	}
+	return doc.Bytes(), nil
+}
+
+// withCarriedStream is withCarriedContent for an event stream: the carried blocks take the first indexes and every
+// later block moves up.
+func withCarriedStream(wire []byte, carried []json.RawMessage) ([]byte, error) {
+	frames, _, err := parseConnectorStream(wire, func(string) bool { return false })
+	if err != nil {
+		return nil, err
+	}
+	if len(frames) == 0 {
+		return withCarriedContent(wire, carried)
+	}
+	var out []byte
+	emit := func(value map[string]any) error {
+		frame, err := json.Marshal(value)
+		if err != nil {
+			return fmt.Errorf("carry Claude server tool blocks: %w", err)
+		}
+		out = common.AppendSSEEventBytes(out, value["type"].(string), frame, 2)
+		return nil
+	}
+	inserted := false
+	for _, frame := range frames {
+		event := ojson.ParseBytes(frame)
+		typ := event.Get("type").String()
+		if !inserted && (typ == "content_block_start" || typ == "message_delta") {
+			inserted = true
+			for index, raw := range carried {
+				var block map[string]json.RawMessage
+				if err := json.Unmarshal(raw, &block); err != nil {
+					return nil, fmt.Errorf("carry Claude server tool blocks: %w", err)
+				}
+				// A client assembles a call's input from deltas, starting from an empty object.
+				input, hasInput := block["input"]
+				if hasInput {
+					block["input"] = json.RawMessage(`{}`)
+				}
+				if err := emit(map[string]any{"type": "content_block_start", "index": index, "content_block": block}); err != nil {
+					return nil, err
+				}
+				if hasInput {
+					if err := emit(map[string]any{"type": "content_block_delta", "index": index, "delta": map[string]any{"type": "input_json_delta", "partial_json": string(input)}}); err != nil {
+						return nil, err
+					}
+				}
+				if err := emit(map[string]any{"type": "content_block_stop", "index": index}); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if event.Get("index").Exists() {
+			doc := ojson.NewDoc(frame)
+			if err := doc.Set("index", event.Get("index").Int()+int64(len(carried))); err != nil {
+				return nil, fmt.Errorf("carry Claude server tool blocks: %w", err)
+			}
+			frame = doc.Bytes()
+		}
+		out = common.AppendSSEEventBytes(out, typ, frame, 2)
+	}
+	return out, nil
 }
