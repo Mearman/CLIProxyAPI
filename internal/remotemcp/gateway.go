@@ -37,6 +37,8 @@ const (
 	expiryMargin = 5 * time.Minute
 )
 
+var errSignedOut = errors.New("the provider signed it out; sign it in again")
+
 type accessToken struct {
 	refreshHash [32]byte
 	value       string
@@ -67,6 +69,8 @@ type target struct {
 	accounts []account
 	// accountArg is the argument that selects one of them.
 	accountArg string
+	// listing marks the tool that reports the client's accounts, which acts on none of them.
+	listing bool
 }
 
 // Gateway serves the granted remote MCP tools.
@@ -157,7 +161,7 @@ func (g *Gateway) token(ctx context.Context, auth *coreauth.Auth) (string, error
 	})
 	if err != nil {
 		if tokens.Error == "invalid_grant" {
-			return "", fmt.Errorf("account %s was signed out by the provider; sign it in again with --mcp-login: %w", auth.ID, err)
+			return "", fmt.Errorf("account %s: %w with --mcp-login: %w", auth.ID, errSignedOut, err)
 		}
 		return "", err
 	}
@@ -292,10 +296,10 @@ func (g *Gateway) serverTools(ctx context.Context, a account, s server) ([]mcpga
 // targets lists the tools granted to the principal. Without listing, only the proxy's own tools are returned.
 func (g *Gateway) targets(ctx context.Context, principal string) []target {
 	cfg := g.config()
-	accounts := g.accounts(cfg, principal)
-	if len(accounts) == 0 {
+	if len(grantedAccounts(cfg, principal)) == 0 {
 		return nil
 	}
+	accounts := g.accounts(cfg, principal)
 	enabled := servers(cfg.RemoteMCP)
 	results := make([][]target, len(accounts)*len(enabled))
 	group, ctx := errgroup.WithContext(ctx)
@@ -348,6 +352,7 @@ func (g *Gateway) targets(ctx context.Context, principal string) []target {
 		}
 		out = append(out, entry)
 	}
+	out = append(out, listingTarget())
 	sort.Slice(out, func(i, j int) bool { return out[i].tool.Name < out[j].tool.Name })
 	return out
 }
@@ -392,6 +397,9 @@ func (t target) choose(arguments map[string]json.RawMessage) (account, map[strin
 }
 
 func (g *Gateway) invoke(ctx context.Context, principal string, entry target, arguments map[string]json.RawMessage) (json.RawMessage, error) {
+	if entry.listing {
+		return g.listAccounts(ctx, principal)
+	}
 	chosen, arguments, err := entry.choose(arguments)
 	if err != nil {
 		return nil, err
@@ -428,6 +436,9 @@ func (g *Gateway) BindTools(ctx context.Context, principal string) ([]mcpgateway
 		tools = append(tools, mcpgateway.BoundTool{
 			Tool: entry.tool,
 			Authorized: func() bool {
+				if entry.listing {
+					return len(grantedAccounts(g.config(), principal)) > 0
+				}
 				return !slices.ContainsFunc(entry.accounts, func(a account) bool {
 					_, ok := g.current(principal, entry, a)
 					return !ok
@@ -443,7 +454,7 @@ func (g *Gateway) BindTools(ctx context.Context, principal string) ([]mcpgateway
 
 // ServeClient handles the MCP endpoint for a client authenticated by the server's native access middleware.
 func (g *Gateway) ServeClient(w http.ResponseWriter, r *http.Request, principal string) {
-	if len(g.accounts(g.config(), principal)) == 0 {
+	if len(grantedAccounts(g.config(), principal)) == 0 {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}

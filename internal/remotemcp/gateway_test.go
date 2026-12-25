@@ -37,6 +37,11 @@ func newFakeGoogle(t *testing.T) *fakeGoogle {
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/token" {
 			_ = r.ParseForm()
+			if r.PostForm.Get("refresh_token") == "expired" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"error":"invalid_grant"}`)
+				return
+			}
 			f.mu.Lock()
 			f.forms = append(f.forms, r.PostForm)
 			f.mu.Unlock()
@@ -140,7 +145,7 @@ func TestEachToolIsListedOnceWithTheAccountsTheKeyIsGranted(t *testing.T) {
 		"narrow": {search: `"enum":["work"]`, send: `"enum":["work"]|"required":["to"]`},
 	} {
 		tools, _ := g.BindTools(context.Background(), key)
-		if !slices.Equal(names(tools), []string{search, send}) {
+		if !slices.Equal(names(tools), []string{search, send, listAccountsTool}) {
 			t.Fatalf("%s: tools = %v", key, names(tools))
 		}
 		for name, parts := range want {
@@ -193,11 +198,34 @@ func TestCallsNameAGrantedAccountAndStopWhenRevoked(t *testing.T) {
 	}
 }
 
+func TestListAccountsShowsOnlyGrantedAccountsAndTheirLoginState(t *testing.T) {
+	f := newFakeGoogle(t)
+	g, cfg := testGateway(t, f, map[string][]string{"personal": {"mcp.gmail"}, "expired": {attachmentReadCapability}, "hidden": {"mcp.gmail"}})
+	(*cfg.OAuthCapabilityGrants)[0].ClientKey = "admin"
+	*cfg.OAuthCapabilityGrants = append(*cfg.OAuthCapabilityGrants, config.OAuthCapabilityGrant{ClientKey: "key", Accounts: map[string][]string{"personal": {"mcp.gmail"}, "expired": {attachmentReadCapability}}})
+	tools, _ := g.BindTools(context.Background(), "key")
+	result, err := find(t, tools, listAccountsTool).Call(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply struct {
+		Content []struct{ Text string } `json:"content"`
+	}
+	if err = json.Unmarshal(result, &reply); err != nil {
+		t.Fatal(err)
+	}
+	want := `[{"alias":"expired","email":"expired@example.com","servers":["gmail"],"login":"needs signing in again"},` +
+		`{"alias":"personal","email":"personal@example.com","servers":["gmail"],"login":"working"}]`
+	if reply.Content[0].Text != want {
+		t.Fatalf("accounts = %s", reply.Content[0].Text)
+	}
+}
+
 func TestAttachmentsReadAndDraftWithoutSending(t *testing.T) {
 	f := newFakeGoogle(t)
 	g, _ := testGateway(t, f, map[string][]string{"work": {attachmentReadCapability, attachmentDraftCapability}})
 	tools, _ := g.BindTools(context.Background(), "key")
-	if len(tools) != 3 {
+	if len(tools) != 4 {
 		t.Fatalf("attachment grants expose %v", names(tools))
 	}
 	get := find(t, tools, "mcp__cliproxy__gmail_get_attachment")
