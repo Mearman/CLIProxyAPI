@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/MoeForge/moego/json"
+	"github.com/MoeForge/moego/ojson"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/mcpgateway"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/oauthcapabilities"
@@ -53,14 +55,18 @@ type account struct {
 	allowed []string
 }
 
+// target is one exposed tool. It is listed once however many accounts are granted it, and each call names the account.
 type target struct {
-	tool    mcpgateway.Tool
-	account account
-	server  server
+	tool   mcpgateway.Tool
+	server server
 	// upstream is the server's own name for the tool, empty for a tool the proxy provides itself.
 	upstream   string
 	capability string
 	local      func(context.Context, *Gateway, account, map[string]json.RawMessage) (json.RawMessage, error)
+	// accounts are those granted this tool, in alias order.
+	accounts []account
+	// accountArg is the argument that selects one of them.
+	accountArg string
 }
 
 // Gateway serves the granted remote MCP tools.
@@ -205,27 +211,52 @@ func slug(value string) string {
 	}, value)
 }
 
-// toolName carries the account alias readably. A name that had to be altered or cut gets a hash of the exact parts, so
-// that two different tools can never share a name.
-func toolName(alias, serverName, tool string) string {
-	plain := alias + "__" + serverName + "_" + tool
+// toolName names a tool once for all accounts. A name that had to be altered or cut, or whose server name could be read
+// as part of the tool name, gets a hash of the exact parts, so that two different tools can never share a name.
+func toolName(serverName, tool string) string {
+	plain := serverName + "_" + tool
 	name := "mcp__cliproxy__" + slug(plain)
-	if slug(plain) == plain && len(name) <= maxToolName && !strings.Contains(alias, "__") {
+	if slug(plain) == plain && len(name) <= maxToolName && !strings.Contains(serverName, "_") {
 		return name
 	}
-	sum := sha256.Sum256([]byte(alias + "\x00" + serverName + "\x00" + tool))
+	sum := sha256.Sum256([]byte(serverName + "\x00" + tool))
 	suffix := fmt.Sprintf("_%x", sum[:4])
 	return name[:min(len(name), maxToolName-len(suffix))] + suffix
 }
 
-func newTarget(a account, s server, entry mcpgateway.Tool, upstream, capability string) target {
-	name := upstream
-	if name == "" {
-		name = entry.Name
+// finish names the tool and adds the account argument to its schema. The argument is required when there is more than one
+// account, so that no call, and above all no write, falls to a default.
+func (t *target) finish() error {
+	var aliases []string
+	for _, a := range t.accounts {
+		aliases = append(aliases, a.alias)
 	}
-	entry.Name = toolName(a.alias, s.name, name)
-	entry.Description = fmt.Sprintf("Account %s (%s). %s", a.alias, s.name, entry.Description)
-	return target{tool: entry, account: a, server: s, upstream: upstream, capability: capability}
+	schema := ojson.NewDoc(t.tool.InputSchema)
+	t.accountArg = "account"
+	// A tool with an argument of its own by that name keeps it.
+	if schema.Get("properties.account").Exists() {
+		t.accountArg = "proxy_account"
+	}
+	if err := schema.Set("properties."+t.accountArg, map[string]any{"type": "string", "enum": aliases, "description": "The signed-in account to act on."}); err != nil {
+		return err
+	}
+	if len(aliases) > 1 {
+		required := []string{}
+		for _, name := range schema.Get("required").Array() {
+			required = append(required, name.String())
+		}
+		if err := schema.Set("required", append(required, t.accountArg)); err != nil {
+			return err
+		}
+	}
+	name := t.upstream
+	if name == "" {
+		name = t.tool.Name
+	}
+	t.tool.Name = toolName(t.server.name, name)
+	t.tool.Description = fmt.Sprintf("%s, accounts: %s. %s", t.server.name, strings.Join(aliases, ", "), t.tool.Description)
+	t.tool.InputSchema = json.RawMessage(schema.Bytes())
+	return nil
 }
 
 func (g *Gateway) serverTools(ctx context.Context, a account, s server) ([]mcpgateway.Tool, error) {
@@ -287,7 +318,7 @@ func (g *Gateway) targets(ctx context.Context, principal string) []target {
 				for _, entry := range tools {
 					capability := serverCapability(s.name) + "/" + entry.Name
 					if entry.Name != "" && len(entry.InputSchema) != 0 && a.allows(capability) {
-						results[slot] = append(results[slot], newTarget(a, s, entry, entry.Name, capability))
+						results[slot] = append(results[slot], target{tool: entry, server: s, upstream: entry.Name, capability: capability, accounts: []account{a}})
 					}
 				}
 				return nil
@@ -295,19 +326,37 @@ func (g *Gateway) targets(ctx context.Context, principal string) []target {
 		}
 	}
 	_ = group.Wait()
-	var out []target
+	// The slots are in account order, so the first account's definition is used and the aliases stay sorted.
+	var merged []target
+	index := make(map[string]int)
 	for _, tools := range results {
-		out = append(out, tools...)
+		for _, entry := range tools {
+			key := entry.server.name + "\x00" + entry.capability + "\x00" + entry.tool.Name
+			if i, found := index[key]; found {
+				merged[i].accounts = append(merged[i].accounts, entry.accounts...)
+				continue
+			}
+			index[key] = len(merged)
+			merged = append(merged, entry)
+		}
+	}
+	out := merged[:0]
+	for _, entry := range merged {
+		if err := entry.finish(); err != nil {
+			log.Warnf("remote MCP: the %s tool %s has an unusable schema: %v", entry.server.name, entry.upstream, err)
+			continue
+		}
+		out = append(out, entry)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].tool.Name < out[j].tool.Name })
 	return out
 }
 
 // current returns the account as it is now, provided the same credential and grant still hold.
-func (g *Gateway) current(principal string, entry target) (account, bool) {
+func (g *Gateway) current(principal string, entry target, chosen account) (account, bool) {
 	cfg := g.config()
 	for _, a := range g.accounts(cfg, principal) {
-		if a.alias != entry.account.alias || a.auth.ID != entry.account.auth.ID || a.auth.RegistrationEpoch != entry.account.auth.RegistrationEpoch ||
+		if a.alias != chosen.alias || a.auth.ID != chosen.auth.ID || a.auth.RegistrationEpoch != chosen.auth.RegistrationEpoch ||
 			!a.allows(entry.capability) {
 			continue
 		}
@@ -320,8 +369,34 @@ func (g *Gateway) current(principal string, entry target) (account, bool) {
 	return account{}, false
 }
 
+// choose takes the account argument out of the arguments and returns the granted account it names.
+func (t target) choose(arguments map[string]json.RawMessage) (account, map[string]json.RawMessage, error) {
+	rest := maps.Clone(arguments)
+	raw, named := rest[t.accountArg]
+	delete(rest, t.accountArg)
+	if !named {
+		if len(t.accounts) == 1 {
+			return t.accounts[0], rest, nil
+		}
+		return account{}, nil, fmt.Errorf("the %s argument is required", t.accountArg)
+	}
+	var alias string
+	if err := json.Unmarshal(raw, &alias); err == nil {
+		for _, a := range t.accounts {
+			if a.alias == alias {
+				return a, rest, nil
+			}
+		}
+	}
+	return account{}, nil, fmt.Errorf("account %s is not granted this tool", raw)
+}
+
 func (g *Gateway) invoke(ctx context.Context, principal string, entry target, arguments map[string]json.RawMessage) (json.RawMessage, error) {
-	a, ok := g.current(principal, entry)
+	chosen, arguments, err := entry.choose(arguments)
+	if err != nil {
+		return nil, err
+	}
+	a, ok := g.current(principal, entry, chosen)
 	if !ok {
 		return nil, errors.New("account is unavailable or access was revoked")
 	}
@@ -336,23 +411,27 @@ func (g *Gateway) invoke(ctx context.Context, principal string, entry target, ar
 	if err != nil {
 		return nil, err
 	}
-	if _, ok = g.current(principal, entry); !ok {
+	if _, ok = g.current(principal, entry, chosen); !ok {
 		return nil, errors.New("account is unavailable or access was revoked")
 	}
 	return sess.call(ctx, entry.upstream, arguments)
 }
 
-// BindTools returns the granted tools for a native tool loop, with each tool's account alias.
-func (g *Gateway) BindTools(ctx context.Context, principal string) ([]mcpgateway.BoundTool, map[string]string) {
+// BindTools returns the granted tools for a native tool loop, with the account aliases each tool serves.
+func (g *Gateway) BindTools(ctx context.Context, principal string) ([]mcpgateway.BoundTool, map[string][]string) {
 	var tools []mcpgateway.BoundTool
-	aliases := make(map[string]string)
+	aliases := make(map[string][]string)
 	for _, entry := range g.targets(ctx, principal) {
-		aliases[entry.tool.Name] = entry.account.alias
+		for _, a := range entry.accounts {
+			aliases[entry.tool.Name] = append(aliases[entry.tool.Name], a.alias)
+		}
 		tools = append(tools, mcpgateway.BoundTool{
 			Tool: entry.tool,
 			Authorized: func() bool {
-				_, ok := g.current(principal, entry)
-				return ok
+				return !slices.ContainsFunc(entry.accounts, func(a account) bool {
+					_, ok := g.current(principal, entry, a)
+					return !ok
+				})
 			},
 			Call: func(callCtx context.Context, args map[string]json.RawMessage) (json.RawMessage, error) {
 				return g.invoke(callCtx, principal, entry, args)

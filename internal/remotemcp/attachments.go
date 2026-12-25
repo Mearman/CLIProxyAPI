@@ -392,9 +392,10 @@ func attachmentTargets(a account, s server) []target {
 		if !a.allows(capability) {
 			return
 		}
-		entry := newTarget(a, s, mcpgateway.Tool{Name: name, Description: description, InputSchema: json.RawMessage(schema), Annotations: json.RawMessage(annotations)}, "", capability)
-		entry.local = local
-		out = append(out, entry)
+		out = append(out, target{
+			tool:   mcpgateway.Tool{Name: name, Description: description, InputSchema: json.RawMessage(schema), Annotations: json.RawMessage(annotations)},
+			server: s, capability: capability, local: local, accounts: []account{a},
+		})
 	}
 	add(attachmentReadCapability, "list_attachments", "List the attachments of a Gmail message.",
 		`{"type":"object","properties":{"message_id":{"type":"string"}},"required":["message_id"]}`, readOnly, listAttachments)

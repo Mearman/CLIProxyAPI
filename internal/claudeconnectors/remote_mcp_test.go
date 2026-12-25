@@ -46,8 +46,8 @@ func TestPrepareLocalDefersLargeRemoteToolsAndNamesTheirAccount(t *testing.T) {
 	gateway.RemoteMCP = remotemcp.New(manager, current)
 	prepared, local := gateway.PrepareLocal(context.Background(), "allowed", []byte(`{"messages":[{"role":"user","content":"hi"}]}`))
 	doc := ojson.ParseBytes(prepared)
-	if local == nil || !local.Owns("mcp__cliproxy__personal__fake_big") || !doc.Get("tools.0.defer_loading").Bool() ||
-		!strings.Contains(doc.Get("system").Raw, "accounts are named: personal") {
+	if local == nil || !local.Owns("mcp__cliproxy__fake_big") || !doc.Get("tools.0.defer_loading").Bool() ||
+		!strings.Contains(doc.Get("system").Raw, "listed once for these accounts: personal") {
 		t.Fatalf("unexpected request: %.600s", doc.Get("system").Raw)
 	}
 }

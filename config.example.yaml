@@ -191,7 +191,8 @@ access:
 # Nothing is offered until a client key is granted: add the account under oauth-capability-accounts (provider mcp,
 # subject the email, organization the OpenID subject, both printed at sign-in) and grant mcp.<server>,
 # mcp.<server>/<tool>, mcp.gmail.attachments.read or mcp.gmail.attachments.draft. mcp.gmail includes every tool the
-# server lists, sending included. Granted tools are added to Claude Messages requests and listed at /v1/remote/mcp.
+# server lists, sending included. Each tool is listed once, with an account argument naming which granted account to use.
+# Granted tools are added to Claude Messages requests and listed at /v1/remote/mcp.
 # Attachments too large for a tool result are at GET /v1/remote/mcp/attachments?account=&message_id=&part_id=, and
 # POST /v1/remote/mcp/drafts takes a "draft" JSON field plus file parts.
 # It sits under access: in the v8 layout (a top-level copy still loads).

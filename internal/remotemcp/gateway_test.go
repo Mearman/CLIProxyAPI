@@ -124,24 +124,71 @@ func find(t *testing.T, tools []mcpgateway.BoundTool, name string) mcpgateway.Bo
 	return tools[i]
 }
 
-func TestGrantsAreExactPerAccountAndRevocable(t *testing.T) {
+func TestEachToolIsListedOnceWithTheAccountsTheKeyIsGranted(t *testing.T) {
 	f := newFakeGoogle(t)
 	g, cfg := testGateway(t, f, map[string][]string{"personal": {"mcp.gmail"}, "work": {"mcp.gmail/search_threads"}})
+	*cfg.OAuthCapabilityGrants = append(*cfg.OAuthCapabilityGrants, config.OAuthCapabilityGrant{ClientKey: "narrow", Accounts: map[string][]string{"work": {"mcp.gmail"}}})
 	if tools, _ := g.BindTools(context.Background(), "other"); len(tools) != 0 {
 		t.Fatalf("an ungranted key sees %v", names(tools))
 	}
-	tools, aliases := g.BindTools(context.Background(), "key")
-	want := []string{"mcp__cliproxy__personal__gmail_search_threads", "mcp__cliproxy__personal__gmail_send_message", "mcp__cliproxy__work__gmail_search_threads"}
-	if !slices.Equal(names(tools), want) || aliases[want[2]] != "work" {
-		t.Fatalf("tools = %v, aliases = %v", names(tools), aliases)
+	search, send := "mcp__cliproxy__gmail_search_threads", "mcp__cliproxy__gmail_send_message"
+	for key, want := range map[string]map[string]string{
+		"key": {
+			search: `"account":{"description":"The signed-in account to act on.","enum":["personal","work"],"type":"string"}}|"required":["account"]`,
+			send:   `"enum":["personal"]|"required":["to"]`,
+		},
+		"narrow": {search: `"enum":["work"]`, send: `"enum":["work"]|"required":["to"]`},
+	} {
+		tools, _ := g.BindTools(context.Background(), key)
+		if !slices.Equal(names(tools), []string{search, send}) {
+			t.Fatalf("%s: tools = %v", key, names(tools))
+		}
+		for name, parts := range want {
+			var schema any
+			if err := json.Unmarshal(find(t, tools, name).InputSchema, &schema); err != nil {
+				t.Fatal(err)
+			}
+			// Marshalling sorts the keys.
+			sorted, err := json.Marshal(schema)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, part := range strings.Split(parts, "|") {
+				if !strings.Contains(string(sorted), part) {
+					t.Fatalf("%s %s: %s is missing from %s", key, name, part, sorted)
+				}
+			}
+		}
 	}
-	tool := find(t, tools, want[2])
-	result, err := tool.Call(context.Background(), nil)
+}
+
+func TestCallsNameAGrantedAccountAndStopWhenRevoked(t *testing.T) {
+	f := newFakeGoogle(t)
+	g, cfg := testGateway(t, f, map[string][]string{"personal": {"mcp.gmail"}, "work": {"mcp.gmail/search_threads"}})
+	tools, _ := g.BindTools(context.Background(), "key")
+	search := find(t, tools, "mcp__cliproxy__gmail_search_threads")
+	send := find(t, tools, "mcp__cliproxy__gmail_send_message")
+	as := func(alias string) map[string]json.RawMessage {
+		return map[string]json.RawMessage{"account": json.RawMessage(`"` + alias + `"`)}
+	}
+	result, err := search.Call(context.Background(), as("work"))
 	if err != nil || !strings.Contains(string(result), "called search_threads with Bearer access-work") {
 		t.Fatalf("result = %s, error = %v", result, err)
 	}
+	for name, attempt := range map[string]func() (json.RawMessage, error){
+		"no account among several": func() (json.RawMessage, error) { return search.Call(context.Background(), nil) },
+		"an ungranted account":     func() (json.RawMessage, error) { return send.Call(context.Background(), as("work")) },
+		"an unknown account":       func() (json.RawMessage, error) { return search.Call(context.Background(), as("other")) },
+	} {
+		if _, err = attempt(); err == nil {
+			t.Fatalf("%s was accepted", name)
+		}
+	}
+	if result, err = send.Call(context.Background(), nil); err != nil || !strings.Contains(string(result), "access-personal") {
+		t.Fatalf("the only account was not used: %s %v", result, err)
+	}
 	cfg.OAuthCapabilityGrants = &[]config.OAuthCapabilityGrant{}
-	if _, err = tool.Call(context.Background(), nil); err == nil || tool.Authorized() {
+	if _, err = search.Call(context.Background(), as("work")); err == nil || search.Authorized() {
 		t.Fatal("a revoked grant still calls")
 	}
 }
@@ -153,12 +200,12 @@ func TestAttachmentsReadAndDraftWithoutSending(t *testing.T) {
 	if len(tools) != 3 {
 		t.Fatalf("attachment grants expose %v", names(tools))
 	}
-	get := find(t, tools, "mcp__cliproxy__work__gmail_get_attachment")
+	get := find(t, tools, "mcp__cliproxy__gmail_get_attachment")
 	result, err := get.Call(context.Background(), map[string]json.RawMessage{"message_id": json.RawMessage(`"m"`), "part_id": json.RawMessage(`"1"`)})
 	if err != nil || !strings.Contains(string(result), `"mimeType":"application/pdf"`) {
 		t.Fatalf("result = %s, error = %v", result, err)
 	}
-	create := find(t, tools, toolName("work", gmailServer, "create_draft_with_attachments"))
+	create := find(t, tools, toolName(gmailServer, "create_draft_with_attachments"))
 	args := map[string]json.RawMessage{
 		"to": json.RawMessage(`["you@example.com"]`), "subject": json.RawMessage(`"Héllo"`), "body": json.RawMessage(`"hi"`),
 		"attachments": json.RawMessage(`[{"message_id":"m","part_id":"1"},{"filename":"n.txt","mime_type":"text/plain","content_base64":"bm90ZQ=="}]`),
@@ -256,7 +303,7 @@ func TestLoginUsesPKCEAndUnionOfScopes(t *testing.T) {
 
 func TestToolNamesStayUniqueAndBounded(t *testing.T) {
 	long := strings.Repeat("x", 80)
-	names := []string{toolName("a.b", "gmail", "t"), toolName("a_b", "gmail", "t"), toolName("a", "gmail", long), toolName("a", "gmail", long+"y")}
+	names := []string{toolName("a", "b_c"), toolName("a_b", "c"), toolName("a", "t.u"), toolName("a", "t_u"), toolName("a", long), toolName("a", long+"y")}
 	for i, name := range names {
 		if len(name) > maxToolName || slices.Index(names, name) != i {
 			t.Fatalf("names = %v", names)
