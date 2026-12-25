@@ -121,6 +121,32 @@ func TestRemoteMCPSignInOverTheManagementAPI(t *testing.T) {
 			t.Fatalf("the sign-in with token %s was not adopted", token)
 		}
 	}
+	// The error page never redirects back, so it is posted with the state and the status reports what to leave out.
+	var refused struct {
+		State string `json:"state"`
+	}
+	if err := json.Unmarshal([]byte(call(http.MethodPost, "/sign-in", `{"oauth":"test","servers":["notes"]}`)), &refused); err != nil {
+		t.Fatal(err)
+	}
+	page := "https://accounts.example/signin/oauth/error?authError=" + url.QueryEscape(base64.StdEncoding.EncodeToString([]byte("invalid_scope {valid=[openid], invalid=[read]}")))
+	body, err := json.Marshal(map[string]string{"state": refused.State, "error": page})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call(http.MethodPost, "/callback", string(body))
+	deadline := time.Now().Add(10 * time.Second)
+	status := ""
+	for !strings.Contains(status, "invalid_scope") {
+		if time.Now().After(deadline) {
+			t.Fatalf("status = %s", status)
+		}
+		time.Sleep(50 * time.Millisecond)
+		status = call(http.MethodGet, "/status?state="+url.QueryEscape(refused.State), "")
+	}
+	if !strings.Contains(status, "notes") {
+		t.Fatalf("status = %s", status)
+	}
+
 	accounts := call(http.MethodGet, "/accounts", "")
 	for _, want := range []string{`"ready":true`, `"email":"me@example.com"`, `"servers":["notes"]`, `"not_consented":["refused"]`} {
 		if !strings.Contains(accounts, want) {

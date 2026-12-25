@@ -259,6 +259,14 @@ func Begin(ctx context.Context, cfg *config.Config, client *http.Client, opts Co
 		return nil, errors.New("the authorization server rejects every server's scopes; check the OAuth client")
 	}
 	consent.URL = authorizationURL(consent.wanted)
+	// The servers' scopes were each accepted alone; what is sent is all of them at once.
+	refusedTogether, err := rejects(ctx, client, consent.URL)
+	if err != nil {
+		return nil, err
+	}
+	if refusedTogether {
+		return nil, errors.New("the authorization server accepts each server's scopes alone and refuses them together; sign in with fewer servers")
+	}
 	return consent, nil
 }
 

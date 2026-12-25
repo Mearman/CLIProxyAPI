@@ -29,7 +29,9 @@ func refusedScopes(reply string) []string {
 	text := reply
 	if u, err := url.Parse(strings.TrimSpace(reply)); err == nil {
 		if encoded := u.Query().Get("authError"); encoded != "" {
-			if decoded, errDecode := base64.RawURLEncoding.DecodeString(strings.TrimRight(encoded, "=")); errDecode == nil {
+			// The value may use either alphabet, and an unescaped plus arrives as a space.
+			encoded = strings.NewReplacer(" ", "-", "+", "-", "/", "_", "=", "").Replace(encoded)
+			if decoded, errDecode := base64.RawURLEncoding.DecodeString(encoded); errDecode == nil {
 				text = string(decoded)
 			}
 		}

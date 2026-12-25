@@ -58,10 +58,11 @@ var builtinOAuth = map[string]config.RemoteMCPOAuth{
 	googleOAuth: {
 		AuthorizationURL: "https://accounts.google.com/o/oauth2/v2/auth",
 		TokenURL:         "https://oauth2.googleapis.com/token",
-		// include_granted_scopes asks to keep earlier grants; Google does not promise it for installed apps, so a repeat
-		// sign-in still names every server wanted.
 		// offline and consent are what make Google return a refresh token; select_account lets a second account be added.
-		AuthorizationParams: map[string]string{"access_type": "offline", "prompt": "consent select_account", "include_granted_scopes": "true"},
+		// Google does not support incremental authorization for installed apps
+		// (https://developers.google.com/identity/protocols/oauth2/native-app), so include_granted_scopes is not sent
+		// and every sign-in names each server wanted.
+		AuthorizationParams: map[string]string{"access_type": "offline", "prompt": "consent select_account"},
 		ClientIDEnv:         "GOOGLE_OAUTH_CLIENT_ID",
 		ClientSecretEnv:     "GOOGLE_OAUTH_CLIENT_SECRET",
 	},

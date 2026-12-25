@@ -380,7 +380,7 @@ func TestLoginUsesPKCEAndUnionOfScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := strings.Fields(asked.Get("scope"))
-	if len(warned) != 1 || !strings.Contains(warned[0], "bogus") || slices.Contains(scope, "made.up") || asked.Get("include_granted_scopes") != "true" {
+	if len(warned) != 1 || !strings.Contains(warned[0], "bogus") || slices.Contains(scope, "made.up") || asked.Has("include_granted_scopes") {
 		t.Fatalf("warnings = %v, request = %v", warned, asked)
 	}
 	if asked.Get("code_challenge_method") != "S256" || !slices.Contains(scope, scopePrefix+"drive.file") || !slices.Contains(scope, scopePrefix+"gmail.compose") || slices.Contains(scope, scopePrefix+"calendar.events") {
