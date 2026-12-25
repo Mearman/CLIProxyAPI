@@ -318,8 +318,21 @@ func getAttachment(ctx context.Context, g *Gateway, a account, args map[string]j
 	if err != nil {
 		return nil, err
 	}
-	mimeType := strings.ToLower(p.MimeType)
-	if utf8.Valid(data) && (strings.HasPrefix(mimeType, "text/") || mimeType == "application/json" || mimeType == "application/xml") {
+	return attachmentContent(a.alias, messageID, p, data, offset)
+}
+
+// attachmentContent shapes one attachment for a tool result. The sender chose the declared type, so images and PDFs are
+// recognised from their bytes: a mislabelled one sent upstream as an image or document would fail the whole turn.
+func attachmentContent(alias, messageID string, p part, data []byte, offset int) (json.RawMessage, error) {
+	declared := strings.ToLower(p.MimeType)
+	detected, _, _ := mime.ParseMediaType(http.DetectContentType(data))
+	download := fmt.Sprintf("GET /v1%s?account=%s&message_id=%s&part_id=%s on this proxy, with the client key",
+		AttachmentPath, url.QueryEscape(alias), url.QueryEscape(messageID), url.QueryEscape(p.PartID))
+	isImage := detected == "image/png" || detected == "image/jpeg" || detected == "image/gif" || detected == "image/webp"
+	isText := detected != "application/pdf" && !isImage && utf8.Valid(data) &&
+		(strings.HasPrefix(declared, "text/") || declared == "application/json" || declared == "application/xml" || strings.HasPrefix(detected, "text/"))
+	switch {
+	case isText:
 		offset = min(offset, len(data))
 		end := min(offset+textPageBytes, len(data))
 		for offset < len(data) && !utf8.RuneStart(data[offset]) {
@@ -333,21 +346,26 @@ func getAttachment(ctx context.Context, g *Gateway, a account, args map[string]j
 			text += fmt.Sprintf("\n\n[%d of %d bytes; call again with offset %d]", end, len(data), end)
 		}
 		return textResult(text)
+	case isImage && len(data) <= maxImageBytes:
+		return json.Marshal(map[string]any{"content": []any{map[string]string{"type": "image", "mimeType": detected, "data": base64.StdEncoding.EncodeToString(data)}}})
+	case len(data) > maxInlineBytes:
+		return textResult(fmt.Sprintf("%s is %d bytes, too large for a tool result. Download it with %s.", p.Filename, len(data), download))
 	}
-	switch mimeType {
-	case "image/png", "image/jpeg", "image/gif", "image/webp":
-		if len(data) <= maxImageBytes {
-			return json.Marshal(map[string]any{"content": []any{map[string]string{"type": "image", "mimeType": mimeType, "data": base64.StdEncoding.EncodeToString(data)}}})
+	mimeType := declared
+	var content []any
+	if detected == "application/pdf" {
+		mimeType = detected
+	} else {
+		if mimeType == "application/pdf" || mimeType == "" {
+			mimeType = "application/octet-stream"
 		}
+		content = append(content, map[string]string{"type": "text", "text": fmt.Sprintf("%s (%d bytes) is a binary file. To open it, download it with %s.", p.Filename, len(data), download)})
 	}
-	if len(data) > maxInlineBytes {
-		return textResult(fmt.Sprintf("%s is %d bytes, too large for a tool result. Download it with GET /v1%s?account=%s&message_id=%s&part_id=%s on this proxy, using the client key.",
-			p.Filename, len(data), AttachmentPath, url.QueryEscape(a.alias), url.QueryEscape(messageID), url.QueryEscape(partID)))
-	}
-	return json.Marshal(map[string]any{"content": []any{map[string]any{"type": "resource", "resource": map[string]string{
-		"uri": "gmail:///" + url.PathEscape(messageID) + "/" + url.PathEscape(partID), "name": p.Filename,
+	content = append(content, map[string]any{"type": "resource", "resource": map[string]string{
+		"uri": "gmail:///" + url.PathEscape(messageID) + "/" + url.PathEscape(p.PartID), "name": p.Filename,
 		"mimeType": mimeType, "blob": base64.StdEncoding.EncodeToString(data),
-	}}}})
+	}})
+	return json.Marshal(map[string]any{"content": content})
 }
 
 func createDraftTool(ctx context.Context, g *Gateway, a account, args map[string]json.RawMessage) (json.RawMessage, error) {
