@@ -66,7 +66,8 @@ type remoteMCPSignInRequest struct {
 
 // StartRemoteMCPSignIn prepares a consent and returns its authorization URL and state. The sign-in is completed like a
 // provider login: the browser is redirected to the proxy, or the callback URL is posted to the OAuth callback endpoint,
-// and the OAuth status endpoint reports the outcome.
+// and the OAuth status endpoint reports the outcome. An authorization server's error page, which never redirects, is
+// posted to the callback endpoint as the error together with the state.
 func (h *Handler) StartRemoteMCPSignIn(c *gin.Context) {
 	var request remoteMCPSignInRequest
 	if err := c.ShouldBindJSON(&request); err != nil && !errors.Is(err, io.EOF) {
@@ -127,7 +128,7 @@ func (h *Handler) finishRemoteMCPSignIn(ctx context.Context, cfg *config.Config,
 		time.Sleep(500 * time.Millisecond)
 	}
 	if reply["code"] == "" {
-		SetOAuthSessionError(consent.State, "Sign-in refused: "+reply["error"])
+		SetOAuthSessionError(consent.State, consent.Refused(reply["error"]).Error())
 		return
 	}
 	record, err := consent.Finish(ctx, client, reply["code"])

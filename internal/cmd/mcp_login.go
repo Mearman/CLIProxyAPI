@@ -31,6 +31,7 @@ func DoRemoteMCPLogin(cfg *config.Config, oauth, serverList string, options *Log
 				fmt.Println("The callback listens on this machine; over SSH, forward its port first. Visit:")
 			}
 			fmt.Println(authURL)
+			fmt.Println("If an invalid_scope error is shown there, sign in again naming fewer servers with --mcp-login-servers.")
 		},
 	}
 	for _, name := range strings.Split(serverList, ",") {

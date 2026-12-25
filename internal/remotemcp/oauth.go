@@ -95,6 +95,8 @@ type Consent struct {
 	State string
 	// LeftOut names the servers whose scopes the authorization server rejected.
 	LeftOut []string
+	// requested are the servers whose scopes the consent asks for.
+	requested []server
 
 	oauth, redirect, verifier, clientID, clientSecret, tokenURL string
 	wanted                                                      []string
@@ -246,6 +248,7 @@ func Begin(ctx context.Context, cfg *config.Config, client *http.Client, opts Co
 			consent.LeftOut = append(consent.LeftOut, s.name)
 			continue
 		}
+		consent.requested = append(consent.requested, s)
 		for _, scope := range s.scopes {
 			if !slices.Contains(consent.wanted, scope) {
 				consent.wanted = append(consent.wanted, scope)
@@ -332,12 +335,14 @@ func Login(ctx context.Context, cfg *config.Config, client *http.Client, opts Lo
 	if opts.Prompt != nil {
 		pasted = make(chan url.Values, 1)
 		go func() {
-			line, errPrompt := opts.Prompt("Paste the callback URL if the browser is on another machine (or wait): ")
+			line, errPrompt := opts.Prompt("Paste the callback URL if the browser is on another machine, or the address of the error page if one is shown (or wait): ")
 			if errPrompt != nil {
 				return
 			}
 			if u, errParse := url.Parse(strings.TrimSpace(line)); errParse == nil && u.Query().Get("state") == consent.State {
 				pasted <- u.Query()
+			} else if isRefusalPage(line) {
+				pasted <- url.Values{"error": {strings.TrimSpace(line)}}
 			}
 		}()
 	}
@@ -348,10 +353,10 @@ func Login(ctx context.Context, cfg *config.Config, client *http.Client, opts Lo
 	case reply = <-replies:
 	case reply = <-pasted:
 	case <-waitCtx.Done():
-		return nil, errors.New("sign-in timed out")
+		return nil, fmt.Errorf("sign-in timed out. If the browser showed an invalid_scope error instead of returning: %w", consent.Refused("invalid_scope"))
 	}
 	if reply.Get("code") == "" {
-		return nil, fmt.Errorf("sign-in refused: %s", reply.Get("error"))
+		return nil, consent.Refused(reply.Get("error"))
 	}
 	return consent.Finish(ctx, client, reply.Get("code"))
 }

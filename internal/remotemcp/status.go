@@ -13,6 +13,8 @@ type SignInServer struct {
 	OAuth string `json:"oauth"`
 	// Servers are the enabled MCP servers its accounts reach.
 	Servers []string `json:"servers"`
+	// AccountDependent says, for the servers that have one, what about an account decides whether it can consent.
+	AccountDependent map[string]string `json:"account_dependent"`
 	// Ready reports whether this process holds the OAuth client; Variables names the environment it is read from.
 	Ready     bool     `json:"ready"`
 	Variables []string `json:"variables"`
@@ -42,7 +44,13 @@ func SignInServers(cfg *config.Config) []SignInServer {
 	}
 	for oauth, names := range byOAuth {
 		if ready, variables := ClientConfigured(cfg, oauth); variables != nil {
-			out = append(out, SignInServer{OAuth: oauth, Servers: names, Ready: ready, Variables: variables})
+			notes := map[string]string{}
+			for _, name := range names {
+				if note, found := accountDependent[name]; found && oauth == googleOAuth {
+					notes[name] = note
+				}
+			}
+			out = append(out, SignInServer{OAuth: oauth, Servers: names, AccountDependent: notes, Ready: ready, Variables: variables})
 		}
 	}
 	slices.SortFunc(out, func(a, b SignInServer) int { return strings.Compare(a.OAuth, b.OAuth) })
