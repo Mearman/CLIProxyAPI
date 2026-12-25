@@ -25,7 +25,7 @@ func Check(ctx context.Context, cfg *config.Config, auth *coreauth.Auth, out io.
 }
 
 func (g *Gateway) check(ctx context.Context, auth *coreauth.Auth, s server) string {
-	if !reaches(auth, s) {
+	if !covers(auth, s) {
 		return "not consented"
 	}
 	token, err := g.token(ctx, auth)

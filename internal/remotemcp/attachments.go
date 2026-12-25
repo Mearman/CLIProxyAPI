@@ -386,22 +386,26 @@ func createDraftTool(ctx context.Context, g *Gateway, a account, args map[string
 
 const readOnly = `{"readOnlyHint":true,"destructiveHint":false}`
 
+// attachmentScopes is the Gmail scope each attachment grant cannot work without.
+var attachmentScopes = map[string]string{attachmentReadCapability: "gmail.readonly", attachmentDraftCapability: "gmail.compose"}
+
 func attachmentTargets(a account, s server) []target {
 	var out []target
-	add := func(capability, name, description, schema, annotations string, local func(context.Context, *Gateway, account, map[string]json.RawMessage) (json.RawMessage, error)) {
-		if !a.allows(capability) {
+	add := func(capability, scope, name, description, schema, annotations string, local func(context.Context, *Gateway, account, map[string]json.RawMessage) (json.RawMessage, error)) {
+		needs := []string{scopePrefix + scope}
+		if !a.allows(capability) || !holds(a.auth, s.oauth, needs) {
 			return
 		}
 		out = append(out, target{
 			tool:   mcpgateway.Tool{Name: name, Description: description, InputSchema: json.RawMessage(schema), Annotations: json.RawMessage(annotations)},
-			server: s, capability: capability, local: local, accounts: []account{a},
+			server: s, capability: capability, needs: needs, local: local, accounts: []account{a},
 		})
 	}
-	add(attachmentReadCapability, "list_attachments", "List the attachments of a Gmail message.",
+	add(attachmentReadCapability, attachmentScopes[attachmentReadCapability], "list_attachments", "List the attachments of a Gmail message.",
 		`{"type":"object","properties":{"message_id":{"type":"string"}},"required":["message_id"]}`, readOnly, listAttachments)
-	add(attachmentReadCapability, "get_attachment", "Read the content of one Gmail attachment. Text is paged with offset.",
+	add(attachmentReadCapability, attachmentScopes[attachmentReadCapability], "get_attachment", "Read the content of one Gmail attachment. Text is paged with offset.",
 		`{"type":"object","properties":{"message_id":{"type":"string"},"part_id":{"type":"string"},"offset":{"type":"integer","minimum":0}},"required":["message_id","part_id"]}`, readOnly, getAttachment)
-	add(attachmentDraftCapability, "create_draft_with_attachments",
+	add(attachmentDraftCapability, attachmentScopes[attachmentDraftCapability], "create_draft_with_attachments",
 		"Save a Gmail draft with attachments; it is never sent. Each attachment is either filename, mime_type and content_base64, or message_id and part_id of an attachment already in the mailbox. For large local files, POST multipart to /v1"+DraftPath+" instead.",
 		`{"type":"object","properties":{"to":{"type":"array","items":{"type":"string"}},"cc":{"type":"array","items":{"type":"string"}},"bcc":{"type":"array","items":{"type":"string"}},"subject":{"type":"string"},"body":{"type":"string"},"attachments":{"type":"array","items":{"type":"object","properties":{"filename":{"type":"string"},"mime_type":{"type":"string"},"content_base64":{"type":"string"},"message_id":{"type":"string"},"part_id":{"type":"string"}}}}},"required":["subject","body"]}`,
 		`{"readOnlyHint":false,"destructiveHint":false}`, createDraftTool)
@@ -415,7 +419,7 @@ func (g *Gateway) httpAccount(principal, alias, capability string) (account, boo
 	for _, a := range g.accounts(cfg, principal) {
 		if (alias == "" || a.alias == alias) && a.allows(capability) {
 			for _, s := range servers(cfg.RemoteMCP) {
-				if s.name == gmailServer && reaches(a.auth, s) {
+				if s.name == gmailServer && holds(a.auth, s.oauth, []string{scopePrefix + attachmentScopes[capability]}) {
 					chosen = append(chosen, a)
 				}
 			}

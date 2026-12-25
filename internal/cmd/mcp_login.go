@@ -23,6 +23,7 @@ func DoRemoteMCPLogin(cfg *config.Config, oauth, serverList string, options *Log
 	}
 	login := remotemcp.LoginOptions{
 		OAuth: oauth, CallbackPort: options.CallbackPort, Prompt: prompt,
+		Warn: func(message string) { fmt.Println(message) },
 		Open: func(authURL string) {
 			if !options.NoBrowser && browser.IsAvailable() && browser.OpenURL(authURL) == nil {
 				fmt.Println("Opening the browser to sign in. If it does not open, visit:")
@@ -65,6 +66,10 @@ func DoRemoteMCPLogin(cfg *config.Config, oauth, serverList string, options *Log
 	fmt.Printf("To grant it, add under access.oauth-capability-accounts:\n  <alias>:\n    provider: %s\n    credential-id: %q\n    subject: %q\n    organization: %q\n",
 		remotemcp.Provider, record.ID, record.Metadata["email"], record.Metadata["sub"])
 	remotemcp.Check(ctx, cfg, record, os.Stdout)
+	if left, all := remotemcp.LeftOut(cfg, record); len(left) > 0 {
+		fmt.Printf("Not consented: %s. To add them, sign the same account in again, naming every server wanted:\n  %s --mcp-login %s --mcp-login-servers %s\n",
+			strings.Join(left, ", "), os.Args[0], oauth, strings.Join(all, ","))
+	}
 }
 
 // DoRemoteMCPCheck calls each enabled server with every stored account.

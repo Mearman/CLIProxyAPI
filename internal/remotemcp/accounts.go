@@ -29,7 +29,7 @@ func grantedAccounts(cfg *config.SDKConfig, principal string) map[string][]strin
 func listingTarget() target {
 	return target{listing: true, tool: mcpgateway.Tool{
 		Name:        listAccountsTool,
-		Description: "List the signed-in accounts you may use: alias, email, the servers each can use and whether its login works or needs signing in again.",
+		Description: "List the signed-in accounts you may use: alias, email, the servers each can use, those the sign-in did not consent to, and whether its login works or needs signing in again.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{}}`),
 		Annotations: json.RawMessage(readOnly),
 	}}
@@ -40,6 +40,13 @@ type accountStatus struct {
 	Email   string   `json:"email"`
 	Servers []string `json:"servers"`
 	Login   string   `json:"login"`
+	// Missing lists the granted servers that are not offered in full because scopes were not consented to.
+	Missing []missingServer `json:"missing,omitempty"`
+}
+
+type missingServer struct {
+	Server string   `json:"server"`
+	Scopes []string `json:"scopes"`
 }
 
 // listAccounts reports the granted accounts. Each login is refreshed now, since a cached access token would hide a
@@ -64,9 +71,31 @@ func (g *Gateway) listAccounts(ctx context.Context, principal string) (json.RawM
 			continue
 		}
 		for _, s := range servers(cfg.RemoteMCP) {
-			attachments := s.name == gmailServer && (a.allows(attachmentReadCapability) || a.allows(attachmentDraftCapability))
-			if reaches(a.auth, s) && (a.allowsServer(s.name) || attachments) {
+			if s.oauth != metadata(a.auth, "oauth") {
+				continue
+			}
+			usable := a.allowsServer(s.name) && covers(a.auth, s)
+			var needs []string
+			if a.allowsServer(s.name) {
+				needs = s.scopes
+			}
+			if s.name == gmailServer {
+				for _, capability := range []string{attachmentReadCapability, attachmentDraftCapability} {
+					if !a.allows(capability) {
+						continue
+					}
+					scope := scopePrefix + attachmentScopes[capability]
+					usable = usable || holds(a.auth, s.oauth, []string{scope})
+					if !slices.Contains(needs, scope) {
+						needs = append(slices.Clone(needs), scope)
+					}
+				}
+			}
+			if usable {
 				status.Servers = append(status.Servers, s.name)
+			}
+			if missing := missingScopes(a.auth, needs); len(missing) > 0 {
+				status.Missing = append(status.Missing, missingServer{Server: s.name, Scopes: missing})
 			}
 		}
 		g.mu.Lock()

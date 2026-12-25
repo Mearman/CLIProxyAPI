@@ -64,7 +64,9 @@ type target struct {
 	// upstream is the server's own name for the tool, empty for a tool the proxy provides itself.
 	upstream   string
 	capability string
-	local      func(context.Context, *Gateway, account, map[string]json.RawMessage) (json.RawMessage, error)
+	// needs are the OAuth scopes the tool cannot work without.
+	needs []string
+	local func(context.Context, *Gateway, account, map[string]json.RawMessage) (json.RawMessage, error)
 	// accounts are those granted this tool, in alias order.
 	accounts []account
 	// accountArg is the argument that selects one of them.
@@ -126,14 +128,26 @@ func grantedScopes(auth *coreauth.Auth) []string {
 	return nil
 }
 
-// reaches reports whether the account signed in to the server's authorization server and consented to any of its scopes.
-func reaches(auth *coreauth.Auth, s server) bool {
-	if metadata(auth, "oauth") != s.oauth {
-		return false
-	}
+// missingScopes returns those of the scopes the account did not consent to. Users may untick scopes at consent.
+func missingScopes(auth *coreauth.Auth, needs []string) []string {
 	granted := grantedScopes(auth)
-	return len(s.scopes) == 0 || slices.ContainsFunc(s.scopes, func(scope string) bool { return slices.Contains(granted, scope) })
+	var out []string
+	for _, scope := range needs {
+		if !slices.Contains(granted, scope) {
+			out = append(out, scope)
+		}
+	}
+	return out
 }
+
+// holds reports whether the account signed in to the authorization server and consented to every one of the scopes.
+func holds(auth *coreauth.Auth, oauth string, needs []string) bool {
+	return metadata(auth, "oauth") == oauth && len(missingScopes(auth, needs)) == 0
+}
+
+// covers reports whether the account can be offered the server's own tools. All its scopes are needed, because the servers
+// share scopes, so any one of them would offer servers that were never consented to.
+func covers(auth *coreauth.Auth, s server) bool { return holds(auth, s.oauth, s.scopes) }
 
 func (g *Gateway) token(ctx context.Context, auth *coreauth.Auth) (string, error) {
 	refresh := metadata(auth, "refresh_token")
@@ -306,14 +320,14 @@ func (g *Gateway) targets(ctx context.Context, principal string) []target {
 	group.SetLimit(6)
 	for i, a := range accounts {
 		for j, s := range enabled {
-			if !reaches(a.auth, s) {
+			if metadata(a.auth, "oauth") != s.oauth {
 				continue
 			}
 			slot := i*len(enabled) + j
 			if s.name == gmailServer {
 				results[slot] = attachmentTargets(a, s)
 			}
-			if !a.allowsServer(s.name) {
+			if !a.allowsServer(s.name) || !covers(a.auth, s) {
 				continue
 			}
 			group.Go(func() error {
@@ -322,7 +336,7 @@ func (g *Gateway) targets(ctx context.Context, principal string) []target {
 				for _, entry := range tools {
 					capability := serverCapability(s.name) + "/" + entry.Name
 					if entry.Name != "" && len(entry.InputSchema) != 0 && a.allows(capability) {
-						results[slot] = append(results[slot], target{tool: entry, server: s, upstream: entry.Name, capability: capability, accounts: []account{a}})
+						results[slot] = append(results[slot], target{tool: entry, server: s, upstream: entry.Name, capability: capability, needs: s.scopes, accounts: []account{a}})
 					}
 				}
 				return nil
@@ -366,7 +380,7 @@ func (g *Gateway) current(principal string, entry target, chosen account) (accou
 			continue
 		}
 		for _, s := range servers(cfg.RemoteMCP) {
-			if s.name == entry.server.name && s.url == entry.server.url && reaches(a.auth, s) {
+			if s.name == entry.server.name && s.url == entry.server.url && holds(a.auth, s.oauth, entry.needs) {
 				return a, true
 			}
 		}

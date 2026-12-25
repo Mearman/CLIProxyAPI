@@ -67,6 +67,8 @@ type LoginOptions struct {
 	CallbackPort int
 	// Open shows the authorization URL to the user.
 	Open func(authURL string)
+	// Warn, when set, receives one message for each server left out of the consent.
+	Warn func(string)
 	// Prompt, when set, accepts a pasted callback URL, for sign-ins from another machine.
 	Prompt func(string) (string, error)
 }
@@ -79,6 +81,52 @@ func random() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
+// rejects asks for the authorization page without following redirects or signing in. A refusal redirects to an error page
+// (Google: /signin/oauth/error) or back with an error (RFC 6749 section 4.1.2.1); acceptance redirects to sign-in.
+func rejects(ctx context.Context, client *http.Client, authorizationURL string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, credentialTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, authorizationURL, nil)
+	if err != nil {
+		return false, err
+	}
+	direct := *client
+	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := direct.Do(req)
+	if err != nil {
+		// The URL holds the client ID and state, which the transport's error would repeat.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+		return false, fmt.Errorf("check the scopes with the authorization server: %w", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode >= http.StatusBadRequest {
+		return true, nil
+	}
+	location, err := resp.Location()
+	if err != nil {
+		return false, nil
+	}
+	return strings.HasSuffix(location.Path, "/oauth/error") || location.Query().Has("error"), nil
+}
+
+// LeftOut returns the enabled servers of the record's authorization server that its consent does not cover, and every
+// enabled server of it, which is what a repeat sign-in has to name.
+func LeftOut(cfg *config.Config, record *coreauth.Auth) (left, all []string) {
+	for _, s := range servers(cfg.RemoteMCP) {
+		if s.oauth != metadata(record, "oauth") {
+			continue
+		}
+		all = append(all, s.name)
+		if !covers(record, s) {
+			left = append(left, s.name)
+		}
+	}
+	return left, all
+}
+
 // Login runs one consent over the loopback redirect with PKCE and returns the credential record to store.
 func Login(ctx context.Context, cfg *config.Config, client *http.Client, opts LoginOptions) (*coreauth.Auth, error) {
 	issuer, found := oauthServer(cfg.RemoteMCP, opts.OAuth)
@@ -89,21 +137,15 @@ func Login(ctx context.Context, cfg *config.Config, client *http.Client, opts Lo
 	if clientID == "" || clientSecret == "" {
 		return nil, fmt.Errorf("set %s and %s to the OAuth client", issuer.ClientIDEnv, issuer.ClientSecretEnv)
 	}
-	wanted := []string{"openid", "email"}
-	var matched []string
+	var matched []server
 	for _, s := range servers(cfg.RemoteMCP) {
 		if s.oauth != opts.OAuth || (len(opts.Servers) > 0 && !slices.Contains(opts.Servers, s.name)) {
 			continue
 		}
-		matched = append(matched, s.name)
-		for _, scope := range s.scopes {
-			if !slices.Contains(wanted, scope) {
-				wanted = append(wanted, scope)
-			}
-		}
+		matched = append(matched, s)
 	}
 	for _, name := range opts.Servers {
-		if !slices.Contains(matched, name) {
+		if !slices.ContainsFunc(matched, func(s server) bool { return s.name == name }) {
 			return nil, fmt.Errorf("server %q is not an enabled %s server", name, opts.OAuth)
 		}
 	}
@@ -140,14 +182,41 @@ func Login(ctx context.Context, cfg *config.Config, client *http.Client, opts Lo
 	defer func() { _ = callback.Close() }()
 
 	challenge := sha256.Sum256([]byte(verifier))
-	query := url.Values{
-		"client_id": {clientID}, "redirect_uri": {redirect}, "response_type": {"code"}, "scope": {strings.Join(wanted, " ")},
-		"state": {state}, "code_challenge": {base64.RawURLEncoding.EncodeToString(challenge[:])}, "code_challenge_method": {"S256"},
+	authorizationURL := func(scopeList []string) string {
+		query := url.Values{
+			"client_id": {clientID}, "redirect_uri": {redirect}, "response_type": {"code"}, "scope": {strings.Join(scopeList, " ")},
+			"state": {state}, "code_challenge": {base64.RawURLEncoding.EncodeToString(challenge[:])}, "code_challenge_method": {"S256"},
+		}
+		for key, value := range issuer.AuthorizationParams {
+			query.Set(key, value)
+		}
+		return issuer.AuthorizationURL + "?" + query.Encode()
 	}
-	for key, value := range issuer.AuthorizationParams {
-		query.Set(key, value)
+	// One rejected scope fails the whole consent, so each server's scopes are tried alone first.
+	wanted := []string{"openid", "email"}
+	accepted := 0
+	for _, s := range matched {
+		rejected, errPreflight := rejects(ctx, client, authorizationURL(append([]string{"openid", "email"}, s.scopes...)))
+		if errPreflight != nil {
+			return nil, errPreflight
+		}
+		if rejected {
+			if opts.Warn != nil {
+				opts.Warn(fmt.Sprintf("Leaving out %s: the authorization server rejects its scopes", s.name))
+			}
+			continue
+		}
+		accepted++
+		for _, scope := range s.scopes {
+			if !slices.Contains(wanted, scope) {
+				wanted = append(wanted, scope)
+			}
+		}
 	}
-	opts.Open(issuer.AuthorizationURL + "?" + query.Encode())
+	if accepted == 0 {
+		return nil, errors.New("the authorization server rejects every server's scopes; check the OAuth client")
+	}
+	opts.Open(authorizationURL(wanted))
 
 	var pasted chan url.Values
 	if opts.Prompt != nil {

@@ -35,6 +35,14 @@ func newFakeGoogle(t *testing.T) *fakeGoogle {
 	f := &fakeGoogle{}
 	pdf := base64.RawURLEncoding.EncodeToString([]byte("%PDF-1.7\x00\xff"))
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/auth" {
+			target := "/v3/signin/identifier"
+			if strings.Contains(r.URL.Query().Get("scope"), "made.up") {
+				target = "/signin/oauth/error?authError=x"
+			}
+			http.Redirect(w, r, target, http.StatusFound)
+			return
+		}
 		if r.URL.Path == "/token" {
 			_ = r.ParseForm()
 			if r.PostForm.Get("refresh_token") == "expired" {
@@ -46,7 +54,7 @@ func newFakeGoogle(t *testing.T) *fakeGoogle {
 			f.forms = append(f.forms, r.PostForm)
 			f.mu.Unlock()
 			id := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"123","email":"me@example.com"}`))
-			_, _ = io.WriteString(w, `{"access_token":"access-`+r.PostForm.Get("refresh_token")+`","refresh_token":"refresh","expires_in":3600,"scope":"openid email https://www.googleapis.com/auth/gmail.readonly","id_token":"x.`+id+`.y"}`)
+			_, _ = io.WriteString(w, `{"access_token":"access-`+r.PostForm.Get("refresh_token")+`","refresh_token":"refresh","expires_in":3600,"scope":"openid email `+strings.Join(scopes("gmail.readonly", "gmail.compose", "gmail.modify", "gmail.settings.basic"), " ")+`","id_token":"x.`+id+`.y"}`)
 			return
 		}
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer access-") {
@@ -100,7 +108,7 @@ func testGateway(t *testing.T, f *fakeGoogle, grants map[string][]string) (*Gate
 		id := "mcp-google-" + alias + ".json"
 		if _, err := manager.Register(context.Background(), &coreauth.Auth{ID: id, Provider: Provider, Metadata: map[string]any{
 			"oauth": "google", "email": alias + "@example.com", "sub": alias, "refresh_token": alias,
-			"scopes": []any{"https://www.googleapis.com/auth/gmail.readonly"},
+			"scopes": scopes("gmail.readonly", "gmail.compose", "gmail.modify", "gmail.settings.basic"),
 		}}); err != nil {
 			t.Fatal(err)
 		}
@@ -296,10 +304,15 @@ func TestLoginUsesPKCEAndUnionOfScopes(t *testing.T) {
 	t.Setenv("GOOGLE_OAUTH_CLIENT_ID", "client")
 	t.Setenv("GOOGLE_OAUTH_CLIENT_SECRET", "secret")
 	cfg := &config.Config{}
-	cfg.RemoteMCP = &config.RemoteMCPConfig{OAuth: map[string]config.RemoteMCPOAuth{googleOAuth: {TokenURL: f.URL + "/token"}}}
+	cfg.RemoteMCP = &config.RemoteMCPConfig{
+		OAuth:   map[string]config.RemoteMCPOAuth{googleOAuth: {TokenURL: f.URL + "/token", AuthorizationURL: f.URL + "/auth"}},
+		Servers: map[string]config.RemoteMCPServer{"bogus": {URL: f.URL + "/mcp", OAuth: googleOAuth, Scopes: []string{"made.up"}}},
+	}
+	var warned []string
 	var asked url.Values
 	record, err := Login(context.Background(), cfg, http.DefaultClient, LoginOptions{
-		OAuth: googleOAuth, Servers: []string{"gmail", "drive"},
+		OAuth: googleOAuth, Servers: []string{"gmail", "drive", "bogus"},
+		Warn: func(message string) { warned = append(warned, message) },
 		Open: func(authURL string) {
 			u, _ := url.Parse(authURL)
 			asked = u.Query()
@@ -318,14 +331,37 @@ func TestLoginUsesPKCEAndUnionOfScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := strings.Fields(asked.Get("scope"))
+	if len(warned) != 1 || !strings.Contains(warned[0], "bogus") || slices.Contains(scope, "made.up") || asked.Get("include_granted_scopes") != "true" {
+		t.Fatalf("warnings = %v, request = %v", warned, asked)
+	}
 	if asked.Get("code_challenge_method") != "S256" || !slices.Contains(scope, scopePrefix+"drive.file") || !slices.Contains(scope, scopePrefix+"gmail.compose") || slices.Contains(scope, scopePrefix+"calendar.events") {
 		t.Fatalf("authorization request = %v", asked)
 	}
 	if f.forms[0].Get("code_verifier") == "" || record.Metadata["email"] != "me@example.com" || record.Metadata["sub"] != "123" || record.Metadata["refresh_token"] != "refresh" {
 		t.Fatalf("record = %v", record.ID)
 	}
-	if len(grantedScopes(record)) != 3 || reaches(record, server{oauth: googleOAuth, scopes: []string{scopePrefix + "drive.file"}}) {
-		t.Fatal("servers the account did not consent to are offered")
+	left, all := LeftOut(cfg, record)
+	if !slices.Contains(left, "drive") || !slices.Contains(left, "docs") || slices.Contains(left, "gmail") || !slices.Contains(all, "gmail") {
+		t.Fatalf("left out = %v of %v", left, all)
+	}
+}
+
+func TestOnlyConsentedScopesAreOffered(t *testing.T) {
+	f := newFakeGoogle(t)
+	g, cfg := testGateway(t, f, map[string][]string{"work": {"mcp.gmail", attachmentReadCapability, attachmentDraftCapability}})
+	auth, _ := g.manager.GetByID(cfg.OAuthCapabilityAccounts["work"].CredentialID)
+	auth.Metadata["scopes"] = scopes("gmail.readonly")
+	if _, err := g.manager.Update(context.Background(), auth); err != nil {
+		t.Fatal(err)
+	}
+	tools, _ := g.BindTools(context.Background(), "key")
+	want := []string{"mcp__cliproxy__gmail_get_attachment", "mcp__cliproxy__gmail_list_attachments", listAccountsTool}
+	if !slices.Equal(names(tools), want) {
+		t.Fatalf("tools = %v", names(tools))
+	}
+	result, err := find(t, tools, listAccountsTool).Call(context.Background(), nil)
+	if err != nil || !strings.Contains(string(result), "missing") || !strings.Contains(string(result), "gmail.compose") {
+		t.Fatalf("accounts = %s, error = %v", result, err)
 	}
 }
 
