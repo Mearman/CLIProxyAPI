@@ -194,6 +194,7 @@ access:
 # server lists, sending included. Granted tools are added to Claude Messages requests and listed at /v1/remote/mcp.
 # Attachments too large for a tool result are at GET /v1/remote/mcp/attachments?account=&message_id=&part_id=, and
 # POST /v1/remote/mcp/drafts takes a "draft" JSON field plus file parts.
+# It sits under access: in the v8 layout (a top-level copy still loads).
 # remote-mcp:
 #   servers:
 #     search: {enabled: true}
