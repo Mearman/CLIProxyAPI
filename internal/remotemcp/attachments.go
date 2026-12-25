@@ -242,6 +242,8 @@ func (d draft) message() ([]byte, error) {
 
 // createDraft resolves the attachments and saves a draft. The drafts upload is the only write made: nothing sends.
 func (g *Gateway) createDraft(ctx context.Context, a account, d draft) (string, error) {
+	// Attachments are held in memory, so the total is checked as each one arrives.
+	total := 0
 	for i := range d.Attachments {
 		file := &d.Attachments[i]
 		switch {
@@ -267,6 +269,9 @@ func (g *Gateway) createDraft(ctx context.Context, a account, d draft) (string, 
 				return "", errors.New("content_base64 is not base64")
 			}
 			file.data = data
+		}
+		if total += len(file.data); total > maxMessageBytes {
+			return "", errors.New("the draft is larger than Gmail accepts")
 		}
 	}
 	message, err := d.message()

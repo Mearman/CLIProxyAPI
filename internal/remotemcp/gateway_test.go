@@ -28,6 +28,10 @@ type fakeGoogle struct {
 	writes []string
 	drafts [][]byte
 	forms  []url.Values
+	// stall, when set, holds every MCP request until it is closed.
+	stall chan struct{}
+	// reads counts attachment downloads.
+	reads int
 }
 
 func newFakeGoogle(t *testing.T) *fakeGoogle {
@@ -54,7 +58,14 @@ func newFakeGoogle(t *testing.T) *fakeGoogle {
 			f.forms = append(f.forms, r.PostForm)
 			f.mu.Unlock()
 			id := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"123","email":"me@example.com"}`))
-			_, _ = io.WriteString(w, `{"access_token":"access-`+r.PostForm.Get("refresh_token")+`","refresh_token":"refresh","expires_in":3600,"scope":"openid email `+strings.Join(scopes("gmail.readonly", "gmail.compose", "gmail.modify", "gmail.settings.basic"), " ")+`","id_token":"x.`+id+`.y"}`)
+			// Only the sign-in issues a refresh token, except to the account named rotate, whose token is replaced on use.
+			issued := ""
+			if r.PostForm.Get("grant_type") == "authorization_code" {
+				issued = "refresh"
+			} else if r.PostForm.Get("refresh_token") == "rotate" {
+				issued = "rotated"
+			}
+			_, _ = io.WriteString(w, `{"access_token":"access-`+r.PostForm.Get("refresh_token")+`","refresh_token":"`+issued+`","expires_in":3600,"scope":"openid email `+strings.Join(scopes("gmail.readonly", "gmail.compose", "gmail.modify", "gmail.settings.basic"), " ")+`","id_token":"x.`+id+`.y"}`)
 			return
 		}
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer access-") {
@@ -63,6 +74,9 @@ func newFakeGoogle(t *testing.T) *fakeGoogle {
 		}
 		switch {
 		case r.URL.Path == "/mcp":
+			if f.stall != nil {
+				<-f.stall
+			}
 			mcpgateway.Serve(w, r, "fake", func(context.Context) []mcpgateway.Tool {
 				return []mcpgateway.Tool{
 					{Name: "search_threads", InputSchema: json.RawMessage(`{"type":"object"}`), Annotations: json.RawMessage(`{"readOnlyHint":true}`)},
@@ -79,6 +93,13 @@ func newFakeGoogle(t *testing.T) *fakeGoogle {
 			f.mu.Unlock()
 			_, _ = io.WriteString(w, `{"id":"draft-1"}`)
 		case strings.Contains(r.URL.Path, "/attachments/"):
+			f.mu.Lock()
+			f.reads++
+			f.mu.Unlock()
+			if strings.Contains(r.URL.Path, "/messages/big/") {
+				_, _ = io.WriteString(w, `{"data":"`+base64.RawURLEncoding.EncodeToString(make([]byte, 13<<20))+`"}`)
+				return
+			}
 			_, _ = io.WriteString(w, `{"data":"`+pdf+`"}`)
 		default:
 			_, _ = io.WriteString(w, `{"payload":{"partId":"","parts":[{"partId":"1","filename":"a.pdf","mimeType":"application/pdf","body":{"attachmentId":"volatile","size":10}}]}}`)
@@ -120,6 +141,14 @@ func testGateway(t *testing.T, f *fakeGoogle, grants map[string][]string) (*Gate
 	return g, cfg
 }
 
+// bind returns the granted tools once the servers have been listed.
+func bind(g *Gateway, key string) []mcpgateway.BoundTool {
+	g.BindTools(context.Background(), key)
+	g.listing.Wait()
+	tools, _ := g.BindTools(context.Background(), key)
+	return tools
+}
+
 func names(tools []mcpgateway.BoundTool) []string {
 	var out []string
 	for _, tool := range tools {
@@ -141,7 +170,7 @@ func TestEachToolIsListedOnceWithTheAccountsTheKeyIsGranted(t *testing.T) {
 	f := newFakeGoogle(t)
 	g, cfg := testGateway(t, f, map[string][]string{"personal": {"mcp.gmail"}, "work": {"mcp.gmail/search_threads"}})
 	*cfg.OAuthCapabilityGrants = append(*cfg.OAuthCapabilityGrants, config.OAuthCapabilityGrant{ClientKey: "narrow", Accounts: map[string][]string{"work": {"mcp.gmail"}}})
-	if tools, _ := g.BindTools(context.Background(), "other"); len(tools) != 0 {
+	if tools := bind(g, "other"); len(tools) != 0 {
 		t.Fatalf("an ungranted key sees %v", names(tools))
 	}
 	search, send := "mcp__cliproxy__gmail_search_threads", "mcp__cliproxy__gmail_send_message"
@@ -152,7 +181,7 @@ func TestEachToolIsListedOnceWithTheAccountsTheKeyIsGranted(t *testing.T) {
 		},
 		"narrow": {search: `"enum":["work"]`, send: `"enum":["work"]|"required":["to"]`},
 	} {
-		tools, _ := g.BindTools(context.Background(), key)
+		tools := bind(g, key)
 		if !slices.Equal(names(tools), []string{search, send, listAccountsTool}) {
 			t.Fatalf("%s: tools = %v", key, names(tools))
 		}
@@ -178,7 +207,7 @@ func TestEachToolIsListedOnceWithTheAccountsTheKeyIsGranted(t *testing.T) {
 func TestCallsNameAGrantedAccountAndStopWhenRevoked(t *testing.T) {
 	f := newFakeGoogle(t)
 	g, cfg := testGateway(t, f, map[string][]string{"personal": {"mcp.gmail"}, "work": {"mcp.gmail/search_threads"}})
-	tools, _ := g.BindTools(context.Background(), "key")
+	tools := bind(g, "key")
 	search := find(t, tools, "mcp__cliproxy__gmail_search_threads")
 	send := find(t, tools, "mcp__cliproxy__gmail_send_message")
 	as := func(alias string) map[string]json.RawMessage {
@@ -211,7 +240,7 @@ func TestListAccountsShowsOnlyGrantedAccountsAndTheirLoginState(t *testing.T) {
 	g, cfg := testGateway(t, f, map[string][]string{"personal": {"mcp.gmail"}, "expired": {attachmentReadCapability}, "hidden": {"mcp.gmail"}})
 	(*cfg.OAuthCapabilityGrants)[0].ClientKey = "admin"
 	*cfg.OAuthCapabilityGrants = append(*cfg.OAuthCapabilityGrants, config.OAuthCapabilityGrant{ClientKey: "key", Accounts: map[string][]string{"personal": {"mcp.gmail"}, "expired": {attachmentReadCapability}}})
-	tools, _ := g.BindTools(context.Background(), "key")
+	tools := bind(g, "key")
 	result, err := find(t, tools, listAccountsTool).Call(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -232,7 +261,7 @@ func TestListAccountsShowsOnlyGrantedAccountsAndTheirLoginState(t *testing.T) {
 func TestAttachmentsReadAndDraftWithoutSending(t *testing.T) {
 	f := newFakeGoogle(t)
 	g, _ := testGateway(t, f, map[string][]string{"work": {attachmentReadCapability, attachmentDraftCapability}})
-	tools, _ := g.BindTools(context.Background(), "key")
+	tools := bind(g, "key")
 	if len(tools) != 4 {
 		t.Fatalf("attachment grants expose %v", names(tools))
 	}
@@ -354,7 +383,7 @@ func TestOnlyConsentedScopesAreOffered(t *testing.T) {
 	if _, err := g.manager.Update(context.Background(), auth); err != nil {
 		t.Fatal(err)
 	}
-	tools, _ := g.BindTools(context.Background(), "key")
+	tools := bind(g, "key")
 	want := []string{"mcp__cliproxy__gmail_get_attachment", "mcp__cliproxy__gmail_list_attachments", listAccountsTool}
 	if !slices.Equal(names(tools), want) {
 		t.Fatalf("tools = %v", names(tools))

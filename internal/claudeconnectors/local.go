@@ -20,6 +20,8 @@ type LocalTools struct {
 	gateway   *Gateway
 	principal string
 	targets   map[string]mcpgateway.BoundTool
+	// remote names the remote MCP tools, whose embedded resources are turned into blocks the Messages API reads.
+	remote map[string]bool
 }
 
 type wireToolsKey struct{}
@@ -81,7 +83,7 @@ func (g *Gateway) PrepareLocal(ctx context.Context, principal string, payload []
 	if existing.Exists() && !existing.IsArray() {
 		return payload, nil
 	}
-	local := &LocalTools{gateway: g, principal: principal, targets: make(map[string]mcpgateway.BoundTool)}
+	local := &LocalTools{gateway: g, principal: principal, targets: make(map[string]mcpgateway.BoundTool), remote: make(map[string]bool)}
 	local.restoreMixed(doc)
 	names := make(map[string]bool)
 	for _, entry := range doc.Get("tools").Array() {
@@ -94,6 +96,9 @@ func (g *Gateway) PrepareLocal(ctx context.Context, principal string, payload []
 	if g.RemoteMCP != nil {
 		remote, remoteAliases := g.RemoteMCP.BindTools(ctx, principal)
 		tools = append(tools, remote...)
+		for _, entry := range remote {
+			local.remote[entry.Name] = true
+		}
 		shared = remoteAliases
 	}
 	for _, entry := range g.tools(ctx, principal) {
@@ -178,7 +183,12 @@ func searchToolName(doc *ojson.Doc) string {
 // accounts are the names of the granted accounts. Several accounts offer the same tools, and a search returns only a
 // handful of them, so without the names the model takes the accounts it did not see to be missing.
 func announceDeferredTools(doc *ojson.Doc, search string, accounts, byArgument []string) {
-	note := fmt.Sprintf("Tools from the user's connected accounts (mail, calendar, documents, chat, boards, research databases and Artifact tools) are deferred. They are not in ToolSearch, which lists only the client's own tools. To use one, call the %s tool with a few keywords, then call a tool it returns. The client's built-in Artifact tool signs in separately: when it is refused, now or earlier in this conversation, these deferred tools still work, so search for get_artifact or read_artifact and pass the last part of the artifact URL as the slug, trying another account if one refuses it.", search)
+	// Without remote MCP tools the note is worded as it was, so those requests are unchanged.
+	source := "connected claude.ai accounts"
+	if len(byArgument) > 0 {
+		source = "connected accounts"
+	}
+	note := fmt.Sprintf("Tools from the user's %s (mail, calendar, documents, chat, boards, research databases and Artifact tools) are deferred. They are not in ToolSearch, which lists only the client's own tools. To use one, call the %s tool with a few keywords, then call a tool it returns. The client's built-in Artifact tool signs in separately: when it is refused, now or earlier in this conversation, these deferred tools still work, so search for get_artifact or read_artifact and pass the last part of the artifact URL as the slug, trying another account if one refuses it.", source, search)
 	if len(accounts) > 0 {
 		note += fmt.Sprintf(" The connected accounts are named: %s. Each tool's description starts with the account it acts on, so to use one account's tools put its exact name in the search.", strings.Join(accounts, ", "))
 	}
@@ -308,7 +318,11 @@ func (l *LocalTools) result(ctx context.Context, id string, entry mcpgateway.Bou
 					"type": "base64", "media_type": item.Get("mimeType").String(), "data": item.Get("data").String(),
 				}})
 			case "resource":
-				content = append(content, resourceBlock(item.Get("resource")))
+				if l.remote[entry.Name] {
+					content = append(content, resourceBlock(item.Get("resource")))
+					continue
+				}
+				content = append(content, map[string]any{"type": "text", "text": item.Raw})
 			default:
 				content = append(content, map[string]any{"type": "text", "text": item.Raw})
 			}

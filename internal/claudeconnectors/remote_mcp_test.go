@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
@@ -44,7 +45,14 @@ func TestPrepareLocalDefersLargeRemoteToolsAndNamesTheirAccount(t *testing.T) {
 	current := func() *config.SDKConfig { return cfg }
 	gateway := New(manager, current)
 	gateway.RemoteMCP = remotemcp.New(manager, current)
-	prepared, local := gateway.PrepareLocal(context.Background(), "allowed", []byte(`{"messages":[{"role":"user","content":"hi"}]}`))
+	prepare := func() ([]byte, *LocalTools) {
+		return gateway.PrepareLocal(context.Background(), "allowed", []byte(`{"messages":[{"role":"user","content":"hi"}]}`))
+	}
+	prepared, local := prepare()
+	// The server is listed in the background, so its tool appears on a later request.
+	for deadline := time.Now().Add(10 * time.Second); (local == nil || !local.Owns("mcp__cliproxy__fake_big")) && time.Now().Before(deadline); prepared, local = prepare() {
+		time.Sleep(10 * time.Millisecond)
+	}
 	doc := ojson.ParseBytes(prepared)
 	if local == nil || !local.Owns("mcp__cliproxy__fake_big") || !doc.Get("tools.0.defer_loading").Bool() ||
 		!strings.Contains(doc.Get("system").Raw, "listed once for these accounts: personal") {

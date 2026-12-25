@@ -185,7 +185,7 @@ access:
 
 # Remote MCP servers reached with signed-in accounts. The section being present turns this on with the built-in Google
 # servers (gmail, drive, calendar, docs, sheets, slides, tasks, people, chat, maps, home; search is a Developer Preview
-# and off). Sign an account in with GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET set:
+# and off). A Google sign-in's token is only sent to https googleapis.com hosts (or a loopback address). Sign an account in with GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET set:
 #   cli-proxy-api --mcp-login google [--mcp-login-servers gmail,drive]
 # Servers whose scopes are rejected are left out of the consent, and only servers whose scopes were all granted are offered.
 # A repeat sign-in replaces the consent, so name every server wanted.
@@ -203,7 +203,6 @@ access:
 #   servers:
 #     search: {enabled: true}
 #     chat: {enabled: false}
-#     internal: {url: "https://mcp.example.com/mcp", oauth: google, scopes: ["https://www.googleapis.com/auth/drive.readonly"]}
 
 # Account-scoped grants for Claude Messages and MCP tools and Codex Realtime.
 # When configured, these grants replace the legacy connector key above. Use [] to deny all.

@@ -22,7 +22,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
-	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -47,7 +46,6 @@ type accessToken struct {
 
 type catalog struct {
 	tools   []mcpgateway.Tool
-	err     error
 	expires time.Time
 }
 
@@ -86,6 +84,11 @@ type Gateway struct {
 	mu       sync.Mutex
 	tokens   map[string]accessToken
 	catalogs map[string]catalog
+	// inflight holds when each running tool listing started, and listing counts them.
+	inflight map[string]time.Time
+	listing  sync.WaitGroup
+	// refreshing serialises token refreshes per account, so that a replaced refresh token is never used again.
+	refreshing map[string]*sync.Mutex
 }
 
 // New returns a gateway over the stored accounts.
@@ -94,6 +97,7 @@ func New(manager *coreauth.Manager, currentConfig func() *config.SDKConfig) *Gat
 		manager: manager, config: currentConfig, gmailAPI: "https://gmail.googleapis.com",
 		client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		tokens: make(map[string]accessToken), catalogs: make(map[string]catalog),
+		inflight: make(map[string]time.Time), refreshing: make(map[string]*sync.Mutex),
 	}
 }
 
@@ -150,6 +154,22 @@ func holds(auth *coreauth.Auth, oauth string, needs []string) bool {
 func covers(auth *coreauth.Auth, s server) bool { return holds(auth, s.oauth, s.scopes) }
 
 func (g *Gateway) token(ctx context.Context, auth *coreauth.Auth) (string, error) {
+	g.mu.Lock()
+	lock := g.refreshing[auth.ID]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		g.refreshing[auth.ID] = lock
+	}
+	g.mu.Unlock()
+	lock.Lock()
+	defer lock.Unlock()
+	if g.manager != nil {
+		if latest, found := g.manager.GetByID(auth.ID); found {
+			auth = latest
+		}
+	}
+	// A refresh may replace the token, so it is finished and stored even if the request is cancelled.
+	ctx = context.WithoutCancel(ctx)
 	refresh := metadata(auth, "refresh_token")
 	if refresh == "" {
 		return "", errors.New("account holds no refresh token; sign it in again with --mcp-login")
@@ -179,10 +199,31 @@ func (g *Gateway) token(ctx context.Context, auth *coreauth.Auth) (string, error
 		}
 		return "", err
 	}
+	if tokens.RefreshToken != "" && tokens.RefreshToken != refresh {
+		if err = g.keepRefreshToken(ctx, auth, tokens.RefreshToken); err != nil {
+			return "", fmt.Errorf("account %s: store the replaced refresh token: %w", auth.ID, err)
+		}
+		hash = sha256.Sum256([]byte(tokens.RefreshToken))
+	}
 	g.mu.Lock()
 	g.tokens[auth.ID] = accessToken{refreshHash: hash, value: tokens.AccessToken, expires: time.Now().Add(time.Duration(tokens.ExpiresIn)*time.Second - expiryMargin)}
 	g.mu.Unlock()
 	return tokens.AccessToken, nil
+}
+
+// keepRefreshToken stores a replacement refresh token. Without a manager the caller's record takes it, to be saved there.
+func (g *Gateway) keepRefreshToken(ctx context.Context, auth *coreauth.Auth, refresh string) error {
+	if g.manager != nil {
+		_, stored, err := g.manager.Modify(ctx, auth.ID, 0, func(latest *coreauth.Auth) error {
+			latest.Metadata["refresh_token"] = refresh
+			return nil
+		})
+		if stored || err != nil {
+			return err
+		}
+	}
+	auth.Metadata["refresh_token"] = refresh
+	return nil
 }
 
 func (g *Gateway) accounts(cfg *config.SDKConfig, principal string) []account {
@@ -277,14 +318,26 @@ func (t *target) finish() error {
 	return nil
 }
 
-func (g *Gateway) serverTools(ctx context.Context, a account, s server) ([]mcpgateway.Tool, error) {
+// serverTools returns the cached tools of a server without waiting for it. Servers are listed in the background, because this runs on the request path and no timeout may be put on a connected upstream: an unanswering server must only cost its own tools. A stale list is served while it is refreshed.
+func (g *Gateway) serverTools(ctx context.Context, a account, s server) []mcpgateway.Tool {
 	key := a.auth.ID + "\x00" + s.name + "\x00" + s.url
 	g.mu.Lock()
+	defer g.mu.Unlock()
 	cached := g.catalogs[key]
-	g.mu.Unlock()
 	if time.Now().Before(cached.expires) {
-		return cached.tools, cached.err
+		return cached.tools
 	}
+	// A listing that outlived the catalogue is given up on, not cancelled, and another is started.
+	if started, running := g.inflight[key]; !running || time.Since(started) > catalogTTL {
+		g.inflight[key] = time.Now()
+		g.listing.Add(1)
+		go g.list(context.WithoutCancel(ctx), key, a, s)
+	}
+	return cached.tools
+}
+
+func (g *Gateway) list(ctx context.Context, key string, a account, s server) {
+	defer g.listing.Done()
 	var tools []mcpgateway.Tool
 	token, err := g.token(ctx, a.auth)
 	if err == nil {
@@ -293,18 +346,15 @@ func (g *Gateway) serverTools(ctx context.Context, a account, s server) ([]mcpga
 			tools, err = sess.tools(ctx)
 		}
 	}
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
 	ttl := catalogTTL
 	if err != nil {
 		ttl = catalogRetryTTL
 		log.Warnf("remote MCP: listing the %s tools of %s failed: %v", s.name, a.auth.ID, err)
 	}
 	g.mu.Lock()
-	g.catalogs[key] = catalog{tools: tools, err: err, expires: time.Now().Add(ttl)}
-	g.mu.Unlock()
-	return tools, err
+	defer g.mu.Unlock()
+	g.catalogs[key] = catalog{tools: tools, expires: time.Now().Add(ttl)}
+	delete(g.inflight, key)
 }
 
 // targets lists the tools granted to the principal. Without listing, only the proxy's own tools are returned.
@@ -316,8 +366,6 @@ func (g *Gateway) targets(ctx context.Context, principal string) []target {
 	accounts := g.accounts(cfg, principal)
 	enabled := servers(cfg.RemoteMCP)
 	results := make([][]target, len(accounts)*len(enabled))
-	group, ctx := errgroup.WithContext(ctx)
-	group.SetLimit(6)
 	for i, a := range accounts {
 		for j, s := range enabled {
 			if metadata(a.auth, "oauth") != s.oauth {
@@ -330,20 +378,14 @@ func (g *Gateway) targets(ctx context.Context, principal string) []target {
 			if !a.allowsServer(s.name) || !covers(a.auth, s) {
 				continue
 			}
-			group.Go(func() error {
-				// A failure is logged and cached by serverTools; the other servers are still offered.
-				tools, _ := g.serverTools(ctx, a, s)
-				for _, entry := range tools {
-					capability := serverCapability(s.name) + "/" + entry.Name
-					if entry.Name != "" && len(entry.InputSchema) != 0 && a.allows(capability) {
-						results[slot] = append(results[slot], target{tool: entry, server: s, upstream: entry.Name, capability: capability, needs: s.scopes, accounts: []account{a}})
-					}
+			for _, entry := range g.serverTools(ctx, a, s) {
+				capability := serverCapability(s.name) + "/" + entry.Name
+				if entry.Name != "" && len(entry.InputSchema) != 0 && a.allows(capability) {
+					results[slot] = append(results[slot], target{tool: entry, server: s, upstream: entry.Name, capability: capability, needs: s.scopes, accounts: []account{a}})
 				}
-				return nil
-			})
+			}
 		}
 	}
-	_ = group.Wait()
 	// The slots are in account order, so the first account's definition is used and the aliases stay sorted.
 	var merged []target
 	index := make(map[string]int)

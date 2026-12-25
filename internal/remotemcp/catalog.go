@@ -3,10 +3,33 @@ package remotemcp
 
 import (
 	"maps"
+	"net"
+	"net/url"
 	"slices"
+	"strings"
+	"sync"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	log "github.com/sirupsen/logrus"
 )
+
+// refused holds the servers already warned about, since the list is rebuilt for every request.
+var refused sync.Map
+
+func isGoogle(address string) bool {
+	u, err := url.Parse(address)
+	return err == nil && (u.Hostname() == "googleapis.com" || strings.HasSuffix(u.Hostname(), ".googleapis.com"))
+}
+
+// mayReceiveGoogleTokens guards against handing a Google access token, which carries every consented scope, to another party. A loopback server is on the proxy's own host.
+func mayReceiveGoogleTokens(address string) bool {
+	u, err := url.Parse(address)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(u.Hostname())
+	return u.Scheme == "https" && isGoogle(address) || u.Hostname() == "localhost" || ip != nil && ip.IsLoopback()
+}
 
 // Provider is the stored credential type of a signed-in remote MCP account. No model is ever registered for it.
 const Provider = "mcp"
@@ -100,6 +123,12 @@ func servers(cfg *config.RemoteMCPConfig) []server {
 	for _, name := range slices.Sorted(maps.Keys(merged)) {
 		entry := merged[name]
 		if entry.URL == "" || (entry.Enabled != nil && !*entry.Enabled) {
+			continue
+		}
+		if issuer, _ := oauthServer(cfg, entry.OAuth); (entry.OAuth == googleOAuth || isGoogle(issuer.TokenURL)) && !mayReceiveGoogleTokens(entry.URL) {
+			if _, warned := refused.LoadOrStore(name+"\x00"+entry.URL, true); !warned {
+				log.Warnf("remote MCP: %s is not offered: a Google token is only sent to https googleapis.com or a loopback address", name)
+			}
 			continue
 		}
 		out = append(out, server{name: name, url: entry.URL, oauth: entry.OAuth, scopes: entry.Scopes})
