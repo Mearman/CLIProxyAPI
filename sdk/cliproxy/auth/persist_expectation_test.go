@@ -249,3 +249,17 @@ func TestPersistStaleCredentialWriteWithRestoreFailureIsError(t *testing.T) {
 		})
 	}
 }
+
+// A provider that rotates refresh tokens is as exposed as Claude: a write that changed no token must not replace what another instance has since refreshed.
+func TestPersistExpectsBaselineForUnrotatedWriteOfEveryProvider(t *testing.T) {
+	for _, provider := range []string{"xai", "kimi", "antigravity", "mcp"} {
+		t.Run(provider, func(t *testing.T) {
+			auth := expectationTestAuth(provider+"-loaded.json", provider, "refresh-0")
+			manager, store := loadedExpectationManager(t, auth)
+			manager.MarkResult(context.Background(), Result{AuthID: auth.ID, Provider: provider, Model: "test-model", Success: true})
+			if got := store.last(t); got != "refresh-0|access-0" {
+				t.Fatalf("expectation for an unrotated write = %q, want refresh-0|access-0", got)
+			}
+		})
+	}
+}
