@@ -53,7 +53,7 @@ type ObjectStoreConfig struct {
 // ObjectTokenStore persists configuration and authentication metadata using an S3-compatible object storage backend.
 // Files are mirrored to a local workspace so existing file-based flows continue to operate.
 type ObjectTokenStore struct {
-	client            *minio.Client
+	client *minio.Client
 	// transport answers the client's requests from the replicated targets, or is nil when the store is one bucket.
 	transport         http.RoundTripper
 	cfg               ObjectStoreConfig
