@@ -161,6 +161,11 @@ access:
     - "your-api-key-2"
     - "your-api-key-3"
 
+  # A command asked before the proxy runs a connector call that may change something (a send, a draft, an edit). Such calls
+  # never reach the client, so its own hooks cannot check them. The command reads a PreToolUse hook payload on stdin; exit
+  # status 2, or a JSON answer that denies, asks or blocks, refuses the call, as does any failure to run it.
+  # connector-call-gate: ["/usr/local/bin/hookloom", "dispatch", "claude"]
+
 # Optionally inject Claude-hosted connectors from all enabled Claude OAuth accounts.
 # Only requests authenticated with this native access key receive the toolset.
 # The same key can also access the MCP catalog at /v1/claude/connectors/mcp.
@@ -178,11 +183,6 @@ access:
 # it then sends the header X-Cliproxy-Connector-Tools: off so they are not also added to its requests.
 # claude-intercept:
 #   ca-dir: "~/.cli-proxy-api/intercept"
-
-# A command asked before the proxy runs a connector call that may change something (a send, a draft, an edit). Such calls
-# never reach the client, so its own hooks cannot check them. The command reads a PreToolUse hook payload on stdin; exit
-# status 2, or a JSON answer that denies, asks or blocks, refuses the call, as does any failure to run it.
-# connector-call-gate: ["/usr/local/bin/hookloom", "dispatch", "claude"]
 
 # claude-oauth-connectors:
 #   client-key: "a-dedicated-key-listed-under-access"
