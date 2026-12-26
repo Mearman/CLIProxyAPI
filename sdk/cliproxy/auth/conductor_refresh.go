@@ -2112,7 +2112,8 @@ func (m *Manager) refreshAuthForRequestAtVersion(ctx context.Context, id, failed
 	if exec == nil {
 		return nil, errors.New("auth or executor not found")
 	}
-	if provider := strings.TrimSpace(auth.Provider); strings.EqualFold(provider, "codex") || strings.EqualFold(provider, "claude") {
+	// Every provider's refresh is claimed in the store's journal: the Claude and Codex executors claim their own, refreshClaimed claims the rest.
+	{
 		if resolver, okResolver := store.(interface {
 			RefreshJournalFor(*Auth) (codex.RefreshJournal, error)
 		}); okResolver {
@@ -2286,7 +2287,7 @@ func (m *Manager) refreshAuthForRequestAtVersion(ctx context.Context, id, failed
 	// Attach the Manager execution refresh coordinator so background probes spawned
 	// inside Refresh can detach it and still serialize and persist follow-up refreshes.
 	refreshCtx := m.withExecutionAuthRefresh(ctx, executionAuthRefreshOptions{holdRefreshLock: true})
-	updated, err := exec.Refresh(refreshCtx, base.Clone())
+	updated, err := refreshClaimed(refreshCtx, exec, base.Clone())
 	// A background refresh has no request to replay. Its existing version
 	// checks protect the store; only an in-flight request needs lineage proof.
 	if err == nil && requestAttemptedAuthsFromContext(ctx) != nil {
