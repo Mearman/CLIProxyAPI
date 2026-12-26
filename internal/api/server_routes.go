@@ -76,6 +76,10 @@ func (s *Server) setupRoutes() {
 	} else {
 		connectorGateway.Ledger = ledger
 	}
+	// Also beside the log directory: these files hold conversation content.
+	if err := connectorGateway.KeepTurnsIn(filepath.Join(filepath.Dir(logging.ResolveLogDirectory(s.cfg)), "connector-turns")); err != nil {
+		log.Warnf("connector turns will not survive a restart: %v", err)
+	}
 	claudeCodeHandlers.OAuthConnectors = connectorGateway
 	s.claudeConnectors = connectorGateway
 	openaiResponsesHandlers := openai.NewOpenAIResponsesAPIHandler(s.handlers)

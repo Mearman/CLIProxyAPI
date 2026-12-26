@@ -61,8 +61,10 @@ type Gateway struct {
 	voiceDial     func(context.Context, string, string, http.Header) (*websocket.Conn, *http.Response, error)
 	mu            sync.Mutex
 	mixed         map[[32]byte]mixedTurn
-	undelivered   map[[32]byte]undelivered
-	catalogs      map[string]accountCatalog
+	// keptDir holds the kept turns on disk; empty keeps them in memory only.
+	keptDir     string
+	undelivered map[[32]byte]undelivered
+	catalogs    map[string]accountCatalog
 }
 
 func New(manager *coreauth.Manager, currentConfig func() *config.SDKConfig) *Gateway {

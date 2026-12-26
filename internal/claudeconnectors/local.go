@@ -26,6 +26,8 @@ type LocalTools struct {
 	gateway   *Gateway
 	principal string
 	targets   map[string]mcpgateway.BoundTool
+	// available holds every tool the principal may call now, by name, for the turns read back from disk.
+	available map[string]mcpgateway.BoundTool
 	// remote names the remote MCP tools, whose embedded resources are turned into blocks the Messages API reads.
 	remote map[string]bool
 	// carried holds what the client is sent of the work it does not otherwise see: the server tool blocks of the rounds
@@ -72,7 +74,9 @@ func ObserveWireTools(ctx context.Context, doc *ojson.Doc, native bool, original
 // mixedTurn is what the client did not see of a response that asked it to run tools: the earlier rounds as whole messages,
 // the final round as the model wrote it, and the results of the connector calls in that final round.
 type mixedTurn struct {
+	// targets holds the tools the turn called. A turn read back from disk has names instead.
 	targets   []mcpgateway.BoundTool
+	names     []string
 	prior     []json.RawMessage
 	assistant []json.RawMessage
 	results   []json.RawMessage
@@ -109,7 +113,6 @@ func (g *Gateway) PrepareLocal(ctx context.Context, principal string, payload []
 	if cfg := g.config(); cfg != nil {
 		local.gate = cfg.ConnectorCallGate
 	}
-	local.restoreMixed(doc)
 	names := make(map[string]bool)
 	for _, entry := range doc.Get("tools").Array() {
 		names[entry.Get("name").String()] = true
@@ -139,6 +142,8 @@ func (g *Gateway) PrepareLocal(ctx context.Context, principal string, payload []
 			},
 		})
 	}
+	local.available = toolsByName(tools)
+	local.restoreMixed(doc)
 	var candidates []mcpgateway.BoundTool
 	for _, entry := range tools {
 		if !names[entry.Name] {
@@ -499,11 +504,11 @@ func (l *LocalTools) saveMixed(ids []string, assistant, results []json.RawMessag
 	g := l.gateway
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	delete(g.mixed, key)
+	g.dropTurn(key)
 	total := size
 	for other, turn := range g.mixed {
 		if now.After(turn.expires) {
-			delete(g.mixed, other)
+			g.dropTurn(other)
 			continue
 		}
 		total += turn.size
@@ -517,7 +522,7 @@ func (l *LocalTools) saveMixed(ids []string, assistant, results []json.RawMessag
 			}
 		}
 		total -= g.mixed[oldestKey].size
-		delete(g.mixed, oldestKey)
+		g.dropTurn(oldestKey)
 	}
 	g.mixed[key] = mixedTurn{
 		targets:   append(slices.Clone(l.ran), targets...),
@@ -527,6 +532,7 @@ func (l *LocalTools) saveMixed(ids []string, assistant, results []json.RawMessag
 		size:      size,
 		expires:   now.Add(mixedTurnTTL),
 	}
+	g.storeTurn(key, g.mixed[key])
 }
 
 // kept returns the turn saved for these client tool calls, and keeps it for longer.
@@ -542,6 +548,7 @@ func (l *LocalTools) kept(ids []string) (mixedTurn, bool) {
 	}
 	turn.expires = now.Add(mixedTurnTTL)
 	g.mixed[key] = turn
+	g.touchTurn(key, now)
 	return turn, true
 }
 
@@ -612,6 +619,11 @@ func (l *LocalTools) restored(messages []ojson.Result, i int) ([]json.RawMessage
 	}
 	for _, entry := range turn.targets {
 		if !entry.Authorized() {
+			return nil, mixedTurn{}, false
+		}
+	}
+	for _, name := range turn.names {
+		if entry, ok := l.available[name]; !ok || !entry.Authorized() {
 			return nil, mixedTurn{}, false
 		}
 	}
