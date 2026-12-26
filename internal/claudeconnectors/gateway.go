@@ -61,6 +61,7 @@ type Gateway struct {
 	voiceDial     func(context.Context, string, string, http.Header) (*websocket.Conn, *http.Response, error)
 	mu            sync.Mutex
 	mixed         map[[32]byte]mixedTurn
+	undelivered   map[[32]byte]undelivered
 	catalogs      map[string]accountCatalog
 }
 

@@ -100,10 +100,11 @@ func (h *ClaudeCodeAPIHandler) ClaudeMessages(c *gin.Context) {
 				Session: helps.ExtractClaudeCodeSessionID(c.Request.Context(), rawJSON, c.Request.Header),
 				Agent:   helps.ExtractClaudeCodeAgentID(c.Request.Context(), c.Request.Header),
 			})
+			rawJSON = local.ResumeUndelivered(rawJSON)
 		}
 	}
 
-	rawJSON = claudeconnectors.RepairServerBlocks(rawJSON)
+	rawJSON = claudeconnectors.RepairServerBlocks(claudeconnectors.ExpandCallRecords(rawJSON))
 
 	// Check if the client requested a streaming response.
 	streamResult := ojson.GetBytesNoCopy(rawJSON, "stream")
@@ -147,7 +148,7 @@ func (h *ClaudeCodeAPIHandler) ClaudeCountTokens(c *gin.Context) {
 
 	// Decode claude-fable-5-dd-<reversed> model IDs back to the real model name for routing.
 	rawJSON = rewriteClaudeDDModelInBody(rawJSON)
-	rawJSON = claudeconnectors.RepairServerBlocks(rawJSON)
+	rawJSON = claudeconnectors.RepairServerBlocks(claudeconnectors.ExpandCallRecords(rawJSON))
 	rawJSON = routeSessionModel(h.AuthManager.SessionRouter(), c.Request.Header, rawJSON)
 
 	c.Header("Content-Type", "application/json")
@@ -214,12 +215,15 @@ func (h *ClaudeCodeAPIHandler) handleNonStreamingResponse(c *gin.Context, rawJSO
 	resp, upstreamHeaders, errMsg := h.executeConnectorMessages(cliCtx, modelName, rawJSON, alt, local)
 	stopKeepAlive()
 	if errMsg != nil {
+		local.KeepUndelivered()
 		h.WriteErrorResponse(c, errMsg)
 		cliCancel(errMsg.Error)
 		return
 	}
 	handlers.WriteUpstreamHeaders(c.Writer.Header(), upstreamHeaders)
-	_, _ = c.Writer.Write(resp)
+	if _, errWrite := c.Writer.Write(resp); errWrite != nil || c.Request.Context().Err() != nil {
+		local.KeepUndelivered()
+	}
 	cliCancel()
 }
 

@@ -26,8 +26,13 @@ type LocalTools struct {
 	targets   map[string]mcpgateway.BoundTool
 	// remote names the remote MCP tools, whose embedded resources are turned into blocks the Messages API reads.
 	remote map[string]bool
-	// carried holds the server tool blocks of the rounds continued without the client seeing them.
+	// carried holds what the client is sent of the work it does not otherwise see: the server tool blocks of the rounds
+	// continued without it, and records.
 	carried []json.RawMessage
+	// records holds the pairs for the calls that may have changed something (see call_records.go).
+	records []json.RawMessage
+	// clientTools says that the client declared tools of its own.
+	clientTools bool
 	// rounds holds the whole messages of those rounds, and ran the tools they called.
 	rounds []json.RawMessage
 	ran    []mcpgateway.BoundTool
@@ -98,7 +103,7 @@ func (g *Gateway) PrepareLocal(ctx context.Context, principal string, payload []
 	if existing.Exists() && !existing.IsArray() {
 		return payload, nil
 	}
-	local := &LocalTools{ledger: g.Ledger, gateway: g, principal: principal, targets: make(map[string]mcpgateway.BoundTool), remote: make(map[string]bool)}
+	local := &LocalTools{ledger: g.Ledger, gateway: g, principal: principal, targets: make(map[string]mcpgateway.BoundTool), remote: make(map[string]bool), clientTools: len(existing.Array()) != 0}
 	local.restoreMixed(doc)
 	names := make(map[string]bool)
 	for _, entry := range doc.Get("tools").Array() {
@@ -327,6 +332,9 @@ func (l *LocalTools) Resolve(ctx context.Context, payload, response []byte, allo
 	if !allowContinuation && len(clientIDs) == 0 {
 		return LocalTurn{}, fmt.Errorf("Claude connector tool round limit exceeded")
 	}
+	if len(clientIDs) == 0 {
+		l.carried = append(l.carried, serverBlocks(all)...)
+	}
 	var executed []mcpgateway.BoundTool
 	for _, raw := range all {
 		block := ojson.ParseBytes(raw)
@@ -336,7 +344,11 @@ func (l *LocalTools) Resolve(ctx context.Context, payload, response []byte, allo
 		}
 		entry := l.targets[block.Get("name").String()]
 		executed = append(executed, entry)
-		results = append(results, l.result(ctx, id, entry, block.Get("input")))
+		result := l.result(ctx, id, entry, block.Get("input"))
+		results = append(results, result)
+		if wireToolAllowed(ctx, entry.Name) && !changesNothing(entry.Tool) {
+			l.record(block, result)
+		}
 	}
 	if len(clientIDs) != 0 {
 		out := ojson.NewDoc(response)
@@ -353,7 +365,6 @@ func (l *LocalTools) Resolve(ctx context.Context, payload, response []byte, allo
 	if err := doc.Set("messages.-1", map[string]any{"role": "user", "content": results}); err != nil {
 		return LocalTurn{}, err
 	}
-	l.carried = append(l.carried, serverBlocks(all)...)
 	l.rounds = append(l.rounds, marshal(map[string]any{"role": "assistant", "content": all}), marshal(map[string]any{"role": "user", "content": results}))
 	l.ran = append(l.ran, executed...)
 	turn.Continue = doc.Bytes()

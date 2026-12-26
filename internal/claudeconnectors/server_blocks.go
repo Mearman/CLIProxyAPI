@@ -34,8 +34,8 @@ func serverBlocks(content []json.RawMessage) []json.RawMessage {
 	return kept
 }
 
-// Carried returns the server tool blocks of the rounds the client was not sent. They precede the content of the
-// response the client is sent.
+// Carried returns the server tool blocks of the rounds the client was not sent, and the records of the calls that may
+// have changed something. They precede the content of the response the client is sent.
 func (l *LocalTools) Carried() []json.RawMessage {
 	return slices.Clone(l.carried)
 }

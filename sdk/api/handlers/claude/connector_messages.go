@@ -100,6 +100,12 @@ func (h *ClaudeCodeAPIHandler) handleConnectorStream(c *gin.Context, payload []b
 	ctx, cancel := h.GetContextWithCancel(h, c, context.Background())
 	defer cancel()
 	ctx, selected := observeConnectorInference(ctx)
+	delivered := false
+	defer func() {
+		if !delivered {
+			local.KeepUndelivered()
+		}
+	}()
 	keepAlive, stopKeepAlive := handlers.NewPreFirstTokenKeepAliveTicker(h.CurrentConfig())
 	defer stopKeepAlive()
 	setHeaders := func() {
@@ -176,6 +182,7 @@ func (h *ClaudeCodeAPIHandler) handleConnectorStream(c *gin.Context, payload []b
 		final <- raw
 		close(final)
 		h.forwardClaudeStream(c, flusher, func(err error) { cancel(err) }, final, nil)
+		delivered = c.Request.Context().Err() == nil
 		return
 	}
 	fail(connectorError(fmt.Errorf("Claude connector tool round limit exceeded")))
@@ -224,9 +231,12 @@ func resolveStreamConnectors(ctx context.Context, local *claudeconnectors.LocalT
 	for {
 		select {
 		case <-ctx.Done():
+			// The calls share this context, so they end now, and what they did still has to be recorded.
+			<-done
 			return claudeconnectors.LocalTurn{}, ctx.Err()
 		case <-keepAlive:
 			if !ping() {
+				<-done
 				return claudeconnectors.LocalTurn{}, context.Canceled
 			}
 		case resolved := <-done:
@@ -360,8 +370,10 @@ func withCarriedStream(wire []byte, carried []json.RawMessage) ([]byte, error) {
 				if err := json.Unmarshal(raw, &block); err != nil {
 					return nil, fmt.Errorf("carry Claude server tool blocks: %w", err)
 				}
-				// A client assembles a call's input from deltas, starting from an empty object.
+				// A client assembles a call's input from deltas, starting from an empty object. Claude Code takes deltas
+				// for tool_use and server_tool_use only and fails the stream on any other, so a record is sent whole.
 				input, hasInput := block["input"]
+				hasInput = hasInput && string(block["type"]) != `"mcp_tool_use"`
 				if hasInput {
 					block["input"] = json.RawMessage(`{}`)
 				}
