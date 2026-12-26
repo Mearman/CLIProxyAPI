@@ -7,12 +7,15 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/MoeForge/moego/base64"
@@ -21,6 +24,12 @@ import (
 
 // requestTimeout bounds one request to a target, so that a target that drops packets costs a bounded wait and is then counted as failing.
 const requestTimeout = 10 * time.Second
+
+// connectTimeout bounds reaching a target, well inside requestTimeout: the targets are a few network hops away.
+const connectTimeout = 3 * time.Second
+
+// restPeriod is how long a target that timed out is counted as failing without being asked again, so that a machine that drops packets costs one wait in each period and not one on every operation.
+const restPeriod = 30 * time.Second
 
 // listPage is the most entries Cascade returns for one page of a directory.
 const listPage = 200
@@ -76,6 +85,8 @@ func (cfg *Config) Build() ([]Target, error) {
 type cascade struct {
 	cfg    CascadeConfig
 	client *http.Client
+	// restingUntil is when a target that timed out is next asked, in Unix nanoseconds.
+	restingUntil atomic.Int64
 }
 
 func newCascade(cfg CascadeConfig) (*cascade, error) {
@@ -88,6 +99,7 @@ func newCascade(cfg CascadeConfig) (*cascade, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	// The targets are fleet machines, reached directly.
 	transport.Proxy = nil
+	transport.DialContext = (&net.Dialer{Timeout: connectTimeout}).DialContext
 	if cfg.CAFile != "" {
 		pem, err := os.ReadFile(cfg.CAFile)
 		if err != nil {
@@ -122,8 +134,16 @@ func (c *cascade) do(ctx context.Context, method, path, token string, header htt
 	}
 	req.Header.Set("Authorization", "Bearer "+base64.StdEncoding.EncodeToString([]byte(token)))
 	req.Header.Set("X-Cascade-Bearer-Device", c.cfg.Device)
+	if time.Now().UnixNano() < c.restingUntil.Load() {
+		return 0, nil, nil, fmt.Errorf("%s: not asked, since it timed out moments ago", c.cfg.Name)
+	}
 	resp, err := c.client.Do(req)
 	if err != nil {
+		var timedOut net.Error
+		// A caller that gave up says nothing about the target.
+		if ctx.Err() == nil && errors.As(err, &timedOut) && timedOut.Timeout() {
+			c.restingUntil.Store(time.Now().Add(restPeriod).UnixNano())
+		}
 		return 0, nil, nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()

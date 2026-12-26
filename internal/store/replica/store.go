@@ -93,12 +93,11 @@ type Condition struct {
 type Store struct {
 	targets []Target
 	mirror  Mirror
-	// immutable names the key prefixes whose objects are written once under a unique key, so a listing may remember what it read of them.
+	// immutable names the key prefixes whose objects are written once under a unique key and only ever removed.
 	immutable []string
 
-	mu      sync.Mutex
-	behind  map[string]bool
-	listing map[string]Object
+	mu     sync.Mutex
+	behind map[string]bool
 }
 
 // New returns a store over targets, which must be at least three so that a majority survives the loss of one. mirror may be nil.
@@ -106,7 +105,7 @@ func New(targets []Target, mirror Mirror, immutablePrefixes []string) (*Store, e
 	if len(targets) < 3 {
 		return nil, fmt.Errorf("replicated store: %d targets configured, and fewer than 3 leave no majority when one is lost", len(targets))
 	}
-	return &Store{targets: targets, mirror: mirror, immutable: immutablePrefixes, behind: map[string]bool{}, listing: map[string]Object{}}, nil
+	return &Store{targets: targets, mirror: mirror, immutable: immutablePrefixes, behind: map[string]bool{}}, nil
 }
 
 // Mirror returns the extra copy's writer, or nil.
@@ -286,9 +285,6 @@ func (s *Store) Delete(ctx context.Context, key string) error {
 			}
 			removed++
 		}
-		s.mu.Lock()
-		delete(s.listing, key)
-		s.mu.Unlock()
 		if removed < s.majority() {
 			return fmt.Errorf("%w: %s was removed from %d targets: %w", ErrNoMajority, key, removed, errors.Join(failures...))
 		}
@@ -453,7 +449,7 @@ func (s *Store) keys(ctx context.Context, prefix string) ([]string, []map[string
 	return keys, held, nil
 }
 
-// List returns the objects under prefix in key order. Reading each one repairs any a target has missed.
+// List returns the objects under prefix in key order. Reading each one repairs any a target has missed. A write-once object held everywhere is listed by name alone, without its version's time or size, since there can be very many and nothing compares their versions.
 func (s *Store) List(ctx context.Context, prefix string) ([]Entry, error) {
 	keys, held, err := s.keys(ctx, prefix)
 	if err != nil {
@@ -461,32 +457,18 @@ func (s *Store) List(ctx context.Context, prefix string) ([]Entry, error) {
 	}
 	entries := make([]Entry, 0, len(keys))
 	for _, key := range keys {
-		s.mu.Lock()
-		object, known := s.listing[key]
-		s.mu.Unlock()
-		// A remembered write-once object still needs reading while a target lacks it, so that it gets repaired.
-		if known && slices.ContainsFunc(held, func(on map[string]bool) bool { return on != nil && !on[key] }) {
-			known = false
+		missing := slices.ContainsFunc(held, func(on map[string]bool) bool { return on != nil && !on[key] })
+		if s.writeOnce(key) && !missing {
+			entries = append(entries, Entry{Key: key, ETag: "once", Modified: time.Unix(0, 0)})
+			continue
 		}
-		if !known {
-			found := false
-			if object, found, err = s.Get(ctx, key); err != nil {
-				return nil, err
-			}
-			if !found {
-				continue
-			}
-			if s.writeOnce(key) {
-				remembered := object
-				remembered.Data = make([]byte, 0)
-				s.mu.Lock()
-				s.listing[key] = remembered
-				s.mu.Unlock()
-				entries = append(entries, Entry{Key: key, ETag: object.ETag, Modified: object.Modified, Size: len(object.Data)})
-				continue
-			}
+		object, found, err := s.Get(ctx, key)
+		if err != nil {
+			return nil, err
 		}
-		entries = append(entries, Entry{Key: key, ETag: object.ETag, Modified: object.Modified, Size: len(object.Data)})
+		if found {
+			entries = append(entries, Entry{Key: key, ETag: object.ETag, Modified: object.Modified, Size: len(object.Data)})
+		}
 	}
 	return entries, nil
 }
