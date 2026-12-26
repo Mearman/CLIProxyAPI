@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"strings"
@@ -27,6 +28,11 @@ func runStoreCommand(ctx context.Context, objects *store.ObjectTokenStore, seed 
 		}
 		data, err := os.ReadFile(file)
 		if err == nil {
+			// A failed read reads as different, and the write then reports the real fault.
+			if current, errGet := objects.GetShared(ctx, key); errGet == nil && bytes.Equal(current, data) {
+				log.Infof("unchanged %s", key)
+				return 0
+			}
 			err = objects.PutShared(ctx, key, data)
 		}
 		if err != nil {
