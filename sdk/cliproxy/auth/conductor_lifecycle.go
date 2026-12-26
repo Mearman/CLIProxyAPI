@@ -1403,15 +1403,16 @@ func (m *Manager) recordPersistRefreshBaseline(auth *Auth) {
 	m.persistRefreshBaselines.Store(auth.ID, credentialTokensFromMetadata(auth.Metadata))
 }
 
-// persistExpectation makes a Claude save conditional when this manager has not
+// persistExpectation makes a save conditional when this manager has not
 // changed the credential's tokens since it last read or wrote the store. Such a
 // write carries no refresh of its own, so if another instance has since
 // refreshed the stored credential, the store skips the write instead of
-// replacing the newer tokens with this instance's older ones. A write carrying a
-// new refresh or access token is unconditional, because the refresh journal
-// already orders refreshes. Codex records keep their own merge-on-save path.
+// replacing the newer tokens with this instance's older ones. This holds for every
+// provider, since any of them may rotate its refresh token. A write carrying a
+// new refresh or access token is unconditional: it is this instance's own
+// refresh. Codex records keep their own merge-on-save path.
 func (m *Manager) persistExpectation(ctx context.Context, auth *Auth) context.Context {
-	if !strings.EqualFold(strings.TrimSpace(auth.Provider), "claude") || IsCodexAuthRecord(auth) || HasAuthCreationIntent(ctx) {
+	if strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") || IsCodexAuthRecord(auth) || HasAuthCreationIntent(ctx) {
 		return ctx
 	}
 	value, ok := m.persistRefreshBaselines.Load(auth.ID)
