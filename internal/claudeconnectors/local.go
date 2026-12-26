@@ -212,7 +212,7 @@ func dropMissingReferences(doc *ojson.Doc) {
 			_ = doc.Set(path, emptied)
 			return
 		}
-		_ = doc.Set(path, kept)
+		_ = doc.SetRawBytes(path, rawList(kept))
 	}
 	for i, message := range doc.Get("messages").Array() {
 		for j, block := range message.Get("content").Array() {
@@ -359,13 +359,13 @@ func (l *LocalTools) Resolve(ctx context.Context, payload, response []byte, allo
 		turn.Response = out.Bytes()
 		return turn, nil
 	}
-	if err := doc.Set("messages.-1", map[string]any{"role": "assistant", "content": all}); err != nil {
-		return LocalTurn{}, err
+	round := []json.RawMessage{rawMessage("assistant", all), rawMessage("user", results)}
+	for _, message := range round {
+		if err := doc.SetRawBytes("messages.-1", message); err != nil {
+			return LocalTurn{}, err
+		}
 	}
-	if err := doc.Set("messages.-1", map[string]any{"role": "user", "content": results}); err != nil {
-		return LocalTurn{}, err
-	}
-	l.rounds = append(l.rounds, marshal(map[string]any{"role": "assistant", "content": all}), marshal(map[string]any{"role": "user", "content": results}))
+	l.rounds = append(l.rounds, round...)
 	l.ran = append(l.ran, executed...)
 	turn.Continue = doc.Bytes()
 	turn.Response = nil
@@ -552,7 +552,25 @@ func (l *LocalTools) restoreMixed(doc *ojson.Doc) {
 		i++
 	}
 	if changed {
-		_ = doc.Set("messages", out)
+		_ = doc.SetRawBytes("messages", rawList(out))
+	}
+}
+
+// keepMarkers puts the client's cache markers on the kept blocks that replace its own: on the same tool call, else on the
+// last block that can hold one.
+func keepMarkers(kept []json.RawMessage, sent ojson.Result) {
+	for _, block := range sent.Array() {
+		marker := block.Get(cacheMarker).Raw
+		if marker == "" {
+			continue
+		}
+		id := block.Get("id").String()
+		at := slices.IndexFunc(kept, func(raw json.RawMessage) bool { return id != "" && ojson.GetBytes(raw, "id").String() == id })
+		if at < 0 {
+			placeMarker(kept, len(kept), marker)
+		} else if markerOf(kept[at]) == "" {
+			kept[at] = withMarker(kept[at], marker)
+		}
 	}
 }
 
@@ -587,8 +605,7 @@ func (l *LocalTools) restored(messages []ojson.Result, i int) ([]json.RawMessage
 			return nil, mixedTurn{}, false
 		}
 	}
-	return []json.RawMessage{
-		marshal(map[string]any{"role": "assistant", "content": turn.assistant}),
-		marshal(map[string]any{"role": "user", "content": results}),
-	}, turn, true
+	assistant := slices.Clone(turn.assistant)
+	keepMarkers(assistant, messages[i].Get("content"))
+	return []json.RawMessage{rawMessage("assistant", assistant), rawMessage("user", results)}, turn, true
 }

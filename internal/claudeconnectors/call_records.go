@@ -79,6 +79,17 @@ func recordRound(content []json.RawMessage) (round, rest []json.RawMessage) {
 		}
 	}
 	var calls, replies []json.RawMessage
+	// The cache markers of calls without a result, which are dropped, each with the position its block had.
+	type droppedMarker struct {
+		at     int
+		marker string
+	}
+	var dropped []droppedMarker
+	drop := func(block ojson.Result) {
+		if marker := block.Get(cacheMarker).Raw; marker != "" {
+			dropped = append(dropped, droppedMarker{len(rest), marker})
+		}
+	}
 	for _, raw := range content {
 		block := ojson.ParseBytes(raw)
 		switch block.Get("type").String() {
@@ -89,8 +100,18 @@ func recordRound(content []json.RawMessage) (round, rest []json.RawMessage) {
 			}
 			if result, answered := results[id]; answered {
 				callID := toolIDPrefix + strings.TrimPrefix(id, recordIDPrefix)
-				calls = append(calls, marshal(map[string]any{"type": "tool_use", "id": callID, "name": block.Get("name").String(), "input": json.RawMessage(block.Get("input").Raw)}))
-				replies = append(replies, marshal(map[string]any{"type": "tool_result", "tool_use_id": callID, "is_error": result.Get("is_error").Bool(), "content": json.RawMessage(result.Get("content").Raw)}))
+				call := marshal(map[string]any{"type": "tool_use", "id": callID, "name": block.Get("name").String(), "input": json.RawMessage(block.Get("input").Raw)})
+				if marker := block.Get(cacheMarker).Raw; marker != "" {
+					call = withMarker(call, marker)
+				}
+				reply := marshal(map[string]any{"type": "tool_result", "tool_use_id": callID, "is_error": result.Get("is_error").Bool(), "content": json.RawMessage(result.Get("content").Raw)})
+				if marker := result.Get(cacheMarker).Raw; marker != "" {
+					reply = withMarker(reply, marker)
+				}
+				calls = append(calls, call)
+				replies = append(replies, reply)
+			} else {
+				drop(block)
 			}
 			continue
 		case "mcp_tool_result":
@@ -100,13 +121,17 @@ func recordRound(content []json.RawMessage) (round, rest []json.RawMessage) {
 		}
 		rest = append(rest, raw)
 	}
+	for _, half := range dropped {
+		if len(rest) != 0 {
+			placeMarker(rest, half.at, half.marker)
+		} else {
+			placeMarker(replies, len(replies), half.marker)
+		}
+	}
 	if len(calls) == 0 {
 		return nil, rest
 	}
-	return []json.RawMessage{
-		marshal(map[string]any{"role": "assistant", "content": calls}),
-		marshal(map[string]any{"role": "user", "content": replies}),
-	}, rest
+	return []json.RawMessage{rawMessage("assistant", calls), rawMessage("user", replies)}, rest
 }
 
 // ExpandCallRecords puts each recorded call back into the history as a tool round before the message that holds it, so
@@ -135,7 +160,7 @@ func ExpandCallRecords(payload []byte) []byte {
 		out = append(out, round...)
 		if len(rest) != 0 {
 			kept := ojson.NewDoc([]byte(message.Raw))
-			if err := kept.Set("content", rest); err != nil {
+			if err := kept.SetRawBytes("content", rawList(rest)); err != nil {
 				log.Warnf("failed to expand the recorded connector calls: %v", err)
 				return payload
 			}
@@ -145,7 +170,7 @@ func ExpandCallRecords(payload []byte) []byte {
 	if !changed {
 		return payload
 	}
-	if err := doc.Set("messages", out); err != nil {
+	if err := doc.SetRawBytes("messages", rawList(out)); err != nil {
 		log.Warnf("failed to expand the recorded connector calls: %v", err)
 		return payload
 	}
@@ -242,7 +267,7 @@ func (l *LocalTools) ResumeUndelivered(payload []byte) []byte {
 	doc := ojson.NewDoc(payload)
 	round, _ := recordRound(held.records)
 	for _, message := range round {
-		if err := doc.Set("messages.-1", message); err != nil {
+		if err := doc.SetRawBytes("messages.-1", message); err != nil {
 			log.Warnf("failed to resume the undelivered connector calls: %v", err)
 			return payload
 		}

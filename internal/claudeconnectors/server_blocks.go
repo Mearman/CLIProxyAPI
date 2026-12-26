@@ -153,7 +153,18 @@ func RepairServerBlocks(payload []byte) []byte {
 			continue
 		}
 		var repaired []json.RawMessage
+		// The cache markers of removed blocks, each with the position its block had.
+		type removedMarker struct {
+			at     int
+			marker string
+		}
+		var markers []removedMarker
 		touched := false
+		drop := func(raw string) {
+			if marker := markerOf([]byte(raw)); marker != "" {
+				markers = append(markers, removedMarker{len(repaired), marker})
+			}
+		}
 		for _, block := range content.Array() {
 			kind := block.Get("type").String()
 			if isServerCall(kind) {
@@ -162,6 +173,10 @@ func RepairServerBlocks(payload []byte) []byte {
 					log.Warnf("removed the unanswered %s %s: its turn ended before the API ran it", kind, id)
 					removed[id] = json.RawMessage(block.Raw)
 					touched = true
+					// A call moved in front of a later result takes its marker with it.
+					if answer, answered := placement.answers[id]; !answered || answer < i {
+						drop(block.Raw)
+					}
 					continue
 				}
 				called[id] = true
@@ -173,6 +188,7 @@ func RepairServerBlocks(payload []byte) []byte {
 					name := serverCallName(kind, searchTool)
 					if name == "" {
 						log.Warnf("removed orphan %s %s: its server tool call cannot be reconstructed", kind, id)
+						drop(block.Raw)
 						continue
 					}
 					call = marshal(map[string]any{"type": "server_tool_use", "id": id, "name": name, "input": serverCallInput(kind)})
@@ -189,7 +205,10 @@ func RepairServerBlocks(payload []byte) []byte {
 		if endsInThinking(repaired) {
 			repaired = append(repaired, marshal(map[string]any{"type": "text", "text": missingServerBlock}))
 		}
-		if err := doc.Set("messages."+strconv.Itoa(i)+".content", repaired); err != nil {
+		for _, removedBlock := range markers {
+			placeMarker(repaired, removedBlock.at, removedBlock.marker)
+		}
+		if err := doc.SetRawBytes("messages."+strconv.Itoa(i)+".content", rawList(repaired)); err != nil {
 			log.Warnf("failed to repair the server tool blocks: %v", err)
 			return payload
 		}
