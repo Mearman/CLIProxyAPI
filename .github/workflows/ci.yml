@@ -39,6 +39,17 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends postgresql
           find /usr/lib/postgresql -mindepth 2 -maxdepth 2 -name bin -type d | sort | tail -1 >> "$GITHUB_PATH"
+      # The replicated store is tested against real Cascade nodes from the latest release.
+      - name: Install Cascade
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/cascade"
+          gh release download --repo ExaDev/cascade --pattern 'cascade-x86_64-linux.tar.gz*' --dir "$RUNNER_TEMP/cascade"
+          cd "$RUNNER_TEMP/cascade"
+          sha256sum --check cascade-x86_64-linux.tar.gz.sha256
+          tar -xzf cascade-x86_64-linux.tar.gz
+          echo "CASCADE_BIN=$RUNNER_TEMP/cascade/cascade" >> "$GITHUB_ENV"
       - name: Test
         env:
           CLIPROXY_TEST_POSTGRES: "1"
@@ -51,7 +62,7 @@ jobs:
           CLIPROXY_TEST_POSTGRES: "1"
         run: |
           go test -count=1 -v \
-            -run '^(TestClaudeRefreshConcurrentInstances|TestClaudeAccountGrouping|TestSpoolServesThroughStoreOutage)$' \
+            -run '^(TestReplicatedStoreOnCascadeNodes|TestReplicatedLoginReadBackWithAnyOneTargetRemoved|TestReplicatedRefreshIsClaimedOnceWithOneTargetRemoved|TestReplicatedStaleCopyDoesNotWin|TestClaudeRefreshConcurrentInstances|TestClaudeAccountGrouping|TestSpoolServesThroughStoreOutage)$' \
             ./internal/store/... ./sdk/cliproxy/auth/...
 
   # One check that passes only when every job above did, for the merge workflow to wait on.
