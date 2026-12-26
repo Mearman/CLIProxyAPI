@@ -50,6 +50,9 @@ var (
 // unconditionalAttempts bounds how often an unconditional write restarts after losing a race to another writer.
 const unconditionalAttempts = 8
 
+// repairAttempts bounds how often one read tries to bring lagging targets up to date.
+const repairAttempts = 3
+
 // Object is the current content of a key.
 type Object struct {
 	Data        []byte
@@ -199,44 +202,44 @@ func newest(states []copyState) (*envelope, int) {
 	return best, held
 }
 
-// current returns the current version of key, having made sure a majority holds it, or nil when the key has never been written.
+// current returns the current version of key, having made sure every answering target it can reach holds it, or nil when the key has never been written.
+//
+// A repair can lose to the writer whose version it is copying, or to a newer one, so it looks again until a majority holds the newest version.
 func (s *Store) current(ctx context.Context, key string) (*envelope, []copyState, error) {
-	states, err := s.readAll(ctx, key)
-	if err != nil {
-		return nil, nil, err
-	}
-	env, held := newest(states)
-	if env == nil {
-		return nil, states, nil
-	}
-	if held < len(states) {
-		log.Warnf("replicated store: %s was on %d of %d answering targets; repairing", key, held, len(states))
-		data, errEncode := json.Marshal(env)
-		if errEncode != nil {
-			return nil, nil, errEncode
-		}
-		for i := range states {
-			if env.same(states[i].env) {
-				continue
-			}
-			written, errWrite := states[i].target.Write(ctx, key, data, states[i].tag)
-			s.report(states[i].target, errWrite)
-			if errWrite == nil && written {
-				held++
-			}
-		}
-		if held < s.majority() {
-			return nil, nil, fmt.Errorf("%w: %s could not be repaired", ErrNoMajority, key)
-		}
-		// The repair changed tags.
-		if states, err = s.readAll(ctx, key); err != nil {
+	for attempt := 1; ; attempt++ {
+		states, err := s.readAll(ctx, key)
+		if err != nil {
 			return nil, nil, err
 		}
-		env, _ = newest(states)
-	} else if held < s.majority() {
-		return nil, nil, fmt.Errorf("%w: %d targets hold %s", ErrNoMajority, held, key)
+		env, held := newest(states)
+		if env == nil || held == len(states) {
+			return env, states, nil
+		}
+		// Some answering target lags. Once the repairs below have had their turn, a majority is enough: a target that refuses every repair must not stop reads.
+		if attempt > repairAttempts {
+			if held >= s.majority() {
+				return env, states, nil
+			}
+			return nil, nil, fmt.Errorf("%w: %s could not be repaired", ErrNoMajority, key)
+		}
+		log.Debugf("replicated store: %s is on %d of %d answering targets; repairing", key, held, len(states))
+		data, err := json.Marshal(env)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, state := range states {
+			if env.same(state.env) {
+				continue
+			}
+			_, errWrite := state.target.Write(ctx, key, data, state.tag)
+			s.report(state.target, errWrite)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case <-time.After(time.Duration(attempt-1) * 10 * time.Millisecond):
+		}
 	}
-	return env, states, nil
 }
 
 // Get returns the current content of key, with found false when it holds nothing.
