@@ -20,11 +20,11 @@ func blockKinds(payload []byte) string {
 	return strings.Join(kinds, " ")
 }
 
-func TestRepairOrphanServerResults(t *testing.T) {
+func TestRepairServerBlocks(t *testing.T) {
 	for _, kind := range []string{"tool_search_tool_result", "web_search_tool_result", "web_fetch_tool_result", "code_execution_tool_result",
 		"bash_code_execution_tool_result", "text_editor_code_execution_tool_result", "advisor_tool_result"} {
 		payload := []byte(`{"messages":[{"role":"assistant","content":[{"type":"` + kind + `","tool_use_id":"srvtoolu_a","content":{}}]}]}`)
-		repaired := RepairOrphanServerResults(payload)
+		repaired := RepairServerBlocks(payload)
 		if got := blockKinds(repaired); got != "server_tool_use "+kind {
 			t.Errorf("%s: %q", kind, got)
 		}
@@ -33,13 +33,13 @@ func TestRepairOrphanServerResults(t *testing.T) {
 		}
 	}
 	unknown := []byte(`{"messages":[{"role":"assistant","content":[{"type":"mcp_tool_result","tool_use_id":"x"},{"type":"text","text":"a"}]}]}`)
-	if got := blockKinds(RepairOrphanServerResults(unknown)); got != "text" {
+	if got := blockKinds(RepairServerBlocks(unknown)); got != "text" {
 		t.Errorf("unreconstructable result kept: %q", got)
 	}
 	// The API answers a call made beside a client tool in the following response.
 	split := []byte(`{"messages":[{"role":"assistant","content":[{"type":"server_tool_use","id":"srvtoolu_a"},{"type":"tool_use","id":"b"}]},` +
 		`{"role":"user","content":[{"type":"tool_result","tool_use_id":"b"}]},{"role":"assistant","content":[{"type":"tool_search_tool_result","tool_use_id":"srvtoolu_a"}]}]}`)
-	if got := string(RepairOrphanServerResults(split)); got != string(split) {
+	if got := string(RepairServerBlocks(split)); got != string(split) {
 		t.Errorf("changed a valid split history: %s", got)
 	}
 }
