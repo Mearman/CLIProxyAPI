@@ -19,8 +19,10 @@ import (
 
 type LocalTools struct {
 	// ledger records each call under caller, the client session; nil records nothing.
-	ledger    *CallLedger
-	caller    Caller
+	ledger *CallLedger
+	caller Caller
+	// gate is the command asked before each call that may change something (see call_gate.go).
+	gate      []string
 	gateway   *Gateway
 	principal string
 	targets   map[string]mcpgateway.BoundTool
@@ -104,6 +106,9 @@ func (g *Gateway) PrepareLocal(ctx context.Context, principal string, payload []
 		return payload, nil
 	}
 	local := &LocalTools{ledger: g.Ledger, gateway: g, principal: principal, targets: make(map[string]mcpgateway.BoundTool), remote: make(map[string]bool), clientTools: len(existing.Array()) != 0}
+	if cfg := g.config(); cfg != nil {
+		local.gate = cfg.ConnectorCallGate
+	}
 	local.restoreMixed(doc)
 	names := make(map[string]bool)
 	for _, entry := range doc.Get("tools").Array() {
@@ -382,7 +387,12 @@ func (l *LocalTools) result(ctx context.Context, id string, entry mcpgateway.Bou
 	case input.Exists() && json.Unmarshal([]byte(input.Raw), &args) != nil:
 		err = fmt.Errorf("invalid Claude connector arguments")
 	default:
-		raw, err = entry.Call(ctx, args)
+		if !changesNothing(entry.Tool) {
+			err = checkCall(ctx, l.gate, l.caller, entry.Name, input)
+		}
+		if err == nil {
+			raw, err = entry.Call(ctx, args)
+		}
 	}
 	record := map[string]any{"type": "tool_result", "tool_use_id": id}
 	if err != nil {

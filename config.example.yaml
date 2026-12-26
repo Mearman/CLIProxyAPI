@@ -179,6 +179,11 @@ access:
 # claude-intercept:
 #   ca-dir: "~/.cli-proxy-api/intercept"
 
+# A command asked before the proxy runs a connector call that may change something (a send, a draft, an edit). Such calls
+# never reach the client, so its own hooks cannot check them. The command reads a PreToolUse hook payload on stdin; exit
+# status 2, or a JSON answer that denies, asks or blocks, refuses the call, as does any failure to run it.
+# connector-call-gate: ["/usr/local/bin/hookloom", "dispatch", "claude"]
+
 # claude-oauth-connectors:
 #   client-key: "a-dedicated-key-listed-under-access"
 #   artifacts: true # Allow listing, reading, and editing existing native Artifacts.
