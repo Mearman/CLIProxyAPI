@@ -46,12 +46,16 @@ type ObjectStoreConfig struct {
 	// When enabled, config uploads use unconditional PUT and the Codex refresh journal
 	// falls back to a local file journal under the store workspace.
 	AllowUnconditional bool
+	// ReplicasFile, when set, names the configuration of the targets the store is kept on. The endpoint, bucket and keys then name an optional extra copy that is written and never read, and may all be empty.
+	ReplicasFile string
 }
 
 // ObjectTokenStore persists configuration and authentication metadata using an S3-compatible object storage backend.
 // Files are mirrored to a local workspace so existing file-based flows continue to operate.
 type ObjectTokenStore struct {
 	client            *minio.Client
+	// transport answers the client's requests from the replicated targets, or is nil when the store is one bucket.
+	transport         http.RoundTripper
 	cfg               ObjectStoreConfig
 	spoolRoot         string
 	configPath        string
@@ -82,6 +86,14 @@ func NewObjectTokenStore(cfg ObjectStoreConfig) (*ObjectTokenStore, error) {
 	cfg.AccessKey = strings.TrimSpace(cfg.AccessKey)
 	cfg.SecretKey = strings.TrimSpace(cfg.SecretKey)
 	cfg.Prefix = strings.Trim(cfg.Prefix, "/")
+
+	var transport http.RoundTripper
+	if cfg.ReplicasFile != "" {
+		var errReplicas error
+		if cfg, transport, errReplicas = replicated(cfg); errReplicas != nil {
+			return nil, errReplicas
+		}
+	}
 
 	if cfg.Endpoint == "" {
 		return nil, fmt.Errorf("object store: endpoint is required")
@@ -124,6 +136,9 @@ func NewObjectTokenStore(cfg ObjectStoreConfig) (*ObjectTokenStore, error) {
 		Secure: cfg.UseSSL,
 		Region: cfg.Region,
 	}
+	if transport != nil {
+		options.Transport = transport
+	}
 	if cfg.PathStyle {
 		options.BucketLookup = minio.BucketLookupPath
 	}
@@ -135,6 +150,7 @@ func NewObjectTokenStore(cfg ObjectStoreConfig) (*ObjectTokenStore, error) {
 
 	return &ObjectTokenStore{
 		client:     client,
+		transport:  transport,
 		cfg:        cfg,
 		spoolRoot:  absRoot,
 		configPath: filepath.Join(configDir, "config.yaml"),

@@ -166,8 +166,12 @@ func (s *ObjectTokenStore) singleAttemptRequest(ctx context.Context, method, key
 	if len(headers) > 0 {
 		req.Header = headers
 	}
-	transport := newSingleAttemptObjectTransport()
-	defer transport.CloseIdleConnections()
+	transport := s.transport
+	if transport == nil {
+		direct := newSingleAttemptObjectTransport()
+		defer direct.CloseIdleConnections()
+		transport = direct
+	}
 	client := &http.Client{
 		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },

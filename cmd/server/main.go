@@ -122,6 +122,8 @@ func run() (exitStatus int) {
 	var mcpLogin string
 	var mcpLoginServers string
 	var mcpCheck bool
+	var storeSeed bool
+	var storePut string
 	var noBrowser bool
 	var oauthCallbackPort int
 	var loginProxyURL string
@@ -157,6 +159,8 @@ func run() (exitStatus int) {
 	flag.BoolVar(&claudeLogin, "claude-login", false, "Login to Claude using OAuth")
 	flag.StringVar(&mcpLogin, "mcp-login", "", "Sign an account in to remote MCP servers through the named OAuth server (google)")
 	flag.StringVar(&mcpLoginServers, "mcp-login-servers", "", "Comma-separated remote MCP servers to consent to (default: every enabled one)")
+	flag.BoolVar(&storeSeed, "store-seed", false, "Copy the object store bucket onto the replicated targets, leaving what they already hold")
+	flag.StringVar(&storePut, "store-put", "", "Write one object into the object store, as <key>=<file>")
 	flag.BoolVar(&mcpCheck, "mcp-check", false, "Call each remote MCP server with every signed-in account")
 	flag.BoolVar(&noBrowser, "no-browser", false, "Don't open browser automatically for OAuth")
 	flag.IntVar(&oauthCallbackPort, "oauth-callback-port", 0, "Override OAuth callback port (defaults to provider-specific port)")
@@ -262,6 +266,7 @@ func run() (exitStatus int) {
 		gitStoreRoot                     string
 		useObjectStore                   bool
 		objectStoreEndpoint              string
+		objectStoreReplicasFile          string
 		objectStoreAccess                string
 		objectStoreSecret                string
 		objectStoreBucket                string
@@ -346,6 +351,10 @@ func run() (exitStatus int) {
 	}
 	if value, ok := lookupEnv("GITSTORE_GIT_BRANCH", "gitstore_git_branch"); ok {
 		gitStoreBranch = value
+	}
+	if value, ok := lookupEnv("OBJECTSTORE_REPLICAS_FILE", "objectstore_replicas_file"); ok {
+		useObjectStore = true
+		objectStoreReplicasFile = value
 	}
 	if value, ok := lookupEnv("OBJECTSTORE_ENDPOINT", "objectstore_endpoint"); ok {
 		useObjectStore = true
@@ -545,6 +554,7 @@ func run() (exitStatus int) {
 			return 1
 		}
 		objCfg.AllowUnconditional = objectStoreAllowUnconditional
+		objCfg.ReplicasFile = objectStoreReplicasFile
 		if objectStoreAllowUnconditional {
 			log.Warnf("object-backed token store unconditional mode enabled (OBJECTSTORE_ALLOW_UNCONDITIONAL=true); use only for single-instance deployments with no overlapping writers during rollouts and keep OBJECTSTORE_LOCAL_PATH on persistent storage across Pod/container replacements")
 		}
@@ -552,6 +562,9 @@ func run() (exitStatus int) {
 		if err != nil {
 			log.Errorf("failed to initialize object token store: %v", err)
 			return 1
+		}
+		if storeSeed || storePut != "" {
+			return runStoreCommand(context.Background(), objectStoreInst, storeSeed, storePut)
 		}
 		examplePath := filepath.Join(wd, "config.example.yaml")
 		configFilePath = objectStoreInst.ConfigPath()
