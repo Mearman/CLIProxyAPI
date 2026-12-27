@@ -47,7 +47,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/cascade"
           gh release download --repo ExaDev/cascade --pattern 'cascade-x86_64-linux.tar.gz*' --dir "$RUNNER_TEMP/cascade"
           cd "$RUNNER_TEMP/cascade"
-          sha256sum --check cascade-x86_64-linux.tar.gz.sha256
+          # The release publishes the bare digest, without the file name sha256sum expects.
+          echo "$(cat cascade-x86_64-linux.tar.gz.sha256)  cascade-x86_64-linux.tar.gz" | sha256sum --check
           tar -xzf cascade-x86_64-linux.tar.gz
           echo "CASCADE_BIN=$RUNNER_TEMP/cascade/cascade" >> "$GITHUB_ENV"
       - name: Test
