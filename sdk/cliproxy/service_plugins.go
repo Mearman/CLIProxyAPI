@@ -31,6 +31,7 @@ const (
 type modelRegistrationTask struct {
 	phase    int
 	category string
+	authID   string
 	run      func(*openAICompatibilityRegistrationCache)
 	done     func()
 }
@@ -52,9 +53,10 @@ var registerPluginExecutors = func(host *pluginhost.Host, manager *coreauth.Mana
 var supportPluginHeaderValue = pluginhost.SupportPluginHeaderValue
 
 // modelRegistrationTaskHook, if set, runs after auth-update commits and before
-// model registration workers start. Tests use it to prove registration no longer
-// holds authUpdateMu.
-var modelRegistrationTaskHook func()
+// model registration workers start, with the auth the task registers. Tests use it
+// to prove registration no longer holds authUpdateMu. Tasks run concurrently, so a
+// test that holds one auth back picks it by id, never by the order of the calls.
+var modelRegistrationTaskHook func(authID string)
 
 // modelRegistrationTaskPostRunHook, if set, runs synchronously inside model registration
 // tasks after completeModelRegistrationForAuthWithCache completes. Tests use it to inject
@@ -194,6 +196,7 @@ func (s *Service) registerModelsForAuthBatch(ctx context.Context, auths []*corea
 		tasks = append(tasks, modelRegistrationTask{
 			phase:    modelRegistrationPhase(authForRegistration),
 			category: modelRegistrationCategory(authForRegistration),
+			authID:   authForRegistration.ID,
 			run: func(compatCache *openAICompatibilityRegistrationCache) {
 				gen := s.completeModelRegistrationForAuthWithCache(ctx, authForRegistration, compatCache)
 				registeredGen.Store(authForRegistration.ID, gen)
@@ -294,7 +297,7 @@ func (s *Service) runModelRegistrationTaskPhase(ctx context.Context, tasks []mod
 						default:
 						}
 						if modelRegistrationTaskHook != nil {
-							modelRegistrationTaskHook()
+							modelRegistrationTaskHook(task.authID)
 						}
 						task.run(compatCache)
 					}(task)
@@ -403,6 +406,7 @@ func (s *Service) registerModelRefreshCallback() {
 			tasks = append(tasks, modelRegistrationTask{
 				phase:    modelRegistrationPhase(authForRefresh),
 				category: modelRegistrationCategory(authForRefresh),
+				authID:   authForRefresh.ID,
 				run: func(compatCache *openAICompatibilityRegistrationCache) {
 					if s.refreshModelRegistrationForAuthWithCache(authForRefresh, compatCache) {
 						refreshedMu.Lock()

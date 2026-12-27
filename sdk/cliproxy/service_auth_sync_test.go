@@ -781,7 +781,7 @@ func TestHandleAuthUpdates_ModelRegistrationDoesNotHoldAuthUpdateLock(t *testing
 	started := make(chan struct{})
 	block := make(chan struct{})
 	var first atomic.Bool
-	modelRegistrationTaskHook = func() {
+	modelRegistrationTaskHook = func(string) {
 		if first.CompareAndSwap(false, true) {
 			close(started)
 			<-block
@@ -947,7 +947,7 @@ func TestHandleAuthUpdates_StaleDisableRegistrationDoesNotDropNewerEnable(t *tes
 	started := make(chan struct{})
 	block := make(chan struct{})
 	var first atomic.Bool
-	modelRegistrationTaskHook = func() {
+	modelRegistrationTaskHook = func(string) {
 		if first.CompareAndSwap(false, true) {
 			close(started)
 			<-block
@@ -1046,9 +1046,10 @@ func TestHandleAuthUpdates_SameRevisionWaitDoesNotWaitForOtherAuthInBatch(t *tes
 
 	bStarted := make(chan struct{})
 	bBlock := make(chan struct{})
-	var started atomic.Int32
-	modelRegistrationTaskHook = func() {
-		if started.Add(1) == 2 {
+	var bHeld atomic.Bool
+	modelRegistrationTaskHook = func(authID string) {
+		// The batch's two tasks start in either order, so B is held by name.
+		if authID == authBID && bHeld.CompareAndSwap(false, true) {
 			close(bStarted)
 			<-bBlock
 		}
