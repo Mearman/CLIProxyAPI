@@ -91,11 +91,18 @@ func (n *Node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", tag(body))
 	case strings.Contains(r.URL.Path, "folder.children"), strings.Contains(r.URL.Path, "file.remove"):
 		var request struct {
-			Input json.RawMessage `json:"input"`
+			Input        json.RawMessage `json:"input"`
+			Confirmation string          `json:"confirmation"`
 		}
 		_ = json.Unmarshal(body, &request)
 		_ = json.Unmarshal(request.Input, &input)
 		if strings.Contains(r.URL.Path, "file.remove") {
+			// Removing asks for confirmation first, as a real node does.
+			if request.Confirmation != "challenge-"+input.Path {
+				w.WriteHeader(http.StatusPreconditionRequired)
+				_, _ = io.WriteString(w, `{"error":{"code":"confirmation_required","detail":{"challenge":"challenge-`+input.Path+`"}}}`)
+				return
+			}
 			delete(n.files, input.Path)
 			_, _ = io.WriteString(w, `{"outcome":{"Success":{}}}`)
 			return

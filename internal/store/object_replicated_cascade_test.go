@@ -38,7 +38,7 @@ func startCascadeNode(t *testing.T, binary, name string) (replica.CascadeConfig,
 		}
 	}
 	write("config.toml", "[backends.logins]\nmount = \"logins\"\ntype = \"local\"\n\n[p2p]\nenabled = true\nexposure = \"lan-only\"\n")
-	write("logins.toml", fmt.Sprintf("type = \"local\"\nroot_path = %q\n", files))
+	write("logins.toml", fmt.Sprintf("type = \"local\"\nid = \"logins\"\nroot_path = %q\n", files))
 
 	daemon := exec.Command(binary, "--config", config, "start", "--api-only", "--web", "--web-bind", address)
 	logFile, err := os.Create(filepath.Join(dir, "daemon.log"))

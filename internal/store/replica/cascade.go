@@ -195,23 +195,40 @@ func (c *cascade) Write(ctx context.Context, key string, data []byte, tag string
 	return true, nil
 }
 
-// call runs a capability and returns its value, or the error code it failed with.
-func (c *cascade) call(ctx context.Context, capability, token string, confirmed bool, input map[string]any) (value json.RawMessage, code, message string, _ error) {
+// call runs a capability and returns its value, or the error code it failed with. A capability that asks for confirmation answers with a challenge, and the same request is sent once more carrying it.
+func (c *cascade) call(ctx context.Context, capability, token string, input map[string]any) (value json.RawMessage, code, message string, _ error) {
 	nonce := make([]byte, 16)
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, "", "", err
 	}
 	request := map[string]any{"input": input, "idempotency_key": hex.EncodeToString(nonce)}
-	if confirmed {
-		request["confirmed"] = true
+	send := func() (int, []byte, error) {
+		body, errMarshal := json.Marshal(request)
+		if errMarshal != nil {
+			return 0, nil, errMarshal
+		}
+		status, _, data, errDo := c.do(ctx, http.MethodPost, "/v1/capabilities/"+capability+"/1/call", token, http.Header{"Content-Type": {"application/json"}}, body)
+		return status, data, errDo
 	}
-	body, err := json.Marshal(request)
+	status, data, err := send()
 	if err != nil {
 		return nil, "", "", err
 	}
-	status, _, data, err := c.do(ctx, http.MethodPost, "/v1/capabilities/"+capability+"/1/call", token, http.Header{"Content-Type": {"application/json"}}, body)
-	if err != nil {
-		return nil, "", "", err
+	if status == http.StatusPreconditionRequired {
+		var asked struct {
+			Error struct {
+				Detail struct {
+					Challenge string `json:"challenge"`
+				} `json:"detail"`
+			} `json:"error"`
+		}
+		if errDecode := json.Unmarshal(data, &asked); errDecode != nil || asked.Error.Detail.Challenge == "" {
+			return nil, "", "", fmt.Errorf("%s: %s: asked for confirmation without a challenge", c.cfg.Name, capability)
+		}
+		request["confirmation"] = asked.Error.Detail.Challenge
+		if status, data, err = send(); err != nil {
+			return nil, "", "", err
+		}
 	}
 	if status != http.StatusOK {
 		return nil, "", "", fmt.Errorf("%s: %s returned HTTP %d", c.cfg.Name, capability, status)
@@ -253,7 +270,7 @@ func (c *cascade) List(ctx context.Context, prefix string) ([]string, error) {
 			if cursor != "" {
 				input["cursor"] = cursor
 			}
-			value, code, message, err := c.call(ctx, "folder.children", c.cfg.ListToken, false, input)
+			value, code, message, err := c.call(ctx, "folder.children", c.cfg.ListToken, input)
 			if err != nil {
 				return nil, err
 			}
@@ -297,7 +314,7 @@ func (c *cascade) List(ctx context.Context, prefix string) ([]string, error) {
 }
 
 func (c *cascade) Remove(ctx context.Context, key string) error {
-	_, code, message, err := c.call(ctx, "file.remove", c.cfg.WriteToken, true, map[string]any{"folder": c.cfg.Folder, "path": key})
+	_, code, message, err := c.call(ctx, "file.remove", c.cfg.WriteToken, map[string]any{"folder": c.cfg.Folder, "path": key})
 	if err != nil {
 		return err
 	}
