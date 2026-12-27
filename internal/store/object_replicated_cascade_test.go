@@ -56,7 +56,7 @@ func startCascadeNode(t *testing.T, binary, name string) (replica.CascadeConfig,
 	t.Cleanup(stop)
 	ready := false
 	for attempt := 0; attempt < 600 && !ready; attempt++ {
-		if resp, errGet := http.Get("http://" + address + "/v1/ready"); errGet == nil {
+		if resp, errGet := http.Get("http://" + address + "/v1/health"); errGet == nil {
 			ready = resp.StatusCode == http.StatusOK
 			_ = resp.Body.Close()
 		}
