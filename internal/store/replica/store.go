@@ -1,16 +1,17 @@
 // Package replica keeps one set of objects on several independent targets, so that the store keeps working, claims included, when one of them is lost.
 //
-// A write is a success only once a majority of the targets hold it, and a read asks them all and needs a majority to answer. Any two majorities share a target, so a read that succeeds has seen every successful write. Writers change the targets one at a time in their configured order and stop at the first one that holds something they did not expect, which orders concurrent writers. A read that finds the newest version on only some targets copies it to the others before returning it.
+// Each key is a CASPaxos register (https://arxiv.org/abs/1802.07000) whose acceptors are the targets. A change first has a majority promise to refuse anything older than its ballot, takes the value accepted under the highest ballot among them, and has a majority accept the result under its own ballot. Any two majorities share a target, so every change starts from the one before it, whichever targets each writer can reach. A read returns what a majority holds under one ballot, and runs such a round, changing nothing, when no majority agrees.
 //
 // The targets need only an atomic create-if-absent and replace-if-unchanged; nothing expires and no target talks to another.
 package replica
 
 import (
 	"context"
-	"crypto/rand"
+	crand "crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
@@ -47,11 +48,14 @@ var (
 	ErrNoMajority = errors.New("replicated store: no majority of targets")
 )
 
-// unconditionalAttempts bounds how often an unconditional write restarts after losing a race to another writer.
-const unconditionalAttempts = 8
+// roundAttempts bounds how often a round restarts after another writer's ballot overtook it.
+const roundAttempts = 32
 
-// repairAttempts bounds how often one read tries to bring lagging targets up to date.
-const repairAttempts = 3
+// backoffStep scales the random pause before a round restarts, so that writers who collided do not collide again.
+const backoffStep = 2 * time.Millisecond
+
+// casAttempts bounds how often one request to a target is repeated because the target changed between being read and written.
+const casAttempts = 4
 
 // Object is the current content of a key.
 type Object struct {
@@ -61,18 +65,26 @@ type Object struct {
 	Modified    time.Time
 }
 
-// envelope is what a target stores for a key: the content with a version that orders every write of it.
+// ballot orders the rounds that change a key.
+type ballot struct {
+	Round    uint64 `json:"r"`
+	Proposer string `json:"p"`
+}
+
+func (b ballot) less(o ballot) bool {
+	return b.Round < o.Round || (b.Round == o.Round && b.Proposer < o.Proposer)
+}
+
+// envelope is what a target stores for a key: the ballot it has promised, the ballot under which it accepted its value, and the value. Version counts the values the key has had; zero means the target holds only a promise.
 type envelope struct {
+	Promised ballot `json:"promised"`
+	Accepted ballot `json:"b"`
 	Version  uint64 `json:"v"`
 	Writer   string `json:"w"`
 	Deleted  bool   `json:"deleted,omitempty"`
 	Type     string `json:"type,omitempty"`
 	Modified int64  `json:"modified"`
 	Data     []byte `json:"data,omitempty"`
-}
-
-func (e *envelope) same(o *envelope) bool {
-	return e != nil && o != nil && e.Version == o.Version && e.Writer == o.Writer
 }
 
 func (e *envelope) etag() string { return fmt.Sprintf("v%d-%s", e.Version, e.Writer) }
@@ -113,11 +125,11 @@ func (s *Store) Mirror() Mirror { return s.mirror }
 
 func (s *Store) majority() int { return len(s.targets)/2 + 1 }
 
-// copyState is what one target answered for a key.
+// copyState is what one target answered for a key. env is the zero value when the target holds nothing.
 type copyState struct {
 	target Target
 	tag    string
-	env    *envelope
+	env    envelope
 }
 
 // report logs a target becoming unreachable or recovering, once per change.
@@ -135,12 +147,12 @@ func (s *Store) report(t Target, err error) {
 	}
 }
 
-func decode(data []byte) (*envelope, error) {
+func decode(data []byte) (envelope, error) {
 	var env envelope
-	if err := json.Unmarshal(data, &env); err != nil || env.Version == 0 {
-		return nil, fmt.Errorf("replicated store: a target holds content that is not a versioned object")
+	if err := json.Unmarshal(data, &env); err != nil || env.Promised.Round == 0 {
+		return env, fmt.Errorf("replicated store: a target holds content that is not a versioned object")
 	}
-	return &env, nil
+	return env, nil
 }
 
 func (s *Store) readOne(ctx context.Context, t Target, key string) (copyState, error) {
@@ -179,80 +191,197 @@ func (s *Store) readAll(ctx context.Context, key string) ([]copyState, error) {
 	return answered, nil
 }
 
-// newest returns the current version among the answers: the highest, and between two of the same version, which only an interrupted race can leave, the one more targets hold.
-func newest(states []copyState) (*envelope, int) {
-	var best *envelope
-	held := 0
-	for _, candidate := range states {
-		if candidate.env == nil {
-			continue
+// errOvertaken reports that another round's ballot got in the way, so this one must start again with a higher ballot.
+var errOvertaken = errors.New("replicated store: overtaken by another writer")
+
+// update replaces what one target holds for key with what change makes of it. change returns false to refuse.
+func (s *Store) update(ctx context.Context, t Target, key string, change func(envelope) (envelope, bool)) (held envelope, sent bool, _ error) {
+	for range casAttempts {
+		state, err := s.readOne(ctx, t, key)
+		if err != nil {
+			return envelope{}, sent, err
 		}
-		count := 0
-		for _, other := range states {
-			if candidate.env.same(other.env) {
-				count++
-			}
+		next, ok := change(state.env)
+		if !ok {
+			return state.env, sent, errOvertaken
 		}
-		if best == nil || candidate.env.Version > best.Version ||
-			(candidate.env.Version == best.Version && (count > held || (count == held && candidate.env.Writer > best.Writer))) {
-			best, held = candidate.env, count
+		data, err := json.Marshal(&next)
+		if err != nil {
+			return envelope{}, sent, err
+		}
+		written, err := t.Write(ctx, key, data, state.tag)
+		s.report(t, err)
+		if err != nil {
+			// The write may have landed all the same.
+			return envelope{}, true, err
+		}
+		if written {
+			return next, true, nil
 		}
 	}
-	return best, held
+	return envelope{}, sent, errOvertaken
 }
 
-// current returns the current version of key, having made sure every answering target it can reach holds it, or nil when the key has never been written.
-//
-// A repair can lose to the writer whose version it is copying, or to a newer one, so it looks again until a majority holds the newest version.
-func (s *Store) current(ctx context.Context, key string) (*envelope, []copyState, error) {
-	for attempt := 1; ; attempt++ {
-		states, err := s.readAll(ctx, key)
-		if err != nil {
-			return nil, nil, err
+type answer struct {
+	held envelope
+	sent bool
+	err  error
+}
+
+func (s *Store) updateAll(ctx context.Context, key string, change func(envelope) (envelope, bool)) []answer {
+	answers := make([]answer, len(s.targets))
+	var wg sync.WaitGroup
+	for i, t := range s.targets {
+		wg.Go(func() { answers[i].held, answers[i].sent, answers[i].err = s.update(ctx, t, key, change) })
+	}
+	wg.Wait()
+	return answers
+}
+
+// shortfall explains why fewer than a majority of answers succeeded: overtaken, which a higher ballot may overcome, or unreachable.
+func (s *Store) shortfall(key string, answers []answer, seen *uint64) error {
+	reachable := 0
+	var failures []error
+	for _, a := range answers {
+		if a.err == nil || errors.Is(a.err, errOvertaken) {
+			reachable++
+		} else {
+			failures = append(failures, a.err)
 		}
-		env, held := newest(states)
-		if env == nil || held == len(states) {
-			return env, states, nil
+		*seen = max(*seen, a.held.Promised.Round)
+	}
+	if reachable < s.majority() {
+		return fmt.Errorf("%w: %d of %d answered for %s: %w", ErrNoMajority, reachable, len(s.targets), key, errors.Join(failures...))
+	}
+	return errOvertaken
+}
+
+// runRound is one CASPaxos round under b: change is given the current value and returns the one to keep. sent reports that some target may hold the returned value even when the round failed.
+func (s *Store) runRound(ctx context.Context, key string, b ballot, seen *uint64, change func(envelope) envelope) (result envelope, sent bool, _ error) {
+	promises := s.updateAll(ctx, key, func(held envelope) (envelope, bool) {
+		if !held.Promised.less(b) {
+			return held, false
 		}
-		// Some answering target lags. Once the repairs below have had their turn, a majority is enough: a target that refuses every repair must not stop reads.
-		if attempt > repairAttempts {
-			if held >= s.majority() {
-				return env, states, nil
-			}
-			return nil, nil, fmt.Errorf("%w: %s could not be repaired", ErrNoMajority, key)
+		held.Promised = b
+		return held, true
+	})
+	promised := 0
+	var current envelope
+	for _, a := range promises {
+		if a.err != nil {
+			continue
 		}
-		log.Debugf("replicated store: %s is on %d of %d answering targets; repairing", key, held, len(states))
-		data, err := json.Marshal(env)
-		if err != nil {
-			return nil, nil, err
+		promised++
+		if current.Accepted.less(a.held.Accepted) {
+			current = a.held
 		}
-		for _, state := range states {
-			if env.same(state.env) {
-				continue
-			}
-			_, errWrite := state.target.Write(ctx, key, data, state.tag)
-			s.report(state.target, errWrite)
+	}
+	if promised < s.majority() {
+		return envelope{}, false, s.shortfall(key, promises, seen)
+	}
+	next := change(current)
+	// Nothing was ever written and nothing is to be: the promises alone keep any older round from writing.
+	if next.Version == 0 {
+		return next, false, nil
+	}
+	next.Promised, next.Accepted = b, b
+	accepts := s.updateAll(ctx, key, func(held envelope) (envelope, bool) {
+		if b.less(held.Promised) {
+			return held, false
 		}
+		return next, true
+	})
+	accepted := 0
+	for _, a := range accepts {
+		sent = sent || a.sent
+		if a.err == nil {
+			accepted++
+		}
+	}
+	if accepted < s.majority() {
+		return next, sent, s.shortfall(key, accepts, seen)
+	}
+	return next, sent, nil
+}
+
+// rounds runs rounds with rising ballots until one is not overtaken. after is told how each attempt that failed ended.
+func (s *Store) rounds(ctx context.Context, key string, seen uint64, change func(envelope) envelope, after func(next envelope, sent bool)) (envelope, error) {
+	proposer, err := randomID()
+	if err != nil {
+		return envelope{}, err
+	}
+	for attempt := 1; attempt <= roundAttempts; attempt++ {
+		next, sent, err := s.runRound(ctx, key, ballot{Round: seen + 1, Proposer: proposer}, &seen, change)
+		if err == nil {
+			return next, nil
+		}
+		after(next, sent)
+		if !errors.Is(err, errOvertaken) {
+			return envelope{}, err
+		}
+		seen++
 		select {
 		case <-ctx.Done():
-			return nil, nil, ctx.Err()
-		case <-time.After(time.Duration(attempt-1) * 10 * time.Millisecond):
+			return envelope{}, ctx.Err()
+		case <-time.After(rand.N(time.Duration(attempt) * backoffStep)):
 		}
+	}
+	return envelope{}, fmt.Errorf("%w: %s kept changing under %d attempts", ErrNoMajority, key, roundAttempts)
+}
+
+// current returns the value of key, the zero value when it has never been written.
+func (s *Store) current(ctx context.Context, key string) (envelope, error) {
+	states, err := s.readAll(ctx, key)
+	if err != nil {
+		return envelope{}, err
+	}
+	var seen uint64
+	for _, candidate := range states {
+		seen = max(seen, candidate.env.Promised.Round)
+		agreeing := 0
+		for _, other := range states {
+			if other.env.Accepted == candidate.env.Accepted {
+				agreeing++
+			}
+		}
+		if agreeing >= s.majority() {
+			s.catchUp(ctx, key, states, candidate.env)
+			return candidate.env, nil
+		}
+	}
+	return s.rounds(ctx, key, seen, func(current envelope) envelope { return current }, func(envelope, bool) {})
+}
+
+// catchUp gives the targets that missed a chosen value that value, as the delivery of a delayed accept would. A target that has promised a later round keeps what it has.
+func (s *Store) catchUp(ctx context.Context, key string, states []copyState, chosen envelope) {
+	for _, state := range states {
+		if !state.env.Accepted.less(chosen.Accepted) {
+			continue
+		}
+		log.Debugf("replicated store: target %s is behind on %s; repairing", state.target.Name(), key)
+		_, _, _ = s.update(ctx, state.target, key, func(held envelope) (envelope, bool) {
+			if chosen.Accepted.less(held.Promised) || !held.Accepted.less(chosen.Accepted) {
+				return held, false
+			}
+			next := chosen
+			next.Promised = chosen.Accepted
+			return next, true
+		})
 	}
 }
 
 // Get returns the current content of key, with found false when it holds nothing.
 func (s *Store) Get(ctx context.Context, key string) (Object, bool, error) {
-	env, _, err := s.current(ctx, key)
-	if err != nil || env == nil || env.Deleted {
+	env, err := s.current(ctx, key)
+	if err != nil || env.Version == 0 || env.Deleted {
 		return Object{}, false, err
 	}
 	return env.object(), true, nil
 }
 
-func writerID() (string, error) {
+func randomID() (string, error) {
 	nonce := make([]byte, 12)
-	if _, err := rand.Read(nonce); err != nil {
+	if _, err := crand.Read(nonce); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(nonce), nil
@@ -299,99 +428,63 @@ func (s *Store) Delete(ctx context.Context, key string) error {
 	return nil
 }
 
+// change writes next at key if cond holds.
+//
+// A round that failed may still have left next on some targets, where a later round can adopt it. Each value of a key has the next version number, so a current value of the same version that is not this one proves this one was never chosen; only a later version leaves that unknown.
 func (s *Store) change(ctx context.Context, key string, cond Condition, next envelope) (*envelope, error) {
-	var err error
-	for attempt := 0; attempt < unconditionalAttempts; attempt++ {
-		var env *envelope
-		var conflicted bool
-		env, conflicted, err = s.tryChange(ctx, key, cond, next)
-		if !conflicted {
-			return env, err
-		}
-		if cond.Absent || cond.ETag != "" {
-			return nil, ErrPrecondition
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(time.Duration(attempt+1) * 20 * time.Millisecond):
-		}
+	id, err := randomID()
+	if err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("replicated store: %s kept changing under %d attempts to write it", key, unconditionalAttempts)
+	next.Writer, next.Modified = id, time.Now().UnixMilli()
+	var exposed uint64 // the version under which next may be on some target
+	var outcome error
+	result, err := s.rounds(ctx, key, 0, func(current envelope) envelope {
+		outcome = nil
+		if current.Writer == id {
+			return current
+		}
+		exists := current.Version != 0 && !current.Deleted
+		if (cond.Absent && exists) || (cond.ETag != "" && (!exists || current.etag() != cond.ETag)) {
+			outcome = ErrPrecondition
+			if exposed != 0 && current.Version > exposed {
+				outcome = fmt.Errorf("%w: whether %s was written before being replaced is unknown", ErrNoMajority, key)
+			}
+			return current
+		}
+		written := next
+		written.Version = current.Version + 1
+		return written
+	}, func(attempted envelope, sent bool) {
+		if sent && attempted.Writer == id {
+			exposed = attempted.Version
+		}
+	})
+	if err != nil {
+		if cond.Absent && exposed != 0 {
+			// A claim reported as failed must not be completed by a later round.
+			s.abandon(ctx, key, id)
+		}
+		return nil, err
+	}
+	if outcome != nil {
+		return nil, outcome
+	}
+	return &result, nil
 }
 
-// tryChange makes one attempt. conflicted means another writer got there first and nothing of this attempt is current.
-func (s *Store) tryChange(ctx context.Context, key string, cond Condition, next envelope) (_ *envelope, conflicted bool, _ error) {
-	found, states, err := s.current(ctx, key)
+// abandon deletes key again if it holds the value named id, as far as the targets can be reached.
+func (s *Store) abandon(ctx context.Context, key, id string) {
+	_, err := s.rounds(ctx, key, 0, func(current envelope) envelope {
+		if current.Writer != id {
+			return current
+		}
+		current.Version++
+		current.Writer, current.Deleted, current.Data = id+"-abandoned", true, nil
+		return current
+	}, func(envelope, bool) {})
 	if err != nil {
-		return nil, false, err
-	}
-	exists := found != nil && !found.Deleted
-	if (cond.Absent && exists) || (cond.ETag != "" && (!exists || found.etag() != cond.ETag)) {
-		return nil, false, ErrPrecondition
-	}
-	next.Version = 1
-	if found != nil {
-		next.Version = found.Version + 1
-	}
-	if next.Writer, err = writerID(); err != nil {
-		return nil, false, err
-	}
-	next.Modified = time.Now().UnixMilli()
-	data, err := json.Marshal(&next)
-	if err != nil {
-		return nil, false, err
-	}
-	var accepted []Target
-	var failures []error
-	for _, state := range states {
-		written, errWrite := state.target.Write(ctx, key, data, state.tag)
-		s.report(state.target, errWrite)
-		if errWrite == nil && written {
-			accepted = append(accepted, state.target)
-			continue
-		}
-		// The target may hold this very version: the write landed and its answer was lost, or a reader repaired it there first.
-		now, errRead := s.readOne(ctx, state.target, key)
-		switch {
-		case errRead != nil:
-			failures = append(failures, errors.Join(errWrite, errRead))
-		case next.same(now.env):
-			accepted = append(accepted, state.target)
-		case errWrite != nil:
-			failures = append(failures, errWrite)
-		default:
-			s.withdraw(ctx, key, accepted, &next, now.env)
-			return nil, true, nil
-		}
-	}
-	if len(accepted) < s.majority() {
-		if cond.Absent {
-			// A claim that was not made must not be completed later by a repair.
-			s.withdraw(ctx, key, accepted, &next, &envelope{Version: next.Version + 1, Writer: next.Writer, Deleted: true, Modified: next.Modified})
-		}
-		return nil, false, fmt.Errorf("%w: %s was written to %d targets: %w", ErrNoMajority, key, len(accepted), errors.Join(failures...))
-	}
-	return &next, false, nil
-}
-
-// withdraw replaces this writer's own unfinished version on the targets that took it.
-func (s *Store) withdraw(ctx context.Context, key string, accepted []Target, mine, with *envelope) {
-	if with == nil || len(accepted) == 0 {
-		return
-	}
-	data, err := json.Marshal(with)
-	if err != nil {
-		log.Errorf("replicated store: encode the withdrawal of %s: %v", key, err)
-		return
-	}
-	for _, t := range accepted {
-		state, errRead := s.readOne(ctx, t, key)
-		if errRead != nil || !mine.same(state.env) {
-			continue
-		}
-		_, errWrite := t.Write(ctx, key, data, state.tag)
-		s.report(t, errWrite)
+		log.Warnf("replicated store: could not withdraw the unfinished claim of %s: %v", key, err)
 	}
 }
 
