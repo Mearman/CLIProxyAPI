@@ -137,3 +137,14 @@ type recordStore struct{ records []CooldownStateRecord }
 
 func (s *recordStore) Load(context.Context) ([]CooldownStateRecord, error) { return s.records, nil }
 func (s *recordStore) Save(context.Context, []CooldownStateRecord) error   { return nil }
+
+// cooldownRecords drops the records that only carry quota clears.
+func cooldownRecords(records []CooldownStateRecord) []CooldownStateRecord {
+	var out []CooldownStateRecord
+	for _, record := range records {
+		if !record.NextRetryAfter.IsZero() {
+			out = append(out, record)
+		}
+	}
+	return out
+}

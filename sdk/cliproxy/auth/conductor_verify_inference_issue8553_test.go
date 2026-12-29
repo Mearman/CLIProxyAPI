@@ -90,7 +90,7 @@ func TestVerifyInference_ReleasesActiveCredentialQuotaAndSyncsStoreAndScheduler_
 	}
 
 	// Cooldown store must have been updated to clear the released credential_quota record.
-	if records := store.savedRecords(); len(records) != 0 {
+	if records := cooldownRecords(store.savedRecords()); len(records) != 0 {
 		t.Fatalf("expected cooldown store cleared after verify release, got %+v", records)
 	}
 }

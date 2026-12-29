@@ -1765,7 +1765,7 @@ func TestManager_NoForkAlias_ConcurrentReconcileMarkResult_FullConsistency(t *te
 	}
 
 	// Cooldown store must be consistent with memory ModelStates
-	records := store.savedRecords()
+	records := cooldownRecords(store.savedRecords())
 	var storeRecordForTarget *CooldownStateRecord
 	for i := range records {
 		if records[i].AuthID == auth.ID && records[i].Model == targetModel {
@@ -2712,7 +2712,7 @@ func TestManager_NoForkAlias_ConcurrentOperations_NaturalFinalConsistency(t *tes
 	}
 
 	// Cooldown store records must match in-memory state
-	records := store.savedRecords()
+	records := cooldownRecords(store.savedRecords())
 	foundStoreTarget := false
 	for _, rec := range records {
 		if rec.AuthID == auth.ID && rec.Model == targetModel {
@@ -3318,7 +3318,7 @@ func TestManager_NoForkAlias_ResetQuota_ErrorPersistCleansCooldownStore(t *testi
 	if errLoadAfter != nil {
 		t.Fatalf("failed to load cooldown store: %v", errLoadAfter)
 	}
-	if len(recordsAfter) != 0 {
+	if len(cooldownRecords(recordsAfter)) != 0 {
 		t.Fatalf("expected cooldown store to be cleared after ResetQuota, got: %#v", recordsAfter)
 	}
 
