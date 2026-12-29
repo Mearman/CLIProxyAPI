@@ -109,6 +109,9 @@ type Result struct {
 	// observed watermark. Count-tokens requests reuse the credential but are not
 	// generation traffic; their response headers are not a generation snapshot.
 	SkipQuotaObservation bool
+	// ForceRebindAffinity releases any session-affinity binding for this auth
+	// even when credential cooldown is skipped (used for non-CVP cyber refusal failover).
+	ForceRebindAffinity bool
 	// stateOnly applies credential state transitions (such as disabling an auth
 	// on a late confirmed TOS_VIOLATION or revoked OAuth grant after post-terminal
 	// success reconciliation) without counting a second upstream execution or

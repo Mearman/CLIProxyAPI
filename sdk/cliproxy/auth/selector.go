@@ -4300,12 +4300,12 @@ func (s *SessionAffinitySelector) onResultWithExplicitBinding(res Result) (*expl
 		nsModel = canonicalModelKey(raw)
 	}
 
-	if res.Error != nil && shouldSkipCredentialCooldown(res.Error) {
+	if res.Error != nil && shouldSkipCredentialCooldown(res.Error) && !res.ForceRebindAffinity {
 		// Request-scoped or caller-attributed failures are not evidence that the
 		// selected credential is unhealthy, so preserve both explicit and LCP bindings.
 		return nil, false
 	}
-	if !res.Success && (s.rebindNeverForModel(sessionAffinityResultModel(res)) || (s.rebindOnQuotaOnly && !shouldRebindSessionAffinityOnError(res.Error))) {
+	if !res.Success && !res.ForceRebindAffinity && (s.rebindNeverForModel(sessionAffinityResultModel(res)) || (s.rebindOnQuotaOnly && !shouldRebindSessionAffinityOnError(res.Error))) {
 		// Under session-affinity-rebind-on: never (or quota on transient failures),
 		// keep the session bound to its original credential.
 		return nil, false

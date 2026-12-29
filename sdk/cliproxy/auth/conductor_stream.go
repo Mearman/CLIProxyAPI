@@ -15,6 +15,7 @@ import (
 	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/codex"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/clienterror"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
@@ -167,10 +168,16 @@ func validateStreamResult(result *cliproxyexecutor.StreamResult, err error) (*cl
 }
 
 func readStreamBootstrap(ctx context.Context, ch <-chan cliproxyexecutor.StreamChunk) ([]cliproxyexecutor.StreamChunk, bool, error) {
+	return readStreamBootstrapWithCyberBuffer(ctx, ch, false)
+}
+
+func readStreamBootstrapWithCyberBuffer(ctx context.Context, ch <-chan cliproxyexecutor.StreamChunk, bufferClaudeCyberRefusal bool) ([]cliproxyexecutor.StreamChunk, bool, error) {
 	if ch == nil {
 		return nil, true, nil
 	}
 	sawIncomplete := false
+	var buffered []cliproxyexecutor.StreamChunk
+	bufferedBytes := 0
 	for {
 		var (
 			chunk cliproxyexecutor.StreamChunk
@@ -192,9 +199,16 @@ func readStreamBootstrap(ctx context.Context, ch <-chan cliproxyexecutor.StreamC
 			chunk, ok = <-ch
 		}
 		if !ok {
+			if len(buffered) > 0 {
+				return buffered, false, nil
+			}
 			return nil, true, nil
 		}
 		if chunk.Err != nil {
+			if bufferClaudeCyberRefusal && len(buffered) > 0 && !clienterror.IsClaudeCyberRefusalError(chunk.Err) {
+				buffered = append(buffered, chunk)
+				return buffered, false, nil
+			}
 			return nil, false, chunk.Err
 		}
 		if len(chunk.Payload) == 0 {
@@ -205,8 +219,13 @@ func readStreamBootstrap(ctx context.Context, ch <-chan cliproxyexecutor.StreamC
 		}
 		if sawIncomplete {
 			chunk.Incomplete = true
+			sawIncomplete = false
 		}
-		return []cliproxyexecutor.StreamChunk{chunk}, false, nil
+		buffered = append(buffered, chunk)
+		bufferedBytes += len(chunk.Payload)
+		if !bufferClaudeCyberRefusal || !isClaudePreContentSSEChunk(chunk.Payload) || len(buffered) >= maxClaudeCyberBootstrapChunks || bufferedBytes > maxClaudeCyberBootstrapBytes {
+			return buffered, false, nil
+		}
 	}
 }
 
@@ -503,6 +522,7 @@ func (m *Manager) wrapStreamResultWithCancelAndAuthResolver(ctx context.Context,
 				result := Result{AuthID: active.ID, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: rerr, Options: opts, AccessToken: currentAccessToken(active), CredentialVersion: active.CredentialVersion, RegistrationEpoch: active.RegistrationEpoch, ExecutionSeq: executionSeq}
 				result.RetryAfter = retryAfterFromError(chunk.Err)
 				result.CredentialScope = isCredentialScopedError(chunk.Err)
+				result.ForceRebindAffinity = m.shouldFailoverClaudeCyberRefusal(ctx, provider, active, routeModel, opts, nil, chunk.Err)
 				applyRequestScopedActionToResult(chunk.Err, action, okAction, &result)
 				if outcomeState.CompareAndSwap(streamOutcomeNone, streamOutcomeFailure) {
 					m.recordExecutionResult(ctx, result, active, ephemeralResult)
@@ -1271,6 +1291,9 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context, 
 			if isCredentialScopedError(errStream) {
 				result.CredentialScope = true
 			}
+			if !ephemeralResult && m.shouldFailoverClaudeCyberRefusal(execCtx, provider, auth, routeModel, execOpts, nil, errStream) {
+				result.ForceRebindAffinity = true
+			}
 			applyRequestScopedActionToResult(errStream, action, okAction, &result)
 			m.recordExecutionResult(execCtx, result, auth, ephemeralResult)
 			errStream = annotateTrustedRetryAfterByHint(errStream)
@@ -1313,7 +1336,8 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context, 
 
 		var preRefreshBootstrapErr error
 		var preRefreshBootstrapHeaders http.Header
-		buffered, closed, bootstrapErr := readStreamBootstrap(attemptCtx, streamResult.Chunks)
+		bufferClaudeCyberRefusal := !ephemeralResult && m.canFailoverClaudeCyberRefusal(execCtx, provider, auth, routeModel, execOpts, nil, time.Now())
+		buffered, closed, bootstrapErr := readStreamBootstrapWithCyberBuffer(attemptCtx, streamResult.Chunks, bufferClaudeCyberRefusal)
 		syncActiveAuth()
 		bootstrapErr = markUpstreamExecutionAttemptFromContext(attemptCtx, bootstrapErr)
 		if errCtx := execCtx.Err(); errCtx != nil {
@@ -1358,7 +1382,7 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context, 
 						streamResult = &cliproxyexecutor.StreamResult{}
 					} else {
 						streamResult = retryStream
-						buffered, closed, bootstrapErr = readStreamBootstrap(attemptCtx, streamResult.Chunks)
+						buffered, closed, bootstrapErr = readStreamBootstrapWithCyberBuffer(attemptCtx, streamResult.Chunks, bufferClaudeCyberRefusal)
 						syncActiveAuth()
 						bootstrapErr = markUpstreamExecutionAttemptFromContext(attemptCtx, bootstrapErr)
 						if errCtx := execCtx.Err(); errCtx != nil {
@@ -1441,6 +1465,9 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context, 
 				result.RetryAfter = retryAfterFromError(bootstrapErr)
 				if isCredentialScopedError(bootstrapErr) {
 					result.CredentialScope = true
+				}
+				if !ephemeralResult && m.shouldFailoverClaudeCyberRefusal(execCtx, provider, auth, routeModel, execOpts, nil, bootstrapErr) {
+					result.ForceRebindAffinity = true
 				}
 				applyRequestScopedActionToResult(bootstrapErr, "", false, &result)
 				m.recordExecutionResult(execCtx, result, auth, ephemeralResult)

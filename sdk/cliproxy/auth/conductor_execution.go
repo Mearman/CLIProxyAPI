@@ -2234,6 +2234,10 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 					recordRequestCreditsEligibleAuth(ctx, auth.ID)
 				}
 				action, okAction := matchRequestScopedErrorAction(auth, errExec, m.requestScopedErrorConfig(execCtx))
+				cyberFailover := m.shouldFailoverClaudeCyberRefusal(execCtx, provider, auth, routeModel, opts, tried, errExec)
+				if cyberFailover {
+					result.ForceRebindAffinity = true
+				}
 				applyRequestScopedActionToResult(errExec, action, okAction, &result)
 				if shouldWrapRequestScopedContinueError(provider, errExec, action, okAction) {
 					errExec = wrapRequestScopedContinueError(errExec)
@@ -2265,6 +2269,10 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 					}
 					continue
 				}
+				if cyberFailover {
+					authErr = errExec
+					break
+				}
 				if isTerminalRequestStopErrorForProvider(provider, errExec) || isResponsesCompactRequestFaultError(execOpts, errExec) || (!isCredentialScopedError(errExec) && isRequestInvalidError(errExec)) {
 					return cliproxyexecutor.Response{}, errExec
 				}
@@ -2292,6 +2300,15 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 				if isRequestScopedStop(action, okAction) {
 					return cliproxyexecutor.Response{}, wrapRequestStopError(authErr)
 				}
+				lastErr = keepPreferredCandidateError(lastErr, authErr)
+				if homeMode {
+					homeAuthCount++
+				}
+				continue
+			}
+			if m.shouldFailoverClaudeCyberRefusal(execCtx, provider, auth, routeModel, opts, tried, authErr) {
+				m.excludeNonClaudeCVPAuths(tried, time.Now())
+				entry.Infof("claude cyber refusal on non-CVP auth %s; failing over to active CVP-entitled credential for model %s", auth.ID, routeModel)
 				lastErr = keepPreferredCandidateError(lastErr, authErr)
 				if homeMode {
 					homeAuthCount++
@@ -3169,6 +3186,12 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 				continue
 			}
 			syncPreferredUpstreamError(&upstreamErr, errStream)
+			if selection == nil && m.shouldFailoverClaudeCyberRefusal(execCtx, provider, auth, routeModel, opts, tried, errStream) {
+				m.excludeNonClaudeCVPAuths(tried, time.Now())
+				entry.Infof("claude cyber refusal on non-CVP auth %s; failing over to active CVP-entitled credential for model %s", auth.ID, routeModel)
+				lastErr = keepPreferredCandidateError(lastErr, errStream)
+				continue
+			}
 			if isTerminalRequestStopErrorForProvider(provider, errStream) || isTOSViolationErrorForProvider(provider, errStream) || (!IsRequestScopedContinueError(errStream) && ((!isCredentialScopedError(errStream) && isRequestInvalidError(errStream)) || cliproxyexecutor.IsUpstreamWebsocketTurnError(errStream))) {
 				// Only redispatch needs a release acknowledgement. Preserve the final
 				// response even when Home cannot acknowledge the released admission.

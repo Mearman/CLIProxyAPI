@@ -247,8 +247,13 @@ func isGeminiFilterBlockText(text string) bool {
 // message object or a streaming message_delta event) and returns the refusal explanation
 // when stop_details indicates a policy/cyber refusal block.
 func ClaudePolicyRefusalMessage(payload []byte) (string, bool) {
+	msg, _, blocked := claudePolicyRefusalDetails(payload)
+	return msg, blocked
+}
+
+func claudePolicyRefusalDetails(payload []byte) (string, string, bool) {
 	if len(payload) == 0 || !bytes.Contains(payload, []byte("stop_details")) || !ojson.ValidBytes(payload) {
-		return "", false
+		return "", "", false
 	}
 	for _, prefix := range []string{"delta", ""} {
 		stopReasonPath := "stop_reason"
@@ -268,20 +273,58 @@ func ClaudePolicyRefusalMessage(payload []byte) (string, bool) {
 		if stopReason == "refusal" || detailsType == "refusal" || isClaudeRefusalCategory(category) {
 			if explanation != "" {
 				if category != "" {
-					return "claude refusal (" + category + "): " + explanation, true
+					return "claude refusal (" + category + "): " + explanation, category, true
 				}
-				return "claude refusal: " + explanation, true
+				return "claude refusal: " + explanation, category, true
 			}
 			if category != "" {
-				return "claude refusal (" + category + ")", true
+				return "claude refusal (" + category + ")", category, true
 			}
 			if raw := strings.TrimSpace(string(details.Raw)); raw != "" {
-				return "claude refusal: " + raw, true
+				return "claude refusal: " + raw, category, true
 			}
-			return "claude refusal", true
+			return "claude refusal", category, true
 		}
 	}
-	return "", false
+	return "", "", false
+}
+
+// IsClaudeCyberRefusalError reports whether err represents a Claude cyber policy
+// refusal (category == "cyber") that may succeed on a CVP-entitled credential.
+func IsClaudeCyberRefusalError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isClaudeCyberRefusalText(err.Error()) {
+		return true
+	}
+	if _, category, ok := claudePolicyRefusalDetails([]byte(err.Error())); ok && category == "cyber" {
+		return true
+	}
+	type responseBodyProvider interface {
+		ResponseBody() []byte
+	}
+	var responseBody responseBodyProvider
+	if errors.As(err, &responseBody) && responseBody != nil && len(responseBody.ResponseBody()) > 0 {
+		if _, category, ok := claudePolicyRefusalDetails(responseBody.ResponseBody()); ok && category == "cyber" {
+			return true
+		}
+		if isClaudeCyberRefusalText(string(responseBody.ResponseBody())) {
+			return true
+		}
+	}
+	return false
+}
+
+func isClaudeCyberRefusalText(text string) bool {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	if lower == "claude refusal (cyber)" ||
+		strings.HasPrefix(lower, "claude refusal (cyber):") ||
+		strings.HasPrefix(lower, "claude refusal (cyber) ") {
+		return true
+	}
+	return strings.Contains(lower, "triggered restrictions on violative cyber content") &&
+		strings.Contains(lower, "anthropic's usage policy")
 }
 
 // IsClaudePolicyRefusalError reports whether err represents a Claude policy/cyber refusal block.

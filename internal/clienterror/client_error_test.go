@@ -148,6 +148,35 @@ func TestClaudePolicyRefusalMessage(t *testing.T) {
 	}
 }
 
+func TestIsClaudeCyberRefusalError(t *testing.T) {
+	positives := []error{
+		errors.New("claude refusal (cyber): Cyber safeguards flagged this message."),
+		errors.New("claude refusal (cyber)"),
+		errors.New(`{"type":"message_delta","delta":{"stop_reason":"refusal","stop_details":{"type":"refusal","category":"cyber","explanation":"blocked"}}}`),
+		errors.New("This request triggered restrictions on violative cyber content and was blocked under Anthropic's Usage Policy."),
+	}
+	for _, err := range positives {
+		if !IsClaudeCyberRefusalError(err) {
+			t.Errorf("IsClaudeCyberRefusalError(%q) = false, want true", err)
+		}
+	}
+	negatives := []error{
+		nil,
+		errors.New("claude refusal (bio): blocked"),
+		errors.New("claude refusal (reasoning_extraction): Request declined."),
+		errors.New("claude refusal (frontier_llm): blocked"),
+		errors.New("claude refusal (general_harms): blocked"),
+		errors.New("claude refusal: {\"type\":\"refusal\"}"),
+		errors.New(`{"type":"message_delta","delta":{"stop_reason":"refusal","stop_details":{"type":"refusal","category":"bio"}}}`),
+		errors.New(`{"error":{"type":"invalid_request_error","message":"bad field"}}`),
+	}
+	for _, err := range negatives {
+		if IsClaudeCyberRefusalError(err) {
+			t.Errorf("IsClaudeCyberRefusalError(%v) = true, want false", err)
+		}
+	}
+}
+
 type statusAndUnwrapError struct {
 	status int
 	body   string
