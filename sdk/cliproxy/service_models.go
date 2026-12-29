@@ -339,11 +339,11 @@ func (s *Service) registerModelsForAuthWithConfigAndCache(ctx context.Context, c
 				}
 				if len(ms) > 0 {
 					ms = s.appendPluginModels(providerKey, ms, nil)
-					published = s.registerResolvedModelsForAuthFenced(a, fence, providerKey, applyModelPrefixes(ms, a.Prefix, cfg.ForceModelPrefix))
+					published = s.registerResolvedModelsForAuthFenced(a, fence, providerKey, applyModelPrefixes(ms, a.Prefix, forcePrefixFor(cfg, a.Prefix)))
 				} else {
 					ms = s.appendPluginModels(providerKey, nil, nil)
 					if len(ms) > 0 {
-						published = s.registerResolvedModelsForAuthFenced(a, fence, providerKey, applyModelPrefixes(ms, a.Prefix, cfg.ForceModelPrefix))
+						published = s.registerResolvedModelsForAuthFenced(a, fence, providerKey, applyModelPrefixes(ms, a.Prefix, forcePrefixFor(cfg, a.Prefix)))
 					} else {
 						published = s.unregisterModelsForAuthFenced(a, fence)
 					}
@@ -371,11 +371,11 @@ func (s *Service) registerModelsForAuthWithConfigAndCache(ctx context.Context, c
 					}
 					if len(ms) > 0 {
 						ms = s.appendPluginModels(providerKey, ms, nil)
-						published = s.registerResolvedModelsForAuthFenced(a, fence, providerKey, applyModelPrefixes(ms, a.Prefix, cfg.ForceModelPrefix))
+						published = s.registerResolvedModelsForAuthFenced(a, fence, providerKey, applyModelPrefixes(ms, a.Prefix, forcePrefixFor(cfg, a.Prefix)))
 					} else {
 						ms = s.appendPluginModels(providerKey, nil, nil)
 						if len(ms) > 0 {
-							published = s.registerResolvedModelsForAuthFenced(a, fence, providerKey, applyModelPrefixes(ms, a.Prefix, cfg.ForceModelPrefix))
+							published = s.registerResolvedModelsForAuthFenced(a, fence, providerKey, applyModelPrefixes(ms, a.Prefix, forcePrefixFor(cfg, a.Prefix)))
 						} else {
 							published = s.unregisterModelsForAuthFenced(a, fence)
 						}
@@ -391,7 +391,7 @@ func (s *Service) registerModelsForAuthWithConfigAndCache(ctx context.Context, c
 			if isCompatAuth {
 				models = s.appendPluginModels(providerKey, nil, nil)
 				if len(models) > 0 {
-					published = s.registerResolvedModelsForAuthFenced(a, fence, providerKey, applyModelPrefixes(models, a.Prefix, cfg.ForceModelPrefix))
+					published = s.registerResolvedModelsForAuthFenced(a, fence, providerKey, applyModelPrefixes(models, a.Prefix, forcePrefixFor(cfg, a.Prefix)))
 				} else {
 					// No matching provider found or models removed entirely; drop any prior registration.
 					published = s.unregisterModelsForAuthFenced(a, fence)
@@ -421,7 +421,7 @@ func (s *Service) registerModelsForAuthWithConfigAndCache(ctx context.Context, c
 	models = appendDistinctModels(models, applyExcludedModels(staticModels, excluded))
 	if len(models) > 0 {
 		models = applyOAuthSettingsForAuth(cfg, provider, authKind, models)
-		published = s.registerResolvedModelsForAuthFenced(a, fence, key, applyModelPrefixes(models, a.Prefix, cfg != nil && cfg.ForceModelPrefix))
+		published = s.registerResolvedModelsForAuthFenced(a, fence, key, applyModelPrefixes(models, a.Prefix, forcePrefixFor(cfg, a.Prefix)))
 		if strings.EqualFold(strings.TrimSpace(a.Provider), "antigravity") {
 			s.asyncProbeAntigravityCapabilities(ctx, a, key)
 		}
@@ -708,6 +708,10 @@ func cloneModelInfoForCatalogRoute(model *ModelInfo) ModelInfo {
 		clone.NativeCapabilities = &capabilities
 	}
 	return clone
+}
+
+func forcePrefixFor(cfg *config.Config, prefix string) bool {
+	return cfg != nil && cfg.ForceModelPrefix && !cfg.Routing.Reserves[prefix].BorrowPolicy.Enabled
 }
 
 func applyModelPrefixes(models []*ModelInfo, prefix string, forceModelPrefix bool) []*ModelInfo {

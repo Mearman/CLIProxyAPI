@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/quota"
 	"math"
 	"sort"
 	"strconv"
@@ -39,6 +40,11 @@ type weightedReservation struct {
 // pickWithAffinityReservation normalizes weighted candidates and defers accounting
 // until the local binding completes. Other fallback selectors keep their behavior.
 func (s *SessionAffinitySelector) pickWithAffinityReservation(ctx context.Context, provider, model string, opts cliproxyexecutor.Options, auths []*Auth, bound *Auth, reservation **weightedReservation) (*Auth, error) {
+	if bound == nil && ctx != nil && len(auths) > 1 && pinnedAuthIDFromMetadata(opts.Metadata) == "" {
+		if h, ok := ctx.Value(trendKey{}).(*quota.History); ok {
+			auths = rankedPool(h, auths, model, time.Now())
+		}
+	}
 	weighted, ok := s.fallback.(*WeightedRoundRobinSelector)
 	if !ok {
 		if bound != nil {

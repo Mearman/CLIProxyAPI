@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/quota"
 	"math"
 	"net/http"
 	"sync"
@@ -248,6 +249,7 @@ type resultPolicyHolder struct {
 
 // Manager orchestrates auth lifecycle, selection, execution, and persistence.
 type Manager struct {
+	History                   quota.History
 	lazyAntigravityCatalog    func(context.Context, string)
 	inFlightTracker           *inFlightTracker
 	store                     Store

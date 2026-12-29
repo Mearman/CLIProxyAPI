@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/quota"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 	"io"
 	"maps"
 	"net"
@@ -2471,6 +2473,11 @@ func (m *Manager) markResult(ctx context.Context, result Result) bool {
 		wasTOSSkippedBefore = m.shouldSkipAntigravityTOSRefresh(auth)
 		policy := CredentialResultPolicy{DisableCooling: m.cooldownDisabledForAuth(auth), DevinModelLevelCooling: m.devinModelLevelCoolingEnabled(), TransientErrorCooldownSeconds: int(transientErrorCooldownSeconds.Load())}
 		effect := applyCredentialResult(ctx, auth, result, modelKey, now, responseHeaders, policy, rejectsToken, m.currentExecutionSeq)
+		if auth.Quota.ObservedAt.Equal(now) && len(auth.Quota.Signals) > 0 {
+			workload := usage.WorkloadFromContext(ctx)
+			plan, _ := auth.Metadata["plan_type"].(string)
+			m.History.Add(now, true, quota.Passive(quota.Sample{Account: auth.ID, Provider: auth.Provider, Observed: now, Repo: workload.Repo, Project: workload.Project, Plan: plan}, auth.Quota.Signals)...)
+		}
 		scheduleUnauthorizedRefresh, terminalAntigravityGrant = effect.scheduleUnauthorizedRefresh, effect.terminalAntigravityGrant
 		releasedCredentialQuota, appliedVerification = effect.releasedCredentialQuota, effect.appliedVerification
 		recheckRefresh = effect.recheckRefresh

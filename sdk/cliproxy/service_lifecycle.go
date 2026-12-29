@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/sharedstate"
 	"os"
 	"time"
 
@@ -104,6 +105,10 @@ func (s *Service) Run(ctx context.Context) error {
 		})
 		interval := 15 * time.Minute
 		s.coreManager.StartAutoRefresh(ctx, interval)
+		if cfg.Routing.TrendAware || cfg.Routing.PollQuota || len(cfg.Routing.Reserves) > 0 {
+			remote, _ := sdkAuth.GetTokenStore().(sharedstate.Remote)
+			go sharedstate.RunWatermarks(ctx, s.coreManager, remote, cfg.AuthDir, cfg.Routing.PollQuota)
+		}
 		log.Infof("core auth auto-refresh started (interval=%s)", interval)
 		if notifier, ok := s.cooldownStateStore.(coreauth.CooldownStateChangeNotifier); ok && cfg != nil && cfg.SaveCooldownStatus {
 			go s.coreManager.RestoreCooldownStatesOnChange(ctx, notifier.Changes())

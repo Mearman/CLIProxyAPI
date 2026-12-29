@@ -144,6 +144,7 @@ type credentialPolicyContextKey struct{}
 
 type authSelectionEligibility struct {
 	deniesPrefix func(prefix string) bool
+	borrow       func(*Auth, string) bool
 	// providers, when not nil, are the only provider keys the client may use.
 	providers                 map[string]bool
 	decisions                 bool
@@ -247,7 +248,7 @@ func (e authSelectionEligibility) allows(auth *Auth, model string) bool {
 	if e.providers != nil && !e.providers[auth.Provider] {
 		return false
 	}
-	if e.deniesPrefix != nil && e.deniesPrefix(auth.Prefix) {
+	if e.deniesPrefix != nil && e.deniesPrefix(auth.Prefix) && (e.borrow == nil || !e.borrow(auth, model)) {
 		return false
 	}
 	return auth.allowsModelProtocol(model, e.decisions)
@@ -2902,6 +2903,7 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 		}
 		transientAuthIDs := m.transientlyUnavailableSessionAffinityAuthIDs(ctx, selector, affinitySnapshots, model, opts, now)
 		selectorCtx := withSessionRouter(m.withAccountGroupLookup(selectorContextForAvailableAuths(ctx, selector, model)), m.SessionRouter())
+		selectorCtx = m.withTrend(selectorCtx)
 		selectorCtx = withSessionAffinityTransientAuthIDs(selectorCtx, transientAuthIDs)
 		if sessionBindingAdvisor != nil {
 			selectorCtx = withSessionBindingAdvisor(selectorCtx, sessionBindingAdvisor)
@@ -3473,6 +3475,7 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 		}
 		transientAuthIDs := m.transientlyUnavailableSessionAffinityAuthIDs(ctx, selector, affinitySnapshots, model, opts, now)
 		selectorCtx := withSessionRouter(m.withAccountGroupLookup(selectorContextForAvailableAuths(ctx, selector, model)), m.SessionRouter())
+		selectorCtx = m.withTrend(selectorCtx)
 		selectorCtx = withSessionAffinityTransientAuthIDs(selectorCtx, transientAuthIDs)
 		if sessionBindingAdvisor != nil {
 			selectorCtx = withSessionBindingAdvisor(selectorCtx, sessionBindingAdvisor)

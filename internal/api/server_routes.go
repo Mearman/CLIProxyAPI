@@ -92,6 +92,14 @@ func (s *Server) setupRoutes() {
 	v1 := s.engine.Group("/v1")
 	v1.Use(AuthMiddleware(s.accessManager))
 	{
+		v1.GET("/quota", func(c *gin.Context) {
+			if c.GetString("userApiKey") == "" || s.handlers.AuthManager == nil {
+				c.AbortWithStatus(http.StatusUnauthorized)
+				return
+			}
+			c.Header("Cache-Control", "no-store")
+			c.JSON(http.StatusOK, s.handlers.AuthManager.Headroom(c.Request.Context(), time.Now()))
+		})
 		v1.GET("/models", s.unifiedModelsHandler(openaiHandlers, claudeCodeHandlers))
 		v1.GET("/models/*model", func(c *gin.Context) {
 			c.Set(handlers.ModelDetailIDContextKey, strings.TrimPrefix(c.Param("model"), "/"))

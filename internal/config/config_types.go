@@ -856,6 +856,9 @@ type QuotaExceeded struct {
 
 // RoutingConfig configures how credentials are selected for requests.
 type RoutingConfig struct {
+	TrendAware bool               `yaml:"trend-aware,omitempty" json:"trend-aware,omitempty"`
+	PollQuota  bool               `yaml:"poll-quota,omitempty" json:"poll-quota,omitempty"`
+	Reserves   map[string]Reserve `yaml:"reserves,omitempty" json:"-"`
 	// Strategy selects the credential selection strategy.
 	// Supported values: "round-robin" (default), "weighted-round-robin", "fill-first".
 	Strategy string `yaml:"strategy,omitempty" json:"strategy,omitempty"`

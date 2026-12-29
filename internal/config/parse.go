@@ -97,6 +97,9 @@ func validateStartupConfig(data []byte, optional bool) (*startupConfig, error) {
 		return nil, fmt.Errorf("parse config payload: %w", err)
 	}
 
+	if err := cfg.validateReserves(); err != nil {
+		return nil, err
+	}
 	if errValidate := validateTrustedProxies(cfg.TrustedProxies); errValidate != nil {
 		return nil, errValidate
 	}
