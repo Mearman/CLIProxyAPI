@@ -197,3 +197,36 @@ func TestAShorterQuotaAfterAResetReplacesTheVoidedDeadline(t *testing.T) {
 		}
 	}
 }
+
+func TestAClearedModelLeavesNoSummaryCoolingTheCredential(t *testing.T) {
+	remote := newFakeRemote()
+	limited := newInstance(t, t.TempDir(), "host-a", remote)
+	healthy := newInstance(t, t.TempDir(), "host-b", remote)
+	idle := newInstance(t, t.TempDir(), "host-c", remote)
+	limited.fail(clearTestModel, http.StatusTooManyRequests, time.Hour, "rate limit")
+	mustSync(t, limited.store)
+	healthy.manager.MarkResult(context.Background(), cliproxyauth.Result{
+		AuthID: clearTestAuth, Provider: "claude", Model: clearTestModel, Success: true, StartedAt: time.Now(),
+	})
+	settle(t, limited, healthy, idle)
+	wantCooled(t, false, limited, healthy, idle)
+}
+
+func TestAShorterQuotaReplacesAVoidedWrapOverAModelsOwnCooldown(t *testing.T) {
+	remote := newFakeRemote()
+	first := newInstance(t, t.TempDir(), "host-a", remote)
+	stale := newInstance(t, t.TempDir(), "host-b", remote)
+	first.fail("claude-own-model", http.StatusNotFound, time.Minute, "model not found")
+	first.fail(clearTestModel, http.StatusInternalServerError, time.Minute, "upstream error")
+	first.exhaust()
+	settle(t, first, stale)
+	reset(t, first)
+	first.fail(clearTestModel, http.StatusTooManyRequests, time.Hour, "rate limit")
+	settle(t, first, stale)
+	for n, i := range []instance{first, stale} {
+		auth, _ := i.manager.GetByID(clearTestAuth)
+		if state := auth.ModelStates[clearTestModel]; state != nil && time.Until(state.NextRetryAfter) > 24*time.Hour {
+			t.Errorf("instance %d still holds the voided deadline on the model", n)
+		}
+	}
+}

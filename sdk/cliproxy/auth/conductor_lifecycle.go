@@ -773,6 +773,12 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
 			cooldownStateChanged = true
 			// A peer still holding the cooldown would otherwise hand it back.
 			m.noteQuotaClearLocked(auth.ID, "", quotaClear{credential: now})
+			for key, state := range existing.ModelStates {
+				released := auth.ModelStates[key]
+				if state != nil && state.Quota.Exceeded && (released == nil || !released.Quota.Exceeded) {
+					m.noteQuotaClearLocked(auth.ID, key, quotaClear{all: now})
+				}
+			}
 		} else if existing.Quota.Exceeded && existing.Quota.Reason == "credential_quota" && existing.Quota.NextRecoverAt.After(now) {
 			auth.Unavailable = existing.Unavailable
 			if clearedAuthGrantRetry {

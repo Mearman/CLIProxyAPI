@@ -22,13 +22,15 @@ type quotaClear struct {
 	all time.Time
 	// credential voids only the account-wide credential_quota layer.
 	credential time.Time
+	// operator is an explicit reset, the only clear that also lifts force cooldowns.
+	operator time.Time
 	// recorded is when this instance first held the times above; it dates the stored record.
 	recorded time.Time
 }
 
 func (c quotaClear) merge(other quotaClear) quotaClear {
-	merged := quotaClear{all: laterTime(c.all, other.all), credential: laterTime(c.credential, other.credential), recorded: c.recorded}
-	if !merged.all.Equal(c.all) || !merged.credential.Equal(c.credential) {
+	merged := quotaClear{all: laterTime(c.all, other.all), credential: laterTime(c.credential, other.credential), operator: laterTime(c.operator, other.operator), recorded: c.recorded}
+	if !merged.all.Equal(c.all) || !merged.credential.Equal(c.credential) || !merged.operator.Equal(c.operator) {
 		merged.recorded = laterTime(c.recorded, other.recorded)
 	}
 	return merged
@@ -37,11 +39,11 @@ func (c quotaClear) merge(other quotaClear) quotaClear {
 func collectQuotaClears(records []CooldownStateRecord) map[quotaClearKey]quotaClear {
 	clears := map[quotaClearKey]quotaClear{}
 	for _, record := range records {
-		if record.QuotaClearedAt.IsZero() && record.CredentialQuotaClearedAt.IsZero() {
+		if record.QuotaClearedAt.IsZero() && record.CredentialQuotaClearedAt.IsZero() && record.QuotaResetByOperatorAt.IsZero() {
 			continue
 		}
 		key := quotaClearKey{strings.TrimSpace(record.AuthID), strings.TrimSpace(record.Model)}
-		clears[key] = clears[key].merge(quotaClear{all: record.QuotaClearedAt, credential: record.CredentialQuotaClearedAt, recorded: record.UpdatedAt})
+		clears[key] = clears[key].merge(quotaClear{all: record.QuotaClearedAt, credential: record.CredentialQuotaClearedAt, operator: record.QuotaResetByOperatorAt, recorded: record.UpdatedAt})
 	}
 	return clears
 }
@@ -51,43 +53,70 @@ func quotaSuperseded(quota QuotaState, clearedAt time.Time) bool {
 	return quota.Exceeded && !clearedAt.IsZero() && !quota.ExceededAt.After(clearedAt)
 }
 
-// quotaOnlyRecord reports whether nothing but quota keeps record cooling.
-func quotaOnlyRecord(record CooldownStateRecord) bool {
-	return record.Quota.Exceeded && record.NonQuota == nil && record.IndependentState == nil &&
-		record.ForceCooldownUntil.IsZero() && record.CredQuotaForceCooldownUntil.IsZero() && record.QuotaForceCooldownUntil.IsZero() &&
-		record.NonQuotaCooldownUntil.IsZero() && record.NonAuthCredentialRetryAfter.IsZero() && record.AuthCredentialRebindUntil.IsZero()
-}
-
-func recordSuperseded(record CooldownStateRecord, clears map[quotaClearKey]quotaClear) bool {
-	if !quotaOnlyRecord(record) {
-		return false
-	}
+// voidQuota removes from record the quota layer that the clears supersede, keeping every other layer and its deadline. A record with nothing left comes back with no retry deadline.
+func voidQuota(record CooldownStateRecord, clears map[quotaClearKey]quotaClear) CooldownStateRecord {
 	authID := strings.TrimSpace(record.AuthID)
 	account := clears[quotaClearKey{authID: authID}]
-	clearedAt := laterTime(account.all, clears[quotaClearKey{authID, strings.TrimSpace(record.Model)}].all)
-	if strings.TrimSpace(record.Quota.Reason) == "credential_quota" {
+	own := clears[quotaClearKey{authID, strings.TrimSpace(record.Model)}]
+	clearedAt := laterTime(account.all, own.all)
+	wrapped := strings.TrimSpace(record.Quota.Reason) == "credential_quota"
+	if wrapped {
 		clearedAt = laterTime(clearedAt, account.credential)
 	}
-	return quotaSuperseded(record.Quota, clearedAt)
-}
-
-// stripSupersededQuota removes a voided quota layer from a record that has other layers, so its old deadline cannot outrank a newer quota report. Wrapped records keep their shape for the restore path.
-func stripSupersededQuota(record CooldownStateRecord, clears map[quotaClearKey]quotaClear) CooldownStateRecord {
-	if record.IndependentState != nil || record.CredentialQuotaPropagated || strings.TrimSpace(record.Quota.Reason) == "credential_quota" {
-		return record
-	}
-	authID := strings.TrimSpace(record.AuthID)
-	clearedAt := laterTime(clears[quotaClearKey{authID: authID}].all, clears[quotaClearKey{authID, strings.TrimSpace(record.Model)}].all)
 	if !quotaSuperseded(record.Quota, clearedAt) {
 		return record
 	}
-	record.Quota = QuotaState{}
-	record.QuotaForceCooldownUntil = time.Time{}
+	operator := quotaSuperseded(record.Quota, laterTime(account.operator, own.operator))
+	if !operator && (!record.QuotaForceCooldownUntil.IsZero() || !record.CredQuotaForceCooldownUntil.IsZero()) {
+		return record
+	}
+	if layer := record.IndependentState; wrapped && layer != nil {
+		// The account wrap is void: the model's own layer is what remains, judged by the model's clears.
+		record.Quota, record.LastError = layer.Quota, layer.LastError
+		record.NextRetryAfter, record.UpdatedAt, record.ModelExecutedAt = layer.NextRetryAfter, layer.UpdatedAt, layer.UpdatedAt
+		record.ForceCooldownUntil, record.QuotaForceCooldownUntil = record.IndependentForceCooldownUntil, record.IndependentQuotaForceCooldownUntil
+		record.NonQuotaCooldownUntil, record.NonCapacityCooldownUntil = record.IndependentNonQuotaCooldownUntil, record.IndependentNonCapacityCooldownUntil
+		record.NonAuthNonQuotaCooldownUntil, record.NonAuthNonCapacityCooldownUntil = record.IndependentNonAuthNonQuotaCooldownUntil, record.IndependentNonAuthNonCapacityCooldownUntil
+		record.CooldownSignals = record.IndependentCooldownSignals
+		record.CredQuotaForceCooldownUntil, record.IndependentState, record.CredentialQuotaPropagated = time.Time{}, nil, false
+		return voidQuota(record, clears)
+	}
+	if record.NonQuota != nil {
+		record.ForceCooldownUntil = record.NonQuota.ForceUntil
+	} else if record.ForceCooldownUntil.Equal(record.QuotaForceCooldownUntil) {
+		record.ForceCooldownUntil = time.Time{}
+	}
+	record.Quota, record.CredentialQuotaPropagated, record.IndependentState = QuotaState{}, false, nil
+	record.QuotaForceCooldownUntil, record.CredQuotaForceCooldownUntil = time.Time{}, time.Time{}
+	if isQuotaCooldownResultError(record.LastError) {
+		record.LastError, record.Reason = nil, ""
+	}
 	record.NextRetryAfter = time.Time{}
-	for _, until := range []time.Time{record.ForceCooldownUntil, record.NonQuotaCooldownUntil, record.NonAuthCredentialRetryAfter, record.AuthCredentialRebindUntil} {
+	for _, until := range []time.Time{record.ForceCooldownUntil, record.NonQuotaCooldownUntil, record.CredentialRetryAfter, record.NonAuthCredentialRetryAfter, record.AuthCredentialRebindUntil} {
 		record.NextRetryAfter = laterTime(record.NextRetryAfter, until)
 	}
 	return record
+}
+
+// summaryRecords reports which records only summarise model records: a model-less quota record sharing its deadline with one. Restoring a summary would cool the whole credential after its model was cleared.
+func summaryRecords(records []CooldownStateRecord) map[int]bool {
+	type deadline struct {
+		authID string
+		at     int64
+	}
+	models := map[deadline]bool{}
+	for _, record := range records {
+		if strings.TrimSpace(record.Model) != "" {
+			models[deadline{strings.TrimSpace(record.AuthID), record.NextRetryAfter.UnixNano()}] = true
+		}
+	}
+	summaries := map[int]bool{}
+	for i, record := range records {
+		if strings.TrimSpace(record.Model) == "" && record.Quota.Reason == "quota" && models[deadline{strings.TrimSpace(record.AuthID), record.NextRetryAfter.UnixNano()}] {
+			summaries[i] = true
+		}
+	}
+	return summaries
 }
 
 // attachQuotaClears writes each clear onto the record with the same credential and model, adding a record without a cooldown where there is none, so stores keyed by credential and model never hold two entries for one key.
@@ -99,7 +128,7 @@ func attachQuotaClears(records []CooldownStateRecord, clears map[quotaClearKey]q
 	for i := range records {
 		key := quotaClearKey{strings.TrimSpace(records[i].AuthID), strings.TrimSpace(records[i].Model)}
 		if clear, ok := pending[key]; ok {
-			records[i].QuotaClearedAt, records[i].CredentialQuotaClearedAt = clear.all, clear.credential
+			records[i].QuotaClearedAt, records[i].CredentialQuotaClearedAt, records[i].QuotaResetByOperatorAt = clear.all, clear.credential, clear.operator
 			delete(pending, key)
 		}
 	}
@@ -107,7 +136,7 @@ func attachQuotaClears(records []CooldownStateRecord, clears map[quotaClearKey]q
 		records = append(records, CooldownStateRecord{
 			AuthID: key.authID, Model: key.model, Status: "cleared",
 			UpdatedAt:      laterTime(clear.recorded, laterTime(clear.all, clear.credential)),
-			QuotaClearedAt: clear.all, CredentialQuotaClearedAt: clear.credential,
+			QuotaClearedAt: clear.all, CredentialQuotaClearedAt: clear.credential, QuotaResetByOperatorAt: clear.operator,
 		})
 	}
 	return records
@@ -117,15 +146,16 @@ func attachQuotaClears(records []CooldownStateRecord, clears map[quotaClearKey]q
 func MergeCooldownStateRecords(records []CooldownStateRecord, now time.Time) []CooldownStateRecord {
 	clears := collectQuotaClears(records)
 	merged := map[quotaClearKey]CooldownStateRecord{}
-	for _, record := range records {
+	summaries := summaryRecords(records)
+	for i, record := range records {
 		key := quotaClearKey{strings.TrimSpace(record.AuthID), strings.TrimSpace(record.Model)}
-		if key.authID == "" || recordSuperseded(record, clears) {
+		if key.authID == "" || summaries[i] {
 			continue
 		}
-		if record = stripSupersededQuota(record, clears); !record.NextRetryAfter.After(now) {
+		if record = voidQuota(record, clears); !record.NextRetryAfter.After(now) {
 			continue
 		}
-		record.QuotaClearedAt, record.CredentialQuotaClearedAt = time.Time{}, time.Time{}
+		record.QuotaClearedAt, record.CredentialQuotaClearedAt, record.QuotaResetByOperatorAt = time.Time{}, time.Time{}, time.Time{}
 		current, seen := merged[key]
 		if !seen || record.NextRetryAfter.After(current.NextRetryAfter) ||
 			(record.NextRetryAfter.Equal(current.NextRetryAfter) && record.UpdatedAt.After(current.UpdatedAt)) {
@@ -152,8 +182,8 @@ func applyQuotaClear(auth *Auth, model string, clear quotaClear, now time.Time) 
 		return false
 	}
 	changed := false
-	// Only an operator reset (all) lifts a force cooldown.
-	if clear.all.IsZero() && (effectiveCredQuotaForceUntil(auth).After(now) || auth.quotaForceCooldownUntil.After(now)) {
+	// Only an operator reset lifts a force cooldown.
+	if (effectiveCredQuotaForceUntil(auth).After(now) || auth.quotaForceCooldownUntil.After(now)) && !quotaSuperseded(auth.Quota, clear.operator) {
 		return false
 	}
 	if model == "" && auth.Quota.Reason == "credential_quota" && quotaSuperseded(auth.Quota, laterTime(clear.all, clear.credential)) {
@@ -182,7 +212,7 @@ func applyQuotaClear(auth *Auth, model string, clear quotaClear, now time.Time) 
 		if auth.Quota.Reason == "credential_quota" && (state.credentialQuotaPropagated || state.Quota.Reason == "credential_quota") {
 			own = state.credentialQuotaShadow
 		}
-		if own != nil && quotaSuperseded(own.Quota, clear.all) {
+		if own != nil && quotaSuperseded(own.Quota, clear.all) && (!own.quotaForceCooldownUntil.After(now) || quotaSuperseded(own.Quota, clear.operator)) {
 			stale = append(stale, key)
 		}
 	}

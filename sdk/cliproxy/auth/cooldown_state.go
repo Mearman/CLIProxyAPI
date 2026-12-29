@@ -43,6 +43,8 @@ type CooldownStateRecord struct {
 	QuotaClearedAt time.Time `json:"quota_cleared_at,omitzero"`
 	// CredentialQuotaClearedAt does the same for the account-wide credential_quota cooldown alone.
 	CredentialQuotaClearedAt time.Time `json:"credential_quota_cleared_at,omitzero"`
+	// QuotaResetByOperatorAt is an explicit reset, which unlike the automatic clears also lifts force cooldowns.
+	QuotaResetByOperatorAt time.Time `json:"quota_reset_by_operator_at,omitzero"`
 	// CredentialQuotaPropagated preserves wrap provenance for models that
 	// carry no independent layer (e.g. the reporting model itself).
 	CredentialQuotaPropagated bool `json:"credential_quota_propagated,omitempty"`

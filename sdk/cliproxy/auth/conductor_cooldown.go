@@ -1893,7 +1893,7 @@ func (m *Manager) ResetQuota(ctx context.Context, authID string) (*Auth, []strin
 	clearedAt := laterTime(now, latestQuotaReport(auth))
 	ResetCredentialQuota(auth, nil, now)
 	// Recorded even when nothing cooled here: another instance may still hold the cooldown.
-	m.noteQuotaClearLocked(auth.ID, "", quotaClear{all: clearedAt})
+	m.noteQuotaClearLocked(auth.ID, "", quotaClear{all: clearedAt, operator: clearedAt})
 	// The management callback lists the models reconciled by the account reset,
 	// including siblings that only carried the propagated account quota.
 	for key := range auth.ModelStates {
@@ -2055,6 +2055,7 @@ func cooldownStateRecordEqual(a, b CooldownStateRecord) bool {
 		!a.UpdatedAt.Equal(b.UpdatedAt) ||
 		!a.QuotaClearedAt.Equal(b.QuotaClearedAt) ||
 		!a.CredentialQuotaClearedAt.Equal(b.CredentialQuotaClearedAt) ||
+		!a.QuotaResetByOperatorAt.Equal(b.QuotaResetByOperatorAt) ||
 		!cooldownQuotaEqual(a.Quota, b.Quota) {
 		return false
 	}
