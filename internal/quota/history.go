@@ -110,7 +110,7 @@ func forecast(a []Sample, now time.Time) Window {
 	var day, weekly, season, current rate
 	for i := len(a) - 1; i > 0; i-- {
 		x, y := a[i-1], a[i]
-		if now.Sub(y.Observed) > week {
+		if now.Sub(x.Observed) > week {
 			break
 		}
 		if !x.Reset.Equal(y.Reset) || y.Used < x.Used {
@@ -146,7 +146,7 @@ func (h *History) Windows(account, model string, now time.Time) []Window {
 			continue
 		}
 		last := a[len(a)-1]
-		if now.Sub(last.Observed) > FreshFor || !last.Reset.After(now) {
+		if last.Observed.After(now) || now.Sub(last.Observed) > FreshFor || !last.Reset.After(now) {
 			continue
 		}
 		windows = append(windows, forecast(a, now))

@@ -8,7 +8,7 @@ import (
 )
 
 func TestActivityWorkloads(t *testing.T) {
-	tally := newTally()
+	tally := newTally(time.Now())
 	record := usagesync.FromUsage(usage.Record{SessionID: "s", AuthID: "a", Repo: "org/repo", Project: "project", AttributionSource: "header"})
 	if record.SessionID != "s" || record.AttributionSource != "header" {
 		t.Fatal(record)

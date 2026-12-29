@@ -8,6 +8,7 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/quota"
+	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 )
 
@@ -45,13 +46,28 @@ func TestBorrowBoundaries(t *testing.T) {
 func TestTrendSelectionHonoursBindings(t *testing.T) {
 	now := time.Now()
 	var h quota.History
-	for account, used := range map[string]float64{"a": 80, "b": 20} {
-		h.Add(now, true, quota.Sample{Account: account, Observed: now, Reset: now.Add(time.Hour), Kind: "session", Used: used})
+	observe := func(at time.Time, a, b float64) {
+		for account, used := range map[string]float64{"a": a, "b": b} {
+			for _, kind := range []string{"weekly", "session"} {
+				h.Add(at, true, quota.Sample{Account: account, Observed: at, Reset: now.Add(time.Hour), Kind: kind, Used: used})
+			}
+		}
 	}
+	observe(now.Add(-time.Minute), 80, 20)
 	auths := []*Auth{{ID: "a"}, {ID: "b"}}
-	if best := rankedPool(&h, auths, "model", now); len(best) != 1 || best[0].ID != "b" {
-		t.Fatal(best)
+	selector := NewSessionAffinitySelector(&RoundRobinSelector{})
+	ctx := context.WithValue(context.Background(), trendKey{}, &h)
+	pick := func(suffix, want string) {
+		payload := []byte(fmt.Sprintf(`{"metadata":{"user_id":"user_xxx_account__session_ac980658-63bd-4fb3-97ba-8da64cb1e34%s"}}`, suffix))
+		got, err := selector.Pick(ctx, "claude", "model", cliproxyexecutor.Options{OriginalRequest: payload}, auths)
+		if err != nil || got == nil || got.ID != want {
+			t.Fatalf("session %s: got %v, %v, want %s", suffix, got, err, want)
+		}
 	}
+	pick("4", "b")
+	observe(now, 80, 95)
+	pick("4", "b")
+	pick("5", "a")
 }
 
 func TestBorrowConfigRequiresOneOwner(t *testing.T) {

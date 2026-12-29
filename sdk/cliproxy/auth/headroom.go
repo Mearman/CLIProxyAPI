@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"crypto/subtle"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -27,13 +28,14 @@ type QuotaAccount struct {
 
 // QuotaResponse is a read-only v1 account snapshot.
 type QuotaResponse struct {
-	Version  int            `json:"version"`
-	Accounts []QuotaAccount `json:"accounts"`
+	PoolRemaining map[string]float64 `json:"poolRemainingPercentPoints"`
+	Version       int                `json:"version"`
+	Accounts      []QuotaAccount     `json:"accounts"`
 }
 
 // Headroom returns the caller's visible accounts with fresh evidence only.
 func (m *Manager) Headroom(ctx context.Context, now time.Time) QuotaResponse {
-	result := QuotaResponse{Version: 1, Accounts: []QuotaAccount{}}
+	result := QuotaResponse{PoolRemaining: map[string]float64{}, Version: 1, Accounts: []QuotaAccount{}}
 	cfg, _ := m.runtimeConfig.Load().(*config.Config)
 	providers, restricted := m.clientProviderKeys(ctx)
 	for _, a := range m.List() {
@@ -53,6 +55,13 @@ func (m *Manager) Headroom(ctx context.Context, now time.Time) QuotaResponse {
 		}
 		if !m.prefixDenied(ctx, a.Prefix) || item.BorrowEligible {
 			result.Accounts = append(result.Accounts, item)
+			if a.Prefix == "" || item.BorrowEligible {
+				for _, w := range windows {
+					if w.Scope == "" {
+						result.PoolRemaining[a.Provider+"/"+w.Kind] += w.Remaining
+					}
+				}
+			}
 		}
 	}
 	slices.SortFunc(result.Accounts, func(a, b QuotaAccount) int { return strings.Compare(a.ID, b.ID) })
@@ -63,13 +72,7 @@ func canBorrow(ctx context.Context, p config.BorrowPolicy, windows []quota.Windo
 	if !p.Enabled || p.Owner != "proxy" {
 		return false
 	}
-	key := usage.APIKeyFromContext(ctx)
-	project := ""
-	for client, name := range p.ClientProjects {
-		if len(key) > 0 && subtle.ConstantTimeCompare([]byte(client), []byte(key)) == 1 {
-			project = name
-		}
-	}
+	project := clientProject(ctx, p)
 	if project == "" || !slices.Contains(p.Projects, project) {
 		return false
 	}
@@ -94,6 +97,17 @@ func canBorrow(ctx context.Context, p config.BorrowPolicy, windows []quota.Windo
 	return short && weekly
 }
 
+func clientProject(ctx context.Context, p config.BorrowPolicy) string {
+	key := usage.APIKeyFromContext(ctx)
+	project := ""
+	for client, name := range p.ClientProjects {
+		if len(key) > 0 && subtle.ConstantTimeCompare([]byte(client), []byte(key)) == 1 {
+			project = name
+		}
+	}
+	return project
+}
+
 type trendKey struct{}
 
 func (m *Manager) withTrend(ctx context.Context) context.Context {
@@ -109,7 +123,7 @@ func rankedPool(h *quota.History, auths []*Auth, model string, now time.Time) []
 	var result []*Auth
 	for _, a := range auths {
 		windows := h.Windows(a.ID, model, now)
-		if len(windows) == 0 {
+		if !completeWindows(windows) {
 			return auths
 		}
 		score := quota.Score(windows)
@@ -124,10 +138,26 @@ func rankedPool(h *quota.History, auths []*Auth, model string, now time.Time) []
 	return result
 }
 
+func completeWindows(windows []quota.Window) bool {
+	var session, weekly bool
+	for _, w := range windows {
+		if w.Scope != "" {
+			continue
+		}
+		session = session || w.Kind == "session"
+		weekly = weekly || w.Kind == "weekly"
+	}
+	return session && weekly
+}
+
 // PollQuota refreshes stale OAuth accounts using the credential's existing transport.
 func (m *Manager) PollQuota(ctx context.Context, now time.Time) error {
+	var failures []error
 	for _, a := range m.List() {
-		if a.Disabled || a.AuthKind() != AuthKindOAuth || len(m.History.Windows(a.ID, "", now)) != 0 {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if a.Disabled || a.AuthKind() != AuthKindOAuth || completeWindows(m.History.Windows(a.ID, "", now)) {
 			continue
 		}
 		var url string
@@ -139,31 +169,37 @@ func (m *Manager) PollQuota(ctx context.Context, now time.Time) error {
 		default:
 			continue
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-		if err != nil {
-			return err
+		if err := m.pollAccount(ctx, a, url, now); err != nil {
+			failures = append(failures, fmt.Errorf("%s quota: %w", a.Provider, err))
 		}
-		if a.Provider == "claude" {
-			req.Header.Set("Anthropic-Beta", "oauth-2025-04-20")
-			req.Header.Set("User-Agent", "claude-code/2.1.273")
-		}
-		resp, err := m.HttpRequest(ctx, a, req)
-		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			continue
-		}
-		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		closeErr := resp.Body.Close()
-		if readErr != nil || closeErr != nil || resp.StatusCode != http.StatusOK {
-			continue
-		}
-		samples := quota.Active(quota.Sample{Account: a.ID, Provider: a.Provider, Observed: now}, data)
-		if len(samples) == 0 {
-			return fmt.Errorf("unrecognised %s quota response", a.Provider)
-		}
-		m.History.Add(now, true, samples...)
 	}
+	return errors.Join(failures...)
+}
+
+func (m *Manager) pollAccount(ctx context.Context, a *Auth, url string, now time.Time) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	if a.Provider == "claude" {
+		req.Header.Set("Anthropic-Beta", "oauth-2025-04-20")
+		req.Header.Set("User-Agent", "claude-code/2.1.273")
+	}
+	resp, err := m.HttpRequest(ctx, a, req)
+	if err != nil {
+		return errors.New("request failed")
+	}
+	data, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	closeErr := resp.Body.Close()
+	if readErr != nil || closeErr != nil || resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("could not read response (HTTP %d)", resp.StatusCode)
+	}
+	samples := quota.Active(quota.Sample{Account: a.ID, Provider: a.Provider, Observed: now}, data)
+	if len(samples) == 0 {
+		return fmt.Errorf("unrecognised %s quota response", a.Provider)
+	}
+	m.History.Add(now, true, samples...)
 	return nil
 }

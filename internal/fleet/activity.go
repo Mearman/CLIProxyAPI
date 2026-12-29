@@ -11,16 +11,17 @@ import (
 
 // Counters adds up requests.
 type Counters struct {
-	Requests            int64 `json:"requests"`
-	Failed              int64 `json:"failed"`
-	LatencyMillis       int64 `json:"latency_ms"`
-	InputTokens         int64 `json:"input_tokens"`
-	OutputTokens        int64 `json:"output_tokens"`
-	ReasoningTokens     int64 `json:"reasoning_tokens"`
-	CachedTokens        int64 `json:"cached_tokens"`
-	CacheReadTokens     int64 `json:"cache_read_tokens"`
-	CacheCreationTokens int64 `json:"cache_creation_tokens"`
-	TotalTokens         int64 `json:"total_tokens"`
+	Demand              *Demand `json:"demand,omitempty"`
+	Requests            int64   `json:"requests"`
+	Failed              int64   `json:"failed"`
+	LatencyMillis       int64   `json:"latency_ms"`
+	InputTokens         int64   `json:"input_tokens"`
+	OutputTokens        int64   `json:"output_tokens"`
+	ReasoningTokens     int64   `json:"reasoning_tokens"`
+	CachedTokens        int64   `json:"cached_tokens"`
+	CacheReadTokens     int64   `json:"cache_read_tokens"`
+	CacheCreationTokens int64   `json:"cache_creation_tokens"`
+	TotalTokens         int64   `json:"total_tokens"`
 }
 
 func (c *Counters) add(r usagesync.Record) {
@@ -49,6 +50,32 @@ type ModelUsage struct {
 	Provider string `json:"provider"`
 	Model    string `json:"model"`
 	Counters
+}
+
+// Demand counts observed tokens within the query window, independently of shared account utilisation.
+type Demand struct {
+	Recent  int64     `json:"tokens_1h"`
+	Day     int64     `json:"tokens_24h"`
+	Week    int64     `json:"tokens_7d"`
+	Hour    [24]int64 `json:"tokens_by_utc_hour"`
+	Weekday [7]int64  `json:"tokens_by_utc_weekday"`
+}
+
+func (d *Demand) add(r usagesync.Record, until time.Time) {
+	at := r.RequestedAt.UTC()
+	age := until.Sub(at)
+	if age < 0 || age >= 7*24*time.Hour {
+		return
+	}
+	if age < time.Hour {
+		d.Recent += r.TotalTokens
+	}
+	if age < 24*time.Hour {
+		d.Day += r.TotalTokens
+	}
+	d.Week += r.TotalTokens
+	d.Hour[at.Hour()] += r.TotalTokens
+	d.Weekday[at.Weekday()] += r.TotalTokens
 }
 
 // Usage is usage added up: in total, over time and by model. Buckets with no request are left out.
@@ -82,23 +109,25 @@ type Activity struct {
 type modelKey struct{ provider, model string }
 
 type tally struct {
+	until                    time.Time
 	authIDs, repos, projects map[string]*Counters
 	totals                   Counters
 	buckets                  map[time.Time]*Counters
 	models                   map[modelKey]*Counters
 }
 
-func newTally() *tally {
-	return &tally{authIDs: map[string]*Counters{}, repos: map[string]*Counters{}, projects: map[string]*Counters{}, buckets: map[time.Time]*Counters{}, models: map[modelKey]*Counters{}}
+func newTally(until time.Time) *tally {
+	return &tally{until: until, authIDs: map[string]*Counters{}, repos: map[string]*Counters{}, projects: map[string]*Counters{}, buckets: map[time.Time]*Counters{}, models: map[modelKey]*Counters{}}
 }
 
 func (t *tally) add(r usagesync.Record, width time.Duration) {
 	t.totals.add(r)
 	addGroup := func(groups map[string]*Counters, label string) {
 		if groups[label] == nil {
-			groups[label] = &Counters{}
+			groups[label] = &Counters{Demand: &Demand{}}
 		}
 		groups[label].add(r)
+		groups[label].Demand.add(r, t.until)
 	}
 	addGroup(t.authIDs, r.AuthID)
 	addGroup(t.repos, r.Repo)
@@ -156,10 +185,10 @@ func (s *Service) Activity(ctx context.Context, host string, window time.Duratio
 	if err != nil {
 		return Activity{}, err
 	}
-	fleet := newTally()
+	fleet := newTally(until)
 	_, unsynced, _ := s.cfg.Local.sources()
 	for _, name := range hosts {
-		own := newTally()
+		own := newTally(until)
 		source := SourceStore
 		add := func(records []usagesync.Record) {
 			for _, record := range records {

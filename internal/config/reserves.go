@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -35,8 +36,13 @@ func (c *Config) validateReserves() error {
 		if p.Owner != "proxy" || !c.Routing.SessionAffinity || len(p.Projects) == 0 || len(p.ClientProjects) == 0 || math.IsNaN(p.Reserve) || math.IsNaN(p.Ceiling) || p.Reserve <= 0 || p.Reserve >= 100 || p.Ceiling <= 0 || p.Ceiling >= 100 {
 			return fmt.Errorf("invalid borrow policy for %s", prefix)
 		}
+		for _, project := range p.Projects {
+			if strings.TrimSpace(project) == "" || strings.TrimSpace(project) != project || project == "*" || project == r.DedicatedFor {
+				return fmt.Errorf("invalid borrower list for %s", prefix)
+			}
+		}
 		for key, project := range p.ClientProjects {
-			if strings.TrimSpace(key) == "" || strings.TrimSpace(project) == "" || project == "*" || seen[key] {
+			if strings.TrimSpace(key) == "" || strings.TrimSpace(project) == "" || !slices.Contains(p.Projects, project) || slices.Contains(c.PrefixClientKeys[prefix], key) || seen[key] {
 				return fmt.Errorf("invalid or ambiguous borrower for %s", prefix)
 			}
 			seen[key] = true

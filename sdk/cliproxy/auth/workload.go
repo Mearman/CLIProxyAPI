@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/MoeForge/moego/ojson"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 )
@@ -42,10 +43,24 @@ func withWorkload(ctx context.Context, payload []byte) context.Context {
 	return usage.WithWorkload(ctx, w)
 }
 
-func captureWorkload(ctx context.Context, req cliproxyexecutor.Request, opts *cliproxyexecutor.Options) context.Context {
+func (m *Manager) captureWorkload(ctx context.Context, req cliproxyexecutor.Request, opts *cliproxyexecutor.Options) context.Context {
 	if opts.Headers != nil {
 		opts.Headers = opts.Headers.Clone()
 		ctx = usage.TakeWorkload(ctx, opts.Headers)
+	}
+	w := usage.WorkloadFromContext(ctx)
+	if cfg, _ := m.runtimeConfig.Load().(*config.Config); cfg != nil && w.Project == "" {
+		for _, reserve := range cfg.Routing.Reserves {
+			if !reserve.BorrowPolicy.Enabled {
+				continue
+			}
+			if project := clientProject(ctx, reserve.BorrowPolicy); project != "" {
+				w.Project = usage.WorkloadLabel(project)
+				w.Source = "client-key"
+				ctx = usage.WithWorkload(ctx, w)
+				break
+			}
+		}
 	}
 	workloadPayload := opts.OriginalRequest
 	if len(workloadPayload) == 0 {
