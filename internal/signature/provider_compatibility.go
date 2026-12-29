@@ -110,6 +110,7 @@ func isAnthropicSignatureModelNameValue(lower string) bool {
 		strings.HasPrefix(lower, "anthropic/") ||
 		strings.Contains(lower, "/anthropic/") ||
 		strings.HasPrefix(lower, "fable-") ||
+		strings.HasPrefix(lower, "mythos-") ||
 		strings.HasPrefix(lower, "opus-") ||
 		strings.HasPrefix(lower, "sonnet-") ||
 		strings.HasPrefix(lower, "haiku-")

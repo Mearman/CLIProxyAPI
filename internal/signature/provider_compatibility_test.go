@@ -481,6 +481,8 @@ func TestSignatureProviderFromModelName_AnthropicAliases(t *testing.T) {
 	}{
 		{model: "claude-sonnet-5-5", want: SignatureProviderClaude},
 		{model: "fable-1-high", want: SignatureProviderClaude},
+		{model: "mythos-5-2", want: SignatureProviderClaude},
+		{model: "models/mythos-5-1", want: SignatureProviderClaude},
 		{model: "models/fable-5-5", want: SignatureProviderClaude},
 		{model: "opus-4-6", want: SignatureProviderClaude},
 		{model: "sonnet-4-6", want: SignatureProviderClaude},

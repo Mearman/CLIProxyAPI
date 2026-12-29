@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/copilot"
+	claudeauth "github.com/router-for-me/CLIProxyAPI/v8/internal/claudecatalog"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/constant"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/modelconfig"
@@ -155,6 +156,44 @@ func (s *Service) registerModelsForAuthWithConfigAndCache(ctx context.Context, c
 			if authKind == "apikey" {
 				excluded = entry.ExcludedModels
 			}
+		}
+		if authKind != "apikey" {
+			catalog := a.ActiveClaudeCatalog(time.Now())
+			filtered := make([]*ModelInfo, 0, len(models))
+			seen := make(map[string]struct{}, len(models))
+			for _, m := range models {
+				if m == nil {
+					continue
+				}
+				if claudeauth.IsMythosModelID(m.ID) && (catalog == nil || !catalog.HasModel(m.ID)) {
+					continue
+				}
+				key := strings.ToLower(strings.TrimSpace(m.ID))
+				seen[key] = struct{}{}
+				filtered = append(filtered, m)
+			}
+			if catalog != nil {
+				for _, discovered := range catalog.Models() {
+					if discovered == nil {
+						continue
+					}
+					key := strings.ToLower(strings.TrimSpace(discovered.ID))
+					if _, exists := seen[key]; exists {
+						if claudeauth.IsMythosModelID(discovered.ID) {
+							for idx, existing := range filtered {
+								if strings.EqualFold(existing.ID, discovered.ID) {
+									filtered[idx] = discovered
+									break
+								}
+							}
+						}
+						continue
+					}
+					seen[key] = struct{}{}
+					filtered = append(filtered, discovered)
+				}
+			}
+			models = filtered
 		}
 	case "codex":
 		if authKind == "apikey" {

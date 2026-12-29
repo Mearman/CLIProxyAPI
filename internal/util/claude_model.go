@@ -23,6 +23,7 @@ func IsClaudeModel(model string) bool {
 		name = base[idx+1:]
 	}
 	return strings.HasPrefix(name, "fable-") ||
+		strings.HasPrefix(name, "mythos-") ||
 		strings.HasPrefix(name, "opus-") ||
 		strings.HasPrefix(name, "sonnet-") ||
 		strings.HasPrefix(name, "haiku-")

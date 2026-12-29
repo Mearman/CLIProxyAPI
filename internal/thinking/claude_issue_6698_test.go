@@ -286,6 +286,44 @@ func TestApplyThinking_ClaudeAdaptiveOnlyModelsConvertBudgetAndAuto(t *testing.T
 		}
 	})
 
+	t.Run("mythos_discovered_adaptive_only_thinking", func(t *testing.T) {
+		for _, modelID := range []string{"claude-mythos-5-2", "claude-mythos-5-1"} {
+			info := &registry.ModelInfo{
+				ID:   modelID,
+				Type: "claude",
+				Thinking: &registry.ThinkingSupport{
+					ZeroAllowed:    false,
+					DynamicAllowed: true,
+					Levels:         []string{"low", "medium", "high", "xhigh", "max"},
+				},
+			}
+			disabledBody := []byte(`{"model":"` + modelID + `","messages":[{"role":"user","content":"hi"}],"thinking":{"type":"disabled"}}`)
+			out, err := thinking.ApplyThinkingWithModelInfo(disabledBody, nil, modelID, "claude", "claude", "claude", info)
+			if err != nil {
+				t.Fatalf("ApplyThinkingWithModelInfo(%s disabled): %v", modelID, err)
+			}
+			if got := ojson.GetBytes(out, "thinking.type").String(); got != "adaptive" {
+				t.Fatalf("%s disabled thinking.type = %q, want adaptive; body=%s", modelID, got, out)
+			}
+			if got := ojson.GetBytes(out, "output_config.effort").String(); got != "low" {
+				t.Fatalf("%s disabled output_config.effort = %q, want low; body=%s", modelID, got, out)
+			}
+			for _, level := range []string{"high", "xhigh", "max"} {
+				suffixBody := []byte(`{"model":"` + modelID + `","messages":[{"role":"user","content":"hi"}]}`)
+				outLevel, errLevel := thinking.ApplyThinkingWithModelInfo(suffixBody, nil, modelID+"("+level+")", "claude", "claude", "claude", info)
+				if errLevel != nil {
+					t.Fatalf("ApplyThinkingWithModelInfo(%s(%s)): %v", modelID, level, errLevel)
+				}
+				if got := ojson.GetBytes(outLevel, "thinking.type").String(); got != "adaptive" {
+					t.Fatalf("%s(%s) thinking.type = %q, want adaptive; body=%s", modelID, level, got, outLevel)
+				}
+				if got := ojson.GetBytes(outLevel, "output_config.effort").String(); got != level {
+					t.Fatalf("%s(%s) output_config.effort = %q, want %s; body=%s", modelID, level, got, level, outLevel)
+				}
+			}
+		}
+	})
+
 	for _, hybridModel := range []string{"claude-opus-4-6", "claude-sonnet-4-6"} {
 		t.Run(hybridModel+"/retains_budget_tokens", func(t *testing.T) {
 			body := `{"model":"` + hybridModel + `","max_tokens":32000,"messages":[{"role":"user","content":"hi"}],"thinking":{"type":"enabled","budget_tokens":16384}}`

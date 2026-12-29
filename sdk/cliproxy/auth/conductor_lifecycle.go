@@ -291,6 +291,7 @@ func (m *Manager) registerLocked(ctx context.Context, auth *Auth, releaseMutatio
 	m.authEpochs[auth.ID]++
 	if auth.RegistrationEpoch != 0 {
 		auth.CopilotCatalog = nil
+		auth.ClaudeCatalog = nil
 	}
 	auth.RegistrationEpoch = m.authEpochs[auth.ID]
 	auth.antigravitySuppressionOwner = m.AntigravitySuppressionOwnerID()
@@ -619,6 +620,20 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
 			auth.CopilotCatalog = copilot.UnavailableCatalog
 		case auth.CopilotCatalog == nil || auth.Generation < existing.Generation || isFileSnapshot:
 			auth.CopilotCatalog = existing.CopilotCatalog
+		}
+	}
+	if existing.ClaudeCatalog != nil || auth.ClaudeCatalog != nil {
+		// Keep discovered Claude /v1/models entitlements across file reloads and stale clones.
+		// A different account or upstream must discover its own entitlements.
+		switch {
+		case existing.Provider != auth.Provider || auth.Disabled || auth.Status == StatusDisabled ||
+			authMetadataString(existing, "base_url") != authMetadataString(auth, "base_url") ||
+			authMetadataString(existing, "account_uuid") != authMetadataString(auth, "account_uuid") ||
+			authMetadataString(existing, "email") != authMetadataString(auth, "email") ||
+			authRefreshToken(existing) != authRefreshToken(auth):
+			auth.ClaudeCatalog = nil
+		case auth.ClaudeCatalog == nil || auth.Generation < existing.Generation || isFileSnapshot:
+			auth.ClaudeCatalog = existing.ClaudeCatalog
 		}
 	}
 	if auth.Generation <= existing.Generation {
@@ -1311,6 +1326,7 @@ func (m *Manager) Load(ctx context.Context) error {
 			updateAggregatedAvailability(auth, now)
 		}
 		auth.CopilotCatalog = nil
+		auth.ClaudeCatalog = nil
 		knownRegistration := m.authEpochs[auth.ID] != 0
 		m.authEpochs[auth.ID] = max(m.authEpochs[auth.ID], auth.RegistrationEpoch) + 1
 		auth.RegistrationEpoch = m.authEpochs[auth.ID]

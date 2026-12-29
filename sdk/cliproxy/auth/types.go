@@ -23,6 +23,7 @@ import (
 	baseauth "github.com/router-for-me/CLIProxyAPI/v8/internal/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/copilot"
+	claudeauth "github.com/router-for-me/CLIProxyAPI/v8/internal/claudecatalog"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 )
 
@@ -75,6 +76,8 @@ type Auth struct {
 	Storage baseauth.TokenStorage `json:"-"`
 	// CopilotCatalog holds this account's discovered routes in memory only.
 	CopilotCatalog *copilot.Catalog `json:"-"`
+	// ClaudeCatalog holds this OAuth credential's discovered /v1/models snapshot in memory only.
+	ClaudeCatalog *claudeauth.Catalog `json:"-"`
 	// CodexRefreshPatch shares a credential update and its commit status across clones, never configuration.
 	CodexRefreshPatch *codex.CredentialRefreshPatch `json:"-"`
 	// Label is an optional human readable label for logging.
@@ -530,6 +533,20 @@ func (a *Auth) ActiveCopilotCatalog(now time.Time) *copilot.Catalog {
 		return nil
 	}
 	return copilot.PresetCatalog
+}
+
+// ActiveClaudeCatalog returns the credential's non-expired discovered Claude /v1/models snapshot.
+func (a *Auth) ActiveClaudeCatalog(now time.Time) *claudeauth.Catalog {
+	if a == nil || a.Disabled || a.Status == StatusDisabled || a.ClaudeCatalog == nil {
+		return nil
+	}
+	return a.ClaudeCatalog.Active(now)
+}
+
+// HasClaudeCVPEntitlement reports whether this credential's active /v1/models snapshot advertises Mythos/CVP models.
+func (a *Auth) HasClaudeCVPEntitlement(now time.Time) bool {
+	catalog := a.ActiveClaudeCatalog(now)
+	return catalog != nil && catalog.CVPEntitled()
 }
 
 // Clone shallow copies the Auth structure, duplicating maps to avoid accidental mutation.

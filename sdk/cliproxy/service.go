@@ -117,6 +117,8 @@ type Service struct {
 
 	// copilotCatalogs owns provider-local discovery; protected by cfgMu.
 	copilotCatalogs *copilotCatalogRefresher
+	// claudeCatalogs owns per-credential Claude /v1/models entitlement discovery; protected by cfgMu.
+	claudeCatalogs *claudeCatalogRefresher
 	// compatDiscovered holds what the discover-models providers serve.
 	compatDiscovered compatDiscovery
 

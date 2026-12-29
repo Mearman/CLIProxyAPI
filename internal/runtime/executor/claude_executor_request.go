@@ -470,12 +470,23 @@ func applyClaudePreservedThinkingBindingDoc(doc *ojson.Doc) bool {
 // Claude Code 2.1.351 added Fable 5.2 and Haiku 5.5.
 func claudeModelUsesProgressDisplay(model string) bool {
 	return isClaudeOpus55Model(model) || isClaudeFable51Model(model) || isClaudeFable52Model(model) ||
+		isClaudeMythos52Model(model) ||
 		isClaudeSonnet5Model(model) || isClaudeSonnet55Model(model) || isClaudeHaiku55Model(model)
 }
 
 func isClaudeFable52Model(model string) bool {
 	model = claudeCanonicalModel(model)
 	for _, prefix := range []string{"claude-fable-5-2", "claude-fable-5.2"} {
+		if model == prefix || strings.HasPrefix(model, prefix+"-") || strings.HasPrefix(model, prefix+"[") {
+			return true
+		}
+	}
+	return false
+}
+
+func isClaudeMythos52Model(model string) bool {
+	model = claudeCanonicalModel(model)
+	for _, prefix := range []string{"claude-mythos-5-2", "claude-mythos-5.2"} {
 		if model == prefix || strings.HasPrefix(model, prefix+"-") || strings.HasPrefix(model, prefix+"[") {
 			return true
 		}

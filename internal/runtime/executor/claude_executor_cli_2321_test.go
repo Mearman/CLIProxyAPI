@@ -107,3 +107,14 @@ func TestClaudeIncludePerTurnTiming_2321CatalogModels(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeMythos52ProgressDisplay(t *testing.T) {
+	for _, model := range []string{"claude-mythos-5-2", "claude-mythos-5.2", "claude-mythos-5-2[1m]", "claude-mythos-5-1"} {
+		if !claudeModelUsesProgressDisplay(model) {
+			t.Fatalf("claudeModelUsesProgressDisplay(%q) = false, want true", model)
+		}
+	}
+	if isClaudeMythos52Model("claude-mythos-5-20") {
+		t.Fatal("isClaudeMythos52Model(claude-mythos-5-20) = true, want false")
+	}
+}
