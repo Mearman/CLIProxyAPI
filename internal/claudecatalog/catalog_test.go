@@ -13,6 +13,10 @@ import (
 func TestFetchCatalog_MythosCVPEntitlement(t *testing.T) {
 	var seenAuth, seenVersion, seenBeta, seenUA string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
 		seenAuth = r.Header.Get("Authorization")
 		seenVersion = r.Header.Get("Anthropic-Version")
 		seenBeta = r.Header.Get("Anthropic-Beta")
@@ -124,6 +128,10 @@ func TestFetchCatalog_MythosCVPEntitlement(t *testing.T) {
 func TestFetchCatalog_NonCVPPaginationAndErrors(t *testing.T) {
 	pages := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
 		pages++
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Query().Get("after_id") == "" {
@@ -187,6 +195,122 @@ func TestCatalogSameModelsAndIsMythosModelID(t *testing.T) {
 	} {
 		if got := IsMythosModelID(tc.id); got != tc.want {
 			t.Errorf("IsMythosModelID(%q) = %v, want %v", tc.id, got, tc.want)
+		}
+	}
+}
+
+func TestFetchCatalog_ProgramBadgesExactParamsAndFailOpen(t *testing.T) {
+	now := time.Date(2026, 12, 29, 1, 0, 0, 0, time.UTC)
+	var seenBootstrapPath, seenBootstrapUA, seenBootstrapBeta string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/models" {
+			_, _ = w.Write([]byte(`{"data":[{"id":"claude-sonnet-5-6","display_name":"Claude Sonnet 5.6"},{"id":"claude-fable-5-2","display_name":"Claude Fable 5.2"},{"id":"claude-mythos-5-2","display_name":"Claude Mythos 5.2","line":"mythos"}],"has_more":false}`))
+			return
+		}
+		if r.URL.Path == "/api/claude_cli/bootstrap" {
+			seenBootstrapPath = r.URL.RequestURI()
+			seenBootstrapUA = r.Header.Get("User-Agent")
+			seenBootstrapBeta = r.Header.Get("Anthropic-Beta")
+			if r.URL.Query().Get("entrypoint") != "cli" || r.URL.Query().Get("program_badges") != "1" {
+				_, _ = w.Write([]byte(`{}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{
+				"program_badge_models": [
+					{"id":"claude-sonnet-5-6","section":"main","program_badge":{"message":"CVP: Defense Access","variant":"neutral"}},
+					{"id":"claude-fable-5-2","section":"main"},
+					{"id":"claude-mythos-5-2","section":"main","program_badge":{"message":"CVP: Defense Access","variant":"neutral"}}
+				]
+			}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	cat, err := FetchCatalog(context.Background(), srv.Client(), srv.URL, "sk-ant-oat-cvp", now)
+	if err != nil {
+		t.Fatalf("FetchCatalog() error = %v", err)
+	}
+	if seenBootstrapPath != bootstrapEndpointPath || seenBootstrapUA != bootstrapUserAgent || seenBootstrapBeta != modelsAnthropicBeta {
+		t.Fatalf("unexpected bootstrap request: path=%q ua=%q beta=%q", seenBootstrapPath, seenBootstrapUA, seenBootstrapBeta)
+	}
+	if !cat.HasProgramBadges() || !cat.CVPEntitled() {
+		t.Fatalf("expected HasProgramBadges and CVPEntitled true")
+	}
+	if !cat.HasCVPForModel("claude-sonnet-5-6") || !cat.HasCVPForModel("claude-sonnet-5-6-cvp(high)") {
+		t.Fatal("expected Sonnet 5.6 covered by CVP")
+	}
+	if cat.HasCVPForModel("claude-fable-5-2") {
+		t.Fatal("expected Fable 5.2 NOT covered by CVP even on a CVP account")
+	}
+	badge, ok := cat.ProgramBadge("claude-sonnet-5-6")
+	if !ok || badge.Message != "CVP: Defense Access" || badge.Variant != "neutral" {
+		t.Fatalf("unexpected badge: ok=%v badge=%+v", ok, badge)
+	}
+
+	// Empty program_badge_models is still authoritative (no CVP on any model).
+	emptySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/models" {
+			_, _ = w.Write([]byte(`{"data":[{"id":"claude-sonnet-5-6"}],"has_more":false}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"program_badge_models":[]}`))
+	}))
+	defer emptySrv.Close()
+	emptyCat, err := FetchCatalog(context.Background(), emptySrv.Client(), emptySrv.URL, "sk-ant-oat-std", now)
+	if err != nil {
+		t.Fatalf("FetchCatalog(empty) error = %v", err)
+	}
+	if !emptyCat.HasProgramBadges() || emptyCat.CVPEntitled() || emptyCat.HasCVPForModel("claude-sonnet-5-6") {
+		t.Fatalf("expected authoritative empty program badges to report no CVP")
+	}
+
+	// Bootstrap failure fails open without dropping /v1/models.
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			_, _ = w.Write([]byte(`{"data":[{"id":"claude-mythos-5-2","line":"mythos"}],"has_more":false}`))
+			return
+		}
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer failSrv.Close()
+	failCat, err := FetchCatalog(context.Background(), failSrv.Client(), failSrv.URL, "sk-ant-oat-cvp", now)
+	if err != nil {
+		t.Fatalf("FetchCatalog(fail-open) error = %v", err)
+	}
+	if failCat.HasProgramBadges() || !failCat.CVPEntitled() || !failCat.HasCVPForModel("claude-sonnet-5-6") {
+		t.Fatalf("expected fail-open fallback to Mythos-based cvpEntitled")
+	}
+
+	// SameModels must notice programme badge changes.
+	noBadge := NewCatalogWithProgramBadges(cat.Models(), nil, true, false, now)
+	if cat.SameModels(noBadge) {
+		t.Fatal("expected SameModels to detect badge diff")
+	}
+}
+
+func TestSplitCVPModelRoute(t *testing.T) {
+	for _, tc := range []struct {
+		in       string
+		wantBase string
+		wantPref CVPPreference
+	}{
+		{"claude-sonnet-5-6", "claude-sonnet-5-6", CVPPreferenceAny},
+		{"claude-sonnet-5-6-cvp", "claude-sonnet-5-6", CVPPreferenceOnly},
+		{"claude-sonnet-5-6-non-cvp", "claude-sonnet-5-6", CVPPreferenceNonCVP},
+		{"claude-sonnet-5-6-cvp(high)", "claude-sonnet-5-6(high)", CVPPreferenceOnly},
+		{"claude-sonnet-5-6-non-cvp[1m](max)", "claude-sonnet-5-6[1m](max)", CVPPreferenceNonCVP},
+		{"novus/claude-sonnet-5-6-non-cvp", "novus/claude-sonnet-5-6", CVPPreferenceNonCVP},
+		{"novus/claude-sonnet-5-6-cvp(high)", "novus/claude-sonnet-5-6(high)", CVPPreferenceOnly},
+		{"-cvp", "-cvp", CVPPreferenceAny},
+		{"-non-cvp", "-non-cvp", CVPPreferenceAny},
+	} {
+		gotBase, gotPref := SplitCVPModelRoute(tc.in)
+		if gotBase != tc.wantBase || gotPref != tc.wantPref {
+			t.Errorf("SplitCVPModelRoute(%q) = (%q, %v), want (%q, %v)", tc.in, gotBase, gotPref, tc.wantBase, tc.wantPref)
 		}
 	}
 }

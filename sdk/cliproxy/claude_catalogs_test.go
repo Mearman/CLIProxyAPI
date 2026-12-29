@@ -81,6 +81,9 @@ func TestClaudeCatalog_CVPRoutingIsolationAndDeniedAuthPreserved(t *testing.T) {
 	now := time.Date(2026, 12, 29, 2, 0, 0, 0, time.UTC)
 	var hitsCVP, hitsStd, hitsDenied atomic.Int32
 	rt := claudeCatalogRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/v1/models" {
+			return makeClaudeJSONResponse(http.StatusNotFound, `{}`), nil
+		}
 		switch req.Header.Get("Authorization") {
 		case "Bearer tok-cvp":
 			hitsCVP.Add(1)
@@ -241,4 +244,120 @@ func TestClaudeCatalog_TransientFailurePreservesModelsAndStaleCommitRejected(t *
 		t.Fatalf("expected errClaudeCatalogSuperseded, got %v", errFetch)
 	}
 	job2.cancel()
+}
+
+func TestClaudeCatalog_PerModelCVPVariantsAndUnpairedNonCVPHiding(t *testing.T) {
+	now := time.Date(2026, 12, 29, 2, 0, 0, 0, time.UTC)
+	rt := claudeCatalogRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		authHeader := req.Header.Get("Authorization")
+		switch {
+		case req.URL.Path == "/v1/models" && authHeader == "Bearer tok-cvp":
+			return makeClaudeJSONResponse(http.StatusOK, `{
+				"data": [
+					{"id":"claude-mythos-5-2","display_name":"Claude Mythos 5.2","line":"mythos","max_input_tokens":1000000,"max_tokens":128000},
+					{"id":"claude-sonnet-5-6","display_name":"Claude Sonnet 5.6","line":"sonnet","max_input_tokens":1000000,"max_tokens":128000},
+					{"id":"claude-haiku-4-5-20251001","display_name":"Claude Haiku 4.5","line":"haiku","max_input_tokens":200000,"max_tokens":64000}
+				],
+				"has_more": false
+			}`), nil
+		case req.URL.Path == "/api/claude_cli/bootstrap" && authHeader == "Bearer tok-cvp":
+			if req.URL.Query().Get("entrypoint") != "cli" || req.URL.Query().Get("program_badges") != "1" {
+				t.Fatalf("unexpected bootstrap query: %s", req.URL.RawQuery)
+			}
+			return makeClaudeJSONResponse(http.StatusOK, `{
+				"program_badge_models": [
+					{"id":"claude-mythos-5-2","program_badge":{"message":"CVP: Defense Access","variant":"neutral"}},
+					{"id":"claude-sonnet-5-6","program_badge":{"message":"CVP: Defense Access","variant":"neutral"}}
+				]
+			}`), nil
+		case req.URL.Path == "/v1/models" && authHeader == "Bearer tok-std":
+			return makeClaudeJSONResponse(http.StatusOK, `{
+				"data": [
+					{"id":"claude-sonnet-5-6","display_name":"Claude Sonnet 5.6","line":"sonnet","max_input_tokens":1000000,"max_tokens":128000},
+					{"id":"claude-haiku-4-5-20251001","display_name":"Claude Haiku 4.5","line":"haiku","max_input_tokens":200000,"max_tokens":64000}
+				],
+				"has_more": false
+			}`), nil
+		case req.URL.Path == "/api/claude_cli/bootstrap" && authHeader == "Bearer tok-std":
+			return makeClaudeJSONResponse(http.StatusOK, `{"program_badge_models":[]}`), nil
+		default:
+			return makeClaudeJSONResponse(http.StatusNotFound, `{}`), nil
+		}
+	})
+
+	_, m, r := newClaudeCatalogTestService(t, rt, now)
+	ctx := context.Background()
+	exp := now.Add(2 * time.Hour).Format(time.RFC3339)
+	authCVP, err := m.Register(ctx, &coreauth.Auth{ID: "test-cvp-variants", Provider: "claude", Metadata: map[string]any{"access_token": "tok-cvp", "expired": exp}})
+	if err != nil {
+		t.Fatalf("register cvp: %v", err)
+	}
+	authStd, err := m.Register(ctx, &coreauth.Auth{ID: "test-std-variants", Provider: "claude", Metadata: map[string]any{"access_token": "tok-std", "expired": exp}})
+	if err != nil {
+		t.Fatalf("register std: %v", err)
+	}
+	reg := GlobalModelRegistry()
+	t.Cleanup(func() {
+		reg.UnregisterClient(authCVP.ID)
+		reg.UnregisterClient(authStd.ID)
+	})
+
+	r.reconcile(ctx, now)
+	for {
+		select {
+		case job := <-r.jobs:
+			if errFetch := r.fetch(job); errFetch != nil {
+				t.Fatalf("fetch %s: %v", job.auth.ID, errFetch)
+			}
+			job.cancel()
+			r.finish(job, now)
+			r.reconcileID(ctx, job.auth.ID, now)
+		default:
+			goto drained
+		}
+	}
+drained:
+
+	if !reg.ClientSupportsModel(authCVP.ID, "claude-sonnet-5-6-cvp") {
+		t.Fatal("CVP auth must register claude-sonnet-5-6-cvp")
+	}
+	if reg.ClientSupportsModel(authCVP.ID, "claude-sonnet-5-6-non-cvp") {
+		t.Fatal("CVP auth must NOT register claude-sonnet-5-6-non-cvp")
+	}
+	if !reg.ClientSupportsModel(authCVP.ID, "claude-haiku-4-5-20251001-non-cvp") {
+		t.Fatal("CVP auth must register claude-haiku-4-5-20251001-non-cvp when Haiku lacks a badge")
+	}
+	if reg.ClientSupportsModel(authCVP.ID, "claude-mythos-5-2-cvp") {
+		t.Fatal("Mythos models must NOT gain -cvp variants")
+	}
+	if !reg.ClientSupportsModel(authStd.ID, "claude-sonnet-5-6-non-cvp") {
+		t.Fatal("non-CVP auth must register claude-sonnet-5-6-non-cvp")
+	}
+	if reg.ClientSupportsModel(authStd.ID, "claude-sonnet-5-6-cvp") {
+		t.Fatal("non-CVP auth must NOT register claude-sonnet-5-6-cvp")
+	}
+	if !reg.ClientSupportsModel(authStd.ID, "claude-haiku-4-5-20251001-non-cvp") {
+		t.Fatal("non-CVP auth must register claude-haiku-4-5-20251001-non-cvp")
+	}
+
+	listed := make(map[string]bool)
+	for _, entry := range reg.GetAvailableModels("claude") {
+		if id, ok := entry["id"].(string); ok {
+			listed[id] = true
+		}
+	}
+	for _, want := range []string{
+		"claude-sonnet-5-6",
+		"claude-sonnet-5-6-cvp",
+		"claude-sonnet-5-6-non-cvp",
+		"claude-haiku-4-5-20251001",
+		"claude-mythos-5-2",
+	} {
+		if !listed[want] {
+			t.Fatalf("expected %q in GetAvailableModels(claude), got %v", want, listed)
+		}
+	}
+	if listed["claude-haiku-4-5-20251001-non-cvp"] {
+		t.Fatal("unpaired claude-haiku-4-5-20251001-non-cvp must be hidden from GetAvailableModels(claude)")
+	}
 }

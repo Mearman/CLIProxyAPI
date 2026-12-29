@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/copilot"
+	claudeauth "github.com/router-for-me/CLIProxyAPI/v8/internal/claudecatalog"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
@@ -239,6 +240,17 @@ func (m *Manager) publishedModelExecutionAliasResult(auth *Auth, routeModel stri
 	return result, true
 }
 
+func stripClaudeCVPModelRoute(auth *Auth, model string) string {
+	if auth == nil || canonicalSchedulingProvider(executorKeyFromAuth(auth)) != "claude" {
+		return model
+	}
+	base, pref := claudeauth.SplitCVPModelRoute(model)
+	if pref == claudeauth.CVPPreferenceAny {
+		return model
+	}
+	return base
+}
+
 func (m *Manager) executionModelCandidates(auth *Auth, routeModel string) []string {
 	if result, published := m.publishedModelExecutionAliasResult(auth, routeModel); published {
 		if result.UpstreamModel == "" {
@@ -251,7 +263,7 @@ func (m *Manager) executionModelCandidates(auth *Auth, routeModel string) []stri
 			return []string{homeModel}
 		}
 	}
-	requestedModel := RewriteModelForAuth(routeModel, auth)
+	requestedModel := stripClaudeCVPModelRoute(auth, RewriteModelForAuth(routeModel, auth))
 	requestedModel = m.applyOAuthModelAlias(auth, requestedModel)
 	if pool := m.resolveOpenAICompatUpstreamModelPool(auth, requestedModel); len(pool) > 0 {
 		if len(pool) == 1 {
@@ -557,7 +569,7 @@ func (m *Manager) executionModelCandidatesWithAlias(auth *Auth, routeModel strin
 		}
 		return []string{result.UpstreamModel}, false, result, routing
 	}
-	requestedModel := RewriteModelForAuth(routeModel, auth)
+	requestedModel := stripClaudeCVPModelRoute(auth, RewriteModelForAuth(routeModel, auth))
 	aliasResult := m.resolveExecutionAliasResultForRequestedWithRouting(routing, auth, requestedModel)
 	if aliasResult.ForceMapping && auth != nil && auth.Attributes != nil && strings.EqualFold(strings.TrimSpace(auth.Attributes[homeForceMappingAttributeKey]), "true") {
 		aliasResult.OriginalAlias = strings.TrimSpace(routeModel)

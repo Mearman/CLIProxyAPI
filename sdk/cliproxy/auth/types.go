@@ -543,10 +543,25 @@ func (a *Auth) ActiveClaudeCatalog(now time.Time) *claudeauth.Catalog {
 	return a.ClaudeCatalog.Active(now)
 }
 
-// HasClaudeCVPEntitlement reports whether this credential's active /v1/models snapshot advertises Mythos/CVP models.
+// HasClaudeCVPEntitlement reports whether this credential's active Claude snapshot has CVP coverage.
 func (a *Auth) HasClaudeCVPEntitlement(now time.Time) bool {
 	catalog := a.ActiveClaudeCatalog(now)
 	return catalog != nil && catalog.CVPEntitled()
+}
+
+// HasClaudeCVPForModel reports whether this credential's active Claude snapshot covers modelID under CVP.
+func (a *Auth) HasClaudeCVPForModel(modelID string, now time.Time) bool {
+	catalog := a.ActiveClaudeCatalog(now)
+	return catalog != nil && catalog.HasCVPForModel(modelID)
+}
+
+// ClaudeProgramBadgeForModel returns the programme badge recorded for modelID on this credential.
+func (a *Auth) ClaudeProgramBadgeForModel(modelID string, now time.Time) (claudeauth.ProgramBadge, bool) {
+	catalog := a.ActiveClaudeCatalog(now)
+	if catalog == nil {
+		return claudeauth.ProgramBadge{}, false
+	}
+	return catalog.ProgramBadge(modelID)
 }
 
 // Clone shallow copies the Auth structure, duplicating maps to avoid accidental mutation.

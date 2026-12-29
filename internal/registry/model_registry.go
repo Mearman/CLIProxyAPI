@@ -1831,16 +1831,25 @@ func (r *ModelRegistry) GetAvailableModelInfos() []*ModelInfo {
 func (r *ModelRegistry) buildAvailableModelsLocked(handlerType string, now time.Time) ([]map[string]any, time.Time) {
 	models := make([]map[string]any, 0, len(r.models))
 	var expiresAt time.Time
+	availableRegs := make([]*ModelRegistration, 0, len(r.models))
+	availableIDs := make(map[string]struct{}, len(r.models))
 
 	for _, registration := range r.models {
 		available, registrationExpiresAt := modelRegistrationAvailability(registration, now)
 		if !registrationExpiresAt.IsZero() && (expiresAt.IsZero() || registrationExpiresAt.Before(expiresAt)) {
 			expiresAt = registrationExpiresAt
 		}
-		if !available || registration == nil {
+		if !available || registration == nil || registration.Info == nil {
 			continue
 		}
+		availableRegs = append(availableRegs, registration)
+		availableIDs[strings.ToLower(strings.TrimSpace(registration.Info.ID))] = struct{}{}
+	}
 
+	for _, registration := range availableRegs {
+		if isUnpairedNonCVPModelID(registration.Info.ID, availableIDs) {
+			continue
+		}
 		model := r.convertModelToMap(registration.Info, handlerType)
 		if model != nil {
 			models = append(models, model)
@@ -1848,6 +1857,40 @@ func (r *ModelRegistry) buildAvailableModelsLocked(handlerType string, now time.
 	}
 
 	return models, expiresAt
+}
+
+// isUnpairedNonCVPModelID hides *-non-cvp routes from model listings unless the matching *-cvp
+// route is also available, avoiding redundant variants for models or pools without CVP access.
+func isUnpairedNonCVPModelID(id string, available map[string]struct{}) bool {
+	const (
+		cvpSuffix    = "-cvp"
+		nonCVPSuffix = "-non-cvp"
+	)
+	trimmed := strings.TrimSpace(id)
+	thinkingSuffix := ""
+	core := trimmed
+	if lastOpen := strings.LastIndexByte(core, '('); lastOpen >= 0 && strings.HasSuffix(core, ")") {
+		thinkingSuffix = core[lastOpen:]
+		core = strings.TrimSpace(core[:lastOpen])
+	}
+	prefix := ""
+	name := core
+	if slash := strings.LastIndexByte(core, '/'); slash >= 0 {
+		prefix = core[:slash+1]
+		name = core[slash+1:]
+	}
+	contextSuffix := ""
+	if len(name) >= 4 && strings.EqualFold(name[len(name)-4:], "[1m]") {
+		contextSuffix = name[len(name)-4:]
+		name = name[:len(name)-4]
+	}
+	lowerName := strings.ToLower(name)
+	if !strings.HasSuffix(lowerName, nonCVPSuffix) || len(name) <= len(nonCVPSuffix) {
+		return false
+	}
+	paired := strings.ToLower(prefix + name[:len(name)-len(nonCVPSuffix)] + cvpSuffix + contextSuffix + thinkingSuffix)
+	_, ok := available[paired]
+	return !ok
 }
 
 func cloneModelMaps(models []map[string]any) []map[string]any {

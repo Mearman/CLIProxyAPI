@@ -141,6 +141,8 @@ func (s *Server) setupRoutes() {
 		v1.GET("/live/:call_id", s.codexLiveHandler.HandleSideband)
 	}
 
+	s.engine.GET("/api/claude_cli/bootstrap", AuthMiddleware(s.accessManager), claudeCodeHandlers.ClaudeBootstrap)
+
 	s.engine.POST(claudeconnectors.ArtifactMultipartPath+"/:operation", AuthMiddleware(s.accessManager), func(c *gin.Context) {
 		if !coreusage.IsNativeAccessProvider(c.GetString("accessProvider")) {
 			c.Status(http.StatusForbidden)

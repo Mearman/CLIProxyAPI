@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	claudeauth "github.com/router-for-me/CLIProxyAPI/v8/internal/claudecatalog"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
@@ -1732,6 +1733,11 @@ func (m *Manager) authSupportsRouteModel(registryRef *registry.ModelRegistry, au
 	}
 	if registryRef.ClientSupportsModel(auth.ID, routeKey) {
 		return true
+	}
+	if canonicalSchedulingProvider(executorKeyFromAuth(auth)) == "claude" {
+		if _, pref := claudeauth.SplitCVPModelRoute(routeModel); pref != claudeauth.CVPPreferenceAny {
+			return false
+		}
 	}
 	selectionKey := m.selectionModelKeyForAuth(auth, routeModel)
 	return selectionKey != "" && !sameCanonicalModelKey(selectionKey, routeKey) && registryRef.ClientSupportsModel(auth.ID, selectionKey)
