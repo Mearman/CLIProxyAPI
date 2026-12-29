@@ -34,9 +34,10 @@ type series struct{ account, kind, scope string }
 
 // History keeps a week of ordered observations per account and scope. Its zero value is usable.
 type History struct {
-	mu    sync.RWMutex
-	data  map[series][]Sample
-	local []Sample
+	mu        sync.RWMutex
+	data      map[series][]Sample
+	local     []Sample
+	nextSweep time.Time
 }
 
 // Add deduplicates concurrent reports and ignores invalid windows.
@@ -45,6 +46,19 @@ func (h *History) Add(now time.Time, local bool, samples ...Sample) {
 	defer h.mu.Unlock()
 	if h.data == nil {
 		h.data = make(map[series][]Sample)
+	}
+	// Standalone gateways need not call Local. Sweep inactive accounts and unpublished samples once per hourly batch.
+	if !now.Before(h.nextSweep) {
+		h.nextSweep = now.Add(time.Hour)
+		h.pruneLocal(now)
+		for key, samples := range h.data {
+			active := recent(samples, now)
+			if len(active) == 0 {
+				delete(h.data, key)
+			} else {
+				h.data[key] = active
+			}
+		}
 	}
 	for _, s := range samples {
 		if s.Account == "" || s.Kind != "session" && s.Kind != "weekly" || s.Used < 0 || s.Used > 100 || math.IsNaN(s.Used) || !s.Reset.After(s.Observed) || s.Observed.After(now) || now.Sub(s.Observed) > week {
@@ -57,18 +71,28 @@ func (h *History) Add(now time.Time, local bool, samples ...Sample) {
 			continue
 		}
 		a = slices.Insert(a, i, s)
-		h.data[k] = a[sort.Search(len(a), func(i int) bool { return now.Sub(a[i].Observed) <= week }):]
+		h.data[k] = recent(a, now)
 		if local {
 			h.local = append(h.local, s)
 		}
 	}
 }
 
+func recent(samples []Sample, now time.Time) []Sample {
+	first := sort.Search(len(samples), func(i int) bool { return now.Sub(samples[i].Observed) <= week })
+	clear(samples[:first])
+	return samples[first:]
+}
+
+func (h *History) pruneLocal(now time.Time) {
+	h.local = slices.DeleteFunc(h.local, func(s Sample) bool { return now.Sub(s.Observed) > week })
+}
+
 // Local returns the observations made here since the start of the retention period.
 func (h *History) Local(now time.Time) []Sample {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.local = slices.DeleteFunc(h.local, func(s Sample) bool { return now.Sub(s.Observed) > week })
+	h.pruneLocal(now)
 	return slices.Clone(h.local)
 }
 

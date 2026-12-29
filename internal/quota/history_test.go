@@ -50,3 +50,19 @@ func TestSignals(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowRatesExpireWithoutSync(t *testing.T) {
+	now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	var h History
+	observe := func(account string, at time.Time, local bool) {
+		h.Add(at, local, Sample{Account: account, Kind: "weekly", Observed: at, Reset: at.Add(week), Used: 10})
+	}
+	observe("retired", now, true)
+	observe("remote", now, false)
+	observe("active", now.Add(time.Hour), true)
+	// The standalone gateway never calls Local to publish a batch.
+	observe("active", now.Add(week+time.Hour), true)
+	if len(h.data) != 1 || len(h.local) != 2 || h.local[0].Account != "active" {
+		t.Fatalf("retained %d series and %d local observations", len(h.data), len(h.local))
+	}
+}
