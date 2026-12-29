@@ -95,6 +95,12 @@ func (h *ClaudeCodeAPIHandler) ClaudeMessages(c *gin.Context) {
 	var local *claudeconnectors.LocalTools
 	if h.OAuthConnectors != nil && coreusage.IsNativeAccessProvider(c.GetString("accessProvider")) && !claudeconnectors.DeclinesInjectedTools(c.Request.Header) {
 		rawJSON, local = h.OAuthConnectors.PrepareLocal(c.Request.Context(), c.GetString("userApiKey"), rawJSON)
+		if ctxErr := c.Request.Context().Err(); ctxErr != nil {
+			if !c.Writer.Written() {
+				c.Status(clienterror.HTTPStatusFromErrorOr(ctxErr, clienterror.StatusClientClosedRequest))
+			}
+			return
+		}
 		if local != nil {
 			local.SetCaller(claudeconnectors.Caller{
 				Session: helps.ExtractClaudeCodeSessionID(c.Request.Context(), rawJSON, c.Request.Header),
@@ -293,6 +299,9 @@ func (h *ClaudeCodeAPIHandler) handleStreamingResponse(c *gin.Context, rawJSON [
 	for {
 		select {
 		case <-c.Request.Context().Done():
+			if !c.Writer.Written() {
+				c.Status(clienterror.HTTPStatusFromErrorOr(c.Request.Context().Err(), clienterror.StatusClientClosedRequest))
+			}
 			cliCancel(c.Request.Context().Err())
 			return
 		case errMsg, ok := <-errChan:

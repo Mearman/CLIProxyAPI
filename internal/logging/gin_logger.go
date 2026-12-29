@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/clienterror"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	log "github.com/sirupsen/logrus"
 )
@@ -66,9 +67,16 @@ func GinLogrusLogger() gin.HandlerFunc {
 
 		c.Next()
 
+		statusCode := c.Writer.Status()
+		if !c.Writer.Written() && statusCode == http.StatusOK && c.Request != nil {
+			if ctxErr := c.Request.Context().Err(); ctxErr != nil {
+				statusCode = clienterror.HTTPStatusFromErrorOr(ctxErr, clienterror.StatusClientClosedRequest)
+			}
+		}
+
 		// Keep failed health probes visible, including responses from global middleware.
 		if path == "/healthz" && (c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead) &&
-			c.Writer.Status() >= http.StatusOK && c.Writer.Status() < http.StatusMultipleChoices {
+			statusCode >= http.StatusOK && statusCode < http.StatusMultipleChoices {
 			return
 		}
 
@@ -87,7 +95,6 @@ func GinLogrusLogger() gin.HandlerFunc {
 			latency = latency.Truncate(time.Millisecond)
 		}
 
-		statusCode := c.Writer.Status()
 		clientIP := c.ClientIP()
 		method := c.Request.Method
 		errorMessage := c.Errors.ByType(gin.ErrorTypePrivate).String()

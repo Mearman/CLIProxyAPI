@@ -14,6 +14,7 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/claudeconnectors"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/clienterror"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/translator/common"
@@ -133,17 +134,27 @@ func (h *ClaudeCodeAPIHandler) handleConnectorStream(c *gin.Context, payload []b
 			cancel(failure.Error)
 		}
 	}
+	markClientCanceled := func() {
+		if !c.Writer.Written() {
+			if ctxErr := c.Request.Context().Err(); ctxErr != nil {
+				c.Status(clienterror.HTTPStatusFromErrorOr(ctxErr, clienterror.StatusClientClosedRequest))
+			}
+		}
+	}
 	model := ojson.GetBytes(payload, "model").String()
 	for round := range maxConnectorRounds {
 		roundCtx := claudeconnectors.TrackWireTools(ctx)
 		data, headers, errs, started := h.ExecuteStreamWithPreFTKeepAlive(c, roundCtx, func(err error) { cancel(err) }, h.HandlerType(), model, payload, "", keepAlive, ping)
 		if !started {
+			markClientCanceled()
 			return
 		}
 		raw, failure := collectConnectorStream(ctx, data, errs, keepAlive, ping)
 		if failure != nil {
 			if ctx.Err() == nil {
 				fail(failure)
+			} else {
+				markClientCanceled()
 			}
 			return
 		}
@@ -157,6 +168,8 @@ func (h *ClaudeCodeAPIHandler) handleConnectorStream(c *gin.Context, payload []b
 			if errResolve != nil {
 				if ctx.Err() == nil {
 					fail(connectorError(errResolve))
+				} else {
+					markClientCanceled()
 				}
 				return
 			}

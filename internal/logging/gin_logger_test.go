@@ -1,6 +1,7 @@
 package logging
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -305,5 +306,63 @@ func TestGinLogrusLoggerOmitsGoogleUltraCallbackQuery(t *testing.T) {
 	msg := entries[len(entries)-1].Message
 	if strings.Contains(msg, "secret-auth-code") || strings.Contains(msg, "secret-state-token") || strings.Contains(msg, "?") {
 		t.Fatalf("callback access log leaked query parameters: %q", msg)
+	}
+}
+
+func TestGinLogrusLoggerLogsUnwrittenCancelledContextStatus(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	logger := log.StandardLogger()
+	previousHooks := logger.ReplaceHooks(make(log.LevelHooks))
+	previousLevel := logger.GetLevel()
+	hook := logtest.NewLocal(logger)
+	logger.SetLevel(log.InfoLevel)
+	t.Cleanup(func() { logger.ReplaceHooks(previousHooks); logger.SetLevel(previousLevel) })
+
+	cases := []struct {
+		name      string
+		cancelErr error
+		writeBody bool
+		wantCode  string
+		wantLevel log.Level
+	}{
+		{name: "unwritten_canceled", cancelErr: context.Canceled, wantCode: "499", wantLevel: log.WarnLevel},
+		{name: "unwritten_deadline", cancelErr: context.DeadlineExceeded, wantCode: "504", wantLevel: log.ErrorLevel},
+		{name: "written_200_then_canceled", cancelErr: context.Canceled, writeBody: true, wantCode: "200", wantLevel: log.InfoLevel},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hook.Reset()
+			engine := gin.New()
+			engine.Use(GinLogrusLogger())
+			engine.POST("/v1/messages", func(c *gin.Context) {
+				if tc.writeBody {
+					c.String(http.StatusOK, "ok")
+				}
+				if errors.Is(tc.cancelErr, context.Canceled) {
+					ctx, cancel := context.WithCancel(c.Request.Context())
+					c.Request = c.Request.WithContext(ctx)
+					cancel()
+				}
+			})
+			req := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			if errors.Is(tc.cancelErr, context.DeadlineExceeded) {
+				// Use an already-expired deadline context so Context.Err() is context.DeadlineExceeded.
+				deadlineCtx, stop := context.WithTimeout(req.Context(), 0)
+				defer stop()
+				req = req.WithContext(deadlineCtx)
+			}
+			recorder := httptest.NewRecorder()
+			engine.ServeHTTP(recorder, req)
+			entries := hook.AllEntries()
+			if len(entries) != 1 {
+				t.Fatalf("entries = %d, want 1", len(entries))
+			}
+			if entries[0].Level != tc.wantLevel {
+				t.Fatalf("level = %v, want %v (msg=%q)", entries[0].Level, tc.wantLevel, entries[0].Message)
+			}
+			if !strings.HasPrefix(entries[0].Message, tc.wantCode+" |") {
+				t.Fatalf("message = %q, want prefix %q", entries[0].Message, tc.wantCode+" |")
+			}
+		})
 	}
 }

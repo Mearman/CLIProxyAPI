@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/clienterror"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
 	coreexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	"golang.org/x/net/context"
@@ -190,6 +191,9 @@ func (h *BaseAPIHandler) ExecuteStreamWithPreFTKeepAlive(
 	for {
 		select {
 		case <-c.Request.Context().Done():
+			if !c.Writer.Written() {
+				c.Status(clienterror.HTTPStatusFromErrorOr(c.Request.Context().Err(), clienterror.StatusClientClosedRequest))
+			}
 			if cliCancel != nil {
 				cliCancel(c.Request.Context().Err())
 			}
