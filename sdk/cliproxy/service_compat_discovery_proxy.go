@@ -7,18 +7,18 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/proxyutil"
 )
 
-// applyDiscoveryProxy sends a listing read through the same proxy-url as the provider's requests.
-func applyDiscoveryProxy(transport *http.Transport, proxyURL string) error {
+// discoveryTransport returns the transport of a listing read, which goes through the same proxy-url as the provider's requests. Without a proxy-url it is base.
+func discoveryTransport(base *http.Transport, proxyURL string) (*http.Transport, error) {
 	if strings.TrimSpace(proxyURL) == "" {
-		return nil
+		return base, nil
 	}
 	built, _, err := proxyutil.BuildHTTPTransport(proxyURL)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if built != nil {
-		built.DisableKeepAlives = true
-		*transport = *built
+	if built == nil {
+		return base, nil
 	}
-	return nil
+	built.DisableKeepAlives = true
+	return built, nil
 }

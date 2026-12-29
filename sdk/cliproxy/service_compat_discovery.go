@@ -173,7 +173,7 @@ func readServedModels(ctx context.Context, compat *config.OpenAICompatibility) (
 		if key := strings.TrimSpace(compat.APIKeyEntries[0].APIKey); key != "" {
 			request.Header.Set("Authorization", "Bearer "+key)
 		}
-		if err = applyDiscoveryProxy(transport, compat.APIKeyEntries[0].ProxyURL); err != nil {
+		if transport, err = discoveryTransport(transport, compat.APIKeyEntries[0].ProxyURL); err != nil {
 			return nil, err
 		}
 	}
