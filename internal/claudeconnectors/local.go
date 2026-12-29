@@ -1,6 +1,7 @@
 package claudeconnectors
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -107,6 +108,13 @@ func (g *Gateway) PrepareLocal(ctx context.Context, principal string, payload []
 	}
 	existing := doc.Get("tools")
 	if existing.Exists() && !existing.IsArray() {
+		return payload, nil
+	}
+	if (existing.Exists() && len(existing.Array()) == 0) || doc.Get("tool_choice.type").String() == "none" {
+		if bytes.Contains(payload, []byte(remoteToolPrefix)) {
+			dropMissingReferences(doc)
+			return doc.Bytes(), nil
+		}
 		return payload, nil
 	}
 	local := &LocalTools{ledger: g.Ledger, gateway: g, principal: principal, targets: make(map[string]mcpgateway.BoundTool), remote: make(map[string]bool), clientTools: len(existing.Array()) != 0}

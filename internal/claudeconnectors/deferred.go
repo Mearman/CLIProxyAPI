@@ -40,6 +40,6 @@ func fitToBudget(tools []mcpgateway.BoundTool) (kept []mcpgateway.BoundTool, def
 			return tools[:i], true
 		}
 	}
-	log.Infof("claude connectors: %d tools (about %d tokens) are over the %d token budget and are sent deferred", len(tools), tokens, InjectedToolBudgetTokens)
+	log.Debugf("claude connectors: %d tools (about %d tokens) are over the %d token budget and are sent deferred", len(tools), tokens, InjectedToolBudgetTokens)
 	return tools, true
 }

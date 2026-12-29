@@ -187,3 +187,57 @@ func TestDeferredConnectorToolsAreBoundedInBytes(t *testing.T) {
 		t.Fatalf("injected %d bytes of deferred tools, want between 1 and %d", injected, deferredToolByteLimit)
 	}
 }
+
+func TestPrepareLocalSkipsInjectionForEmptyToolsOrToolChoiceNone(t *testing.T) {
+	ctx := context.Background()
+	manager := coreauth.NewManager(nil, nil, nil)
+	if _, err := manager.Register(ctx, &coreauth.Auth{ID: "acct", Provider: "claude", Metadata: map[string]any{"access_token": "sk-ant-oat-1"}}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.SDKConfig{ClaudeOAuthConnectors: config.ClaudeOAuthConnectorsConfig{ClientKey: "allowed"}}
+	g := New(manager, func() *config.SDKConfig { return cfg })
+	called := false
+	g.client.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		called = true
+		return nil, http.ErrNotSupported
+	})
+
+	cases := []struct {
+		name    string
+		payload string
+	}{
+		{
+			name:    "explicit_empty_tools",
+			payload: `{"model":"claude-haiku-5-5","tools":[],"messages":[{"role":"user","content":"title"}]}`,
+		},
+		{
+			name:    "tool_choice_none_with_client_tools",
+			payload: `{"model":"claude-sonnet-5-5","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"tool_choice":{"type":"none"},"messages":[{"role":"user","content":"hi"}]}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, local := g.PrepareLocal(ctx, "allowed", []byte(tc.payload))
+			if local != nil || string(got) != tc.payload {
+				t.Fatalf("expected untouched payload and nil local, got local=%v payload=%s", local != nil, got)
+			}
+			if called {
+				t.Fatal("expected zero upstream connector discovery calls")
+			}
+		})
+	}
+
+	t.Run("explicit_empty_tools_still_drops_dangling_remote_reference", func(t *testing.T) {
+		payload := `{"tools":[],"messages":[{"role":"assistant","content":[{"type":"tool_search_tool_result","tool_use_id":"s","content":{"type":"tool_search_tool_search_result","tool_references":[{"type":"tool_reference","tool_name":"mcp__cliproxy__gone"},{"type":"tool_reference","tool_name":"client_tool"}]}}]}]}`
+		got, local := g.PrepareLocal(ctx, "allowed", []byte(payload))
+		if local != nil {
+			t.Fatal("expected nil local for explicit empty tools")
+		}
+		if strings.Contains(string(got), "mcp__cliproxy__gone") || !strings.Contains(string(got), "client_tool") {
+			t.Fatalf("expected dangling remote reference dropped while keeping client_tool: %s", got)
+		}
+		if called {
+			t.Fatal("expected zero upstream connector discovery calls")
+		}
+	})
+}
