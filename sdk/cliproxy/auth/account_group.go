@@ -215,7 +215,7 @@ func (m *Manager) releaseAccountGroupSiblingQuota(ctx context.Context, reporter 
 		if executionSeq > 0 && sibling.cooldownRecordedSeq > 0 && executionSeq <= sibling.cooldownRecordedSeq {
 			return false
 		}
-		if !startedAt.IsZero() && sibling.Quota.ExceededAt.After(startedAt) {
+		if effectiveCredQuotaForceUntil(sibling).After(now) || sibling.quotaForceCooldownUntil.After(now) || !startedAt.IsZero() && sibling.Quota.ExceededAt.After(startedAt) {
 			return false
 		}
 		releaseCredentialQuota(sibling, sibling.Clone(), now, false)

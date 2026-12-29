@@ -620,6 +620,10 @@ func (m *Manager) RestoreCooldownStates(ctx context.Context) error {
 			!auth.LastRefreshedAt.Equal(base.lastRefreshedAt)
 	}
 	m.noteDisprovenLocked(records, now)
+	// Live state is cleared before the merge, so a voided deadline cannot be paired with a newer report.
+	for _, cleared := range m.adoptQuotaClearsLocked(records, now) {
+		snapshotsByID[cleared.ID] = cleared
+	}
 	for _, record := range records {
 		if strings.TrimSpace(record.Model) == "" {
 			authLevelRecords = append(authLevelRecords, record)
@@ -1885,9 +1889,11 @@ func (m *Manager) ResetQuota(ctx context.Context, authID string) (*Auth, []strin
 
 	trackCooldownState := m.cooldownStore != nil
 
+	// Dated no earlier than any report held, so a peer with a fast clock is still covered.
+	clearedAt := laterTime(now, latestQuotaReport(auth))
 	ResetCredentialQuota(auth, nil, now)
 	// Recorded even when nothing cooled here: another instance may still hold the cooldown.
-	m.noteQuotaClearLocked(auth.ID, "", quotaClear{all: now})
+	m.noteQuotaClearLocked(auth.ID, "", quotaClear{all: clearedAt})
 	// The management callback lists the models reconciled by the account reset,
 	// including siblings that only carried the propagated account quota.
 	for key := range auth.ModelStates {
@@ -1998,7 +2004,13 @@ func (m *Manager) cooldownStateRecordsSnapshot() []CooldownStateRecord {
 		}
 		records = append(records, m.cooldownStateRecordsForAuthLocked(auth, now)...)
 	}
-	records = attachQuotaClears(records, m.quotaClears)
+	clears := map[quotaClearKey]quotaClear{}
+	for key, clear := range m.quotaClears {
+		if !clear.expired(now) {
+			clears[key] = clear
+		}
+	}
+	records = attachQuotaClears(records, clears)
 	m.mu.RUnlock()
 
 	sort.Slice(records, func(i, j int) bool {
@@ -2498,7 +2510,18 @@ func (m *Manager) markResult(ctx context.Context, result Result) bool {
 		if started := result.startedOrDispatchedAt(); result.Success && !result.SkipQuotaObservation && !started.IsZero() {
 			m.noteProvenLocked(auth.ID, modelKey, started)
 		}
-		if result.Success && m.noteSuccessClearsLocked(auth, modelKey, coolingBefore, result.startedOrDispatchedAt(), now) {
+		if policy.QuotaFailure(result) {
+			observed := result.ObservedAt
+			if observed.IsZero() {
+				observed = now
+			}
+			if at := m.afterClearsLocked(auth.ID, modelKey, observed); at.After(observed) {
+				stampQuotaExceeded(auth, modelKey, result.CredentialScope, at)
+				authSnapshot = auth.Clone()
+				cooldownStateChanged = trackCooldownState
+			}
+		}
+		if result.Success && !result.SkipQuotaObservation && m.noteSuccessClearsLocked(auth, modelKey, coolingBefore, result.startedOrDispatchedAt(), now) {
 			cooldownStateChanged = trackCooldownState
 		}
 	}

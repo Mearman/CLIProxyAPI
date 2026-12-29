@@ -771,6 +771,8 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
 		devinQuotaRestored := mode == updateModeRefresh && ApplyDevinQuotaRestoration(auth, existing, now)
 		if devinQuotaRestored {
 			cooldownStateChanged = true
+			// A peer still holding the cooldown would otherwise hand it back.
+			m.noteQuotaClearLocked(auth.ID, "", quotaClear{credential: now})
 		} else if existing.Quota.Exceeded && existing.Quota.Reason == "credential_quota" && existing.Quota.NextRecoverAt.After(now) {
 			auth.Unavailable = existing.Unavailable
 			if clearedAuthGrantRetry {
@@ -1172,6 +1174,12 @@ func (m *Manager) RemoveIf(ctx context.Context, id string, predicate func(*Auth)
 	removedEpoch := existing.RegistrationEpoch
 	delete(m.auths, id)
 	delete(m.lastQuotaProbe, id)
+	delete(m.quotaProbes, id)
+	for key := range m.quotaProven {
+		if key.authID == id {
+			delete(m.quotaProven, key)
+		}
+	}
 	m.persistRefreshBaselines.Delete(id)
 	m.notifyAuthChangeLocked(id)
 	if m.modelPoolOffsets != nil {

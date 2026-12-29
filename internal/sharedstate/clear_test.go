@@ -154,3 +154,46 @@ func TestASuccessIsNotOverwrittenByAnOlderPeerCooldown(t *testing.T) {
 	settle(t, limited, healthy)
 	wantCooled(t, false, limited, healthy)
 }
+
+func (i instance) fail(model string, status int, retryAfter time.Duration, message string) {
+	i.manager.MarkResult(context.Background(), cliproxyauth.Result{
+		AuthID: clearTestAuth, Provider: "claude", Model: model, RetryAfter: &retryAfter,
+		Error: &cliproxyauth.Error{HTTPStatus: status, Message: message},
+	})
+}
+
+func TestASuccessOnOneModelKeepsAnotherModelsCooldown(t *testing.T) {
+	remote := newFakeRemote()
+	limited := newInstance(t, t.TempDir(), "host-a", remote)
+	healthy := newInstance(t, t.TempDir(), "host-b", remote)
+	limited.fail(clearTestModel, http.StatusTooManyRequests, time.Hour, "rate limit")
+	healthy.manager.MarkResult(context.Background(), cliproxyauth.Result{
+		AuthID: clearTestAuth, Provider: "claude", Model: "claude-other-model", Success: true, StartedAt: time.Now(),
+	})
+	settle(t, limited, healthy)
+	wantCooled(t, true, limited, healthy)
+}
+
+func TestAShorterQuotaAfterAResetReplacesTheVoidedDeadline(t *testing.T) {
+	remote := newFakeRemote()
+	first := newInstance(t, t.TempDir(), "host-a", remote)
+	stale := newInstance(t, t.TempDir(), "host-b", remote)
+	first.exhaust()
+	settle(t, first, stale)
+	reset(t, first)
+	first.fail(clearTestModel, http.StatusTooManyRequests, time.Hour, "rate limit")
+	settle(t, first, stale)
+
+	for n, i := range []instance{first, stale} {
+		auth, _ := i.manager.GetByID(clearTestAuth)
+		latest := auth.NextRetryAfter
+		for _, state := range auth.ModelStates {
+			if state.NextRetryAfter.After(latest) {
+				latest = state.NextRetryAfter
+			}
+		}
+		if wait := time.Until(latest); wait <= 0 || wait > 2*time.Hour {
+			t.Errorf("instance %d cooled for %v, want about an hour", n, wait)
+		}
+	}
+}

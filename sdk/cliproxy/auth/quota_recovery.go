@@ -115,6 +115,13 @@ func (m *Manager) StartQuotaRecovery(ctx context.Context) {
 func (m *Manager) dueQuotaProbes(now time.Time) []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.pruneQuotaClearsLocked(now)
+	// A later cooldown starts with a fresh spread and no old failures.
+	for id, schedule := range m.quotaProbes {
+		if !schedule.running && !credentialQuotaRecoverable(m.auths[id], now) {
+			delete(m.quotaProbes, id)
+		}
+	}
 	var due []string
 	for id, auth := range m.auths {
 		if !credentialQuotaRecoverable(auth, now) || auth.Quota.NextRecoverAt.Sub(now) <= quotaProbeInterval {
@@ -149,7 +156,7 @@ func (m *Manager) runQuotaProbe(ctx context.Context, id string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	schedule := m.quotaProbes[id]
-	if cleared {
+	if cleared || schedule == nil {
 		delete(m.quotaProbes, id)
 		return
 	}

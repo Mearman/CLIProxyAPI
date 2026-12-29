@@ -47,6 +47,7 @@ func (s *ModelAvailabilitySummary) ObserveQuota(q QuotaState) {
 	}
 	s.Quota.Exceeded = true
 	s.Quota.Reason = "quota"
+	s.Quota.ExceededAt = laterTime(s.Quota.ExceededAt, q.ExceededAt)
 	if s.Quota.NextRecoverAt.IsZero() || (!q.NextRecoverAt.IsZero() && q.NextRecoverAt.Before(s.Quota.NextRecoverAt)) {
 		s.Quota.NextRecoverAt = q.NextRecoverAt
 	}
