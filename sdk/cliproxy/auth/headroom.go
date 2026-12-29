@@ -169,11 +169,28 @@ func (m *Manager) PollQuota(ctx context.Context, now time.Time) error {
 		default:
 			continue
 		}
+		if !m.beginQuotaProbe(a.ID, now) {
+			continue
+		}
 		if err := m.pollAccount(ctx, a, url, now); err != nil {
 			failures = append(failures, fmt.Errorf("%s quota: %w", a.Provider, err))
 		}
 	}
 	return errors.Join(failures...)
+}
+
+// Even a failed probe or a plan offering only one window gets at most one attempt per freshness interval.
+func (m *Manager) beginQuotaProbe(id string, now time.Time) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.lastQuotaProbe == nil {
+		m.lastQuotaProbe = make(map[string]time.Time)
+	}
+	if last, ok := m.lastQuotaProbe[id]; ok && now.Sub(last) < quota.FreshFor {
+		return false
+	}
+	m.lastQuotaProbe[id] = now
+	return true
 }
 
 func (m *Manager) pollAccount(ctx context.Context, a *Auth, url string, now time.Time) error {

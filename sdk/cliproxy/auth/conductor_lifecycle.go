@@ -1171,6 +1171,7 @@ func (m *Manager) RemoveIf(ctx context.Context, id string, predicate func(*Auth)
 	provider := strings.TrimSpace(existing.Provider)
 	removedEpoch := existing.RegistrationEpoch
 	delete(m.auths, id)
+	delete(m.lastQuotaProbe, id)
 	m.persistRefreshBaselines.Delete(id)
 	m.notifyAuthChangeLocked(id)
 	if m.modelPoolOffsets != nil {
