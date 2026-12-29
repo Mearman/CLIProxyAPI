@@ -1,8 +1,8 @@
-package helps
+package quota
 
 import "testing"
 
-func TestClaudeUsageHasHeadroomNeedsEveryAccountWindow(t *testing.T) {
+func TestClaudeHasHeadroomNeedsEveryAccountWindow(t *testing.T) {
 	for body, want := range map[string]bool{
 		`{"five_hour":{"utilization":0},"seven_day":{"utilization":20.1}}`:                                    true,
 		`{"five_hour":{"utilization":0},"seven_day":{"utilization":20},"seven_day_opus":{"utilization":100}}`: true,
@@ -12,8 +12,8 @@ func TestClaudeUsageHasHeadroomNeedsEveryAccountWindow(t *testing.T) {
 		`{"five_hour":{},"seven_day":{}}`:                                                                     false,
 		`not json`:                                                                                            false,
 	} {
-		if got := ClaudeUsageHasHeadroom([]byte(body)); got != want {
-			t.Errorf("ClaudeUsageHasHeadroom(%s) = %v, want %v", body, got, want)
+		if got := ClaudeHasHeadroom([]byte(body)); got != want {
+			t.Errorf("ClaudeHasHeadroom(%s) = %v, want %v", body, got, want)
 		}
 	}
 }

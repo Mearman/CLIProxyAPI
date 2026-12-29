@@ -2,9 +2,12 @@ package auth
 
 import (
 	"context"
+	"fmt"
 	"math/rand/v2"
 	"strings"
 	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/quota"
 )
 
 const (
@@ -15,12 +18,6 @@ const (
 	// quotaProbeMaxBackoff caps the delay after repeated probe failures.
 	quotaProbeMaxBackoff = time.Hour
 )
-
-// QuotaProber is implemented by executors that can read a credential's current quota without spending it.
-type QuotaProber interface {
-	// ProbeQuotaHeadroom reports whether every account-wide quota window of auth has room left. It returns false with a nil error for a credential it cannot judge.
-	ProbeQuotaHeadroom(ctx context.Context, auth *Auth) (bool, error)
-}
 
 func credentialQuotaRecoverable(auth *Auth, now time.Time) bool {
 	return auth != nil && !auth.Disabled && auth.Status != StatusDisabled &&
@@ -43,15 +40,18 @@ func (m *Manager) ReconcileQuota(ctx context.Context, authID string) (bool, erro
 	if snapshot == nil {
 		return false, nil
 	}
-	prober, ok := m.executorFor(executorKeyFromAuth(snapshot)).(QuotaProber)
-	if !ok {
+	// Only Claude OAuth logins have a usage response that says whether the account has room.
+	if snapshot.Provider != "claude" || snapshot.AuthKind() != AuthKindOAuth {
 		return false, nil
 	}
 	// The clear is dated before the read so that a 429 arriving during it wins.
 	startedAt := time.Now()
-	headroom, errProbe := prober.ProbeQuotaHeadroom(ctx, snapshot)
-	if errProbe != nil || !headroom {
-		return false, errProbe
+	usage, errProbe := m.readUsage(ctx, snapshot, claudeUsageURL)
+	if errProbe != nil {
+		return false, fmt.Errorf("claude usage: %w", errProbe)
+	}
+	if !quota.ClaudeHasHeadroom(usage) {
+		return false, nil
 	}
 
 	releaseMutation := m.lockAuthMutation(snapshot.ID)

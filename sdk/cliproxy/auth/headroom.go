@@ -108,6 +108,8 @@ func clientProject(ctx context.Context, projects map[string]string) string {
 	return project
 }
 
+const claudeUsageURL = "https://api.anthropic.com/api/oauth/usage"
+
 type trendKey struct{}
 
 func (m *Manager) withTrend(ctx context.Context) context.Context {
@@ -163,7 +165,7 @@ func (m *Manager) PollQuota(ctx context.Context, now time.Time) error {
 		var url string
 		switch a.Provider {
 		case "claude":
-			url = "https://api.anthropic.com/api/oauth/usage"
+			url = claudeUsageURL
 		case "codex":
 			url = "https://chatgpt.com/backend-api/wham/usage"
 		default:
@@ -193,12 +195,13 @@ func (m *Manager) beginQuotaProbe(id string, now time.Time) bool {
 	return true
 }
 
-func (m *Manager) pollAccount(ctx context.Context, a *Auth, url string, now time.Time) error {
+// readUsage fetches an OAuth account's usage response with the credential's existing transport.
+func (m *Manager) readUsage(ctx context.Context, a *Auth, url string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if a.Provider == "claude" {
 		req.Header.Set("Anthropic-Beta", "oauth-2025-04-20")
@@ -206,12 +209,20 @@ func (m *Manager) pollAccount(ctx context.Context, a *Auth, url string, now time
 	}
 	resp, err := m.HttpRequest(ctx, a, req)
 	if err != nil {
-		return errors.New("request failed")
+		return nil, errors.New("request failed")
 	}
 	data, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	closeErr := resp.Body.Close()
 	if readErr != nil || closeErr != nil || resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("could not read response (HTTP %d)", resp.StatusCode)
+		return nil, fmt.Errorf("could not read response (HTTP %d)", resp.StatusCode)
+	}
+	return data, nil
+}
+
+func (m *Manager) pollAccount(ctx context.Context, a *Auth, url string, now time.Time) error {
+	data, err := m.readUsage(ctx, a, url)
+	if err != nil {
+		return err
 	}
 	samples := quota.Active(quota.Sample{Account: a.ID, Provider: a.Provider, Observed: now}, data)
 	if len(samples) == 0 {

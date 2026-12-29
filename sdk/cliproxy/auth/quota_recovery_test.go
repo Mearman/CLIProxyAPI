@@ -2,7 +2,10 @@ package auth
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -13,11 +16,19 @@ type quotaProbeExecutor struct {
 	during   func()
 }
 
-func (e *quotaProbeExecutor) ProbeQuotaHeadroom(context.Context, *Auth) (bool, error) {
+func (e *quotaProbeExecutor) HttpRequest(_ context.Context, _ *Auth, req *http.Request) (*http.Response, error) {
+	if req.URL.String() != claudeUsageURL {
+		return nil, fmt.Errorf("unexpected usage URL %s", req.URL)
+	}
 	if e.during != nil {
 		e.during()
 	}
-	return e.headroom, nil
+	utilization := 100
+	if e.headroom {
+		utilization = 0
+	}
+	body := fmt.Sprintf(`{"five_hour":{"utilization":%d,"resets_at":null},"seven_day":{"utilization":20}}`, utilization)
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 }
 
 func exhaustedProbeManager(t *testing.T) (*Manager, *quotaProbeExecutor, func()) {
@@ -25,7 +36,7 @@ func exhaustedProbeManager(t *testing.T) (*Manager, *quotaProbeExecutor, func())
 	m := NewManager(nil, nil, nil)
 	executor := &quotaProbeExecutor{stub429CooldownExecutor: stub429CooldownExecutor{id: "claude"}}
 	m.RegisterExecutor(executor)
-	if _, err := m.Register(context.Background(), &Auth{ID: "login.json", Provider: "claude"}); err != nil {
+	if _, err := m.Register(context.Background(), &Auth{ID: "login.json", Provider: "claude", Attributes: map[string]string{"auth_kind": "oauth"}}); err != nil {
 		t.Fatalf("Register() error = %v", err)
 	}
 	exhaust := func() {
