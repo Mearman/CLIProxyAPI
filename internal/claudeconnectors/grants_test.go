@@ -126,6 +126,7 @@ func TestAccountGrantsScopeClaudeMessagesAndMCP(t *testing.T) {
 		t.Fatalf("gate approval did not reach the granted account: %s", response)
 	}
 
+	callsBeforeRevocation := calls.Load()
 	delete(grants[0].Accounts, "b")
 	reply := marshal(map[string]any{"stop_reason": "tool_use", "content": []any{
 		map[string]any{"type": "tool_use", "id": "tool1", "name": edit.Name, "input": args},
@@ -133,8 +134,8 @@ func TestAccountGrantsScopeClaudeMessagesAndMCP(t *testing.T) {
 	tracked := TrackWireTools(ctx)
 	ObserveWireTools(tracked, ojson.NewDoc(prepared), true, nil)
 	turn, err := local.Resolve(tracked, prepared, reply, true)
-	if err != nil || !ojson.GetBytes(turn.Continue, "messages.2.content.0.is_error").Bool() || calls.Load() != 1 {
-		t.Fatal("an already advertised tool bypassed grant revocation")
+	if err != nil || !ojson.GetBytes(turn.Continue, "messages.2.content.0.is_error").Bool() || calls.Load() != callsBeforeRevocation {
+		t.Fatalf("revoked tool calls before = %d, after = %d, result = %s, error = %v", callsBeforeRevocation, calls.Load(), turn.Continue, err)
 	}
 }
 
