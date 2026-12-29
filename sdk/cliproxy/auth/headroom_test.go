@@ -99,3 +99,45 @@ access:
 		}
 	}
 }
+
+func TestBorrowerCannotAddressAnOwnerOrImpersonateAnotherProject(t *testing.T) {
+	manager := NewManager(nil, nil, nil)
+	cfg := &config.Config{}
+	cfg.PrefixClientKeys = map[string][]string{"private": {"owner"}}
+	cfg.ForceModelPrefix = true
+	cfg.Routing.SessionAffinity = true
+	cfg.Routing.Reserves = map[string]config.Reserve{"private": {DedicatedFor: "team", BorrowPolicy: config.BorrowPolicy{
+		Owner: "proxy", Enabled: true, Projects: []string{"project"}, ClientProjects: map[string]string{"borrower": "project"}, Reserve: 20, Ceiling: 45,
+	}}}
+	manager.SetConfig(cfg)
+	a := &Auth{ID: "reserve", Provider: "claude", Prefix: "private"}
+	now := time.Now()
+	for _, kind := range []string{"weekly", "session"} {
+		for _, when := range []time.Time{now.Add(-time.Hour), now} {
+			manager.History.Add(now, true, quota.Sample{Account: a.ID, Kind: kind, Used: 10, Observed: when, Reset: now.Add(time.Hour)})
+		}
+	}
+	opts := cliproxyexecutor.Options{}
+	borrower := usage.WithAPIKey(context.Background(), "borrower")
+	if manager.ClientMayUseModel(borrower, "private/model") || manager.selectionEligibility(borrower, opts).allows(a, "private/model") {
+		t.Fatal("borrower may address owner directly")
+	}
+	if !manager.selectionEligibility(borrower, opts).allows(a, "model") {
+		t.Fatal("permitted borrower refused")
+	}
+	mapped := manager.captureWorkload(borrower, cliproxyexecutor.Request{}, &opts)
+	if w := usage.WorkloadFromContext(mapped); w.Project != "project" || w.Source != "client-key" {
+		t.Fatal(w)
+	}
+	for _, ctx := range []context.Context{
+		usage.WithWorkload(borrower, usage.Workload{Project: "another"}),
+		usage.WithWorkload(usage.WithAPIKey(context.Background(), "unknown"), usage.Workload{Project: "project"}),
+	} {
+		if manager.selectionEligibility(ctx, opts).allows(a, "model") {
+			t.Fatal("accepted a spoofed workload")
+		}
+	}
+	if !manager.selectionEligibility(usage.WithAPIKey(context.Background(), "owner"), opts).allows(a, "private/model") {
+		t.Fatal("owner refused")
+	}
+}

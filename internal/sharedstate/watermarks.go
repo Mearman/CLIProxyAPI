@@ -18,6 +18,9 @@ import (
 
 const watermarkPrefix = "shared/quota/v1/"
 
+// Auth stores recurse into subdirectories and treat every .json file as a credential.
+const watermarkFile = "quota-v1.snapshot"
+
 type watermarkBatch struct {
 	Version int            `json:"version"`
 	Samples []quota.Sample `json:"samples"`
@@ -27,7 +30,9 @@ type watermarks struct {
 	remote   Remote
 	dir, run string
 	seen     map[string]string
-	sent     time.Time
+	sent     map[string]int
+	saved    int
+	newest   time.Time
 }
 
 func (w *watermarks) sync(ctx context.Context, h *quota.History, now time.Time) error {
@@ -38,6 +43,16 @@ func (w *watermarks) sync(ctx context.Context, h *quota.History, now time.Time) 
 			problems = append(problems, err)
 		}
 		cutoff := now.Add(-7 * 24 * time.Hour).UTC().Format("2006010215")
+		for key := range w.seen {
+			if strings.TrimPrefix(key, watermarkPrefix) < cutoff {
+				delete(w.seen, key)
+			}
+		}
+		for hour := range w.sent {
+			if hour < cutoff {
+				delete(w.sent, hour)
+			}
+		}
 		for _, o := range objects {
 			if strings.TrimPrefix(o.Key, watermarkPrefix) < cutoff {
 				continue
@@ -63,28 +78,34 @@ func (w *watermarks) sync(ctx context.Context, h *quota.History, now time.Time) 
 	if len(local) == 0 {
 		return errors.Join(problems...)
 	}
-	if w.dir != "" {
+	if w.dir != "" && (len(local) != w.saved || !local[len(local)-1].Observed.Equal(w.newest)) {
 		data, err := json.Marshal(watermarkBatch{1, local})
 		if err != nil {
 			return err
 		}
-		file := filepath.Join(w.dir, "quota-v1.json")
+		file := filepath.Join(w.dir, watermarkFile)
 		if err := os.WriteFile(file+".new", data, 0600); err != nil {
 			return err
 		}
 		if err := os.Rename(file+".new", file); err != nil {
 			return err
 		}
+		w.saved = len(local)
+		w.newest = local[len(local)-1].Observed
 	}
 	if w.remote != nil {
+		if w.sent == nil {
+			w.sent = make(map[string]int)
+		}
 		hours := map[string][]quota.Sample{}
 		for _, s := range local {
-			if !s.Observed.Before(w.sent.Truncate(time.Hour)) {
-				key := s.Observed.UTC().Format("2006010215")
-				hours[key] = append(hours[key], s)
-			}
+			key := s.Observed.UTC().Format("2006010215")
+			hours[key] = append(hours[key], s)
 		}
 		for hour, batch := range hours {
+			if w.sent[hour] == len(batch) {
+				continue
+			}
 			data, err := json.Marshal(watermarkBatch{1, batch})
 			if err != nil {
 				return err
@@ -92,8 +113,8 @@ func (w *watermarks) sync(ctx context.Context, h *quota.History, now time.Time) 
 			if err := w.remote.PutShared(ctx, watermarkPrefix+hour+"/"+w.run+".json", data); err != nil {
 				return err
 			}
+			w.sent[hour] = len(batch)
 		}
-		w.sent = now
 	}
 	return errors.Join(problems...)
 }
@@ -107,7 +128,7 @@ func RunWatermarks(ctx context.Context, m *auth.Manager, remote Remote, dir stri
 			log.Warnf("quota history directory: %v", err)
 			return
 		}
-		data, err := os.ReadFile(filepath.Join(w.dir, "quota-v1.json"))
+		data, err := os.ReadFile(filepath.Join(w.dir, watermarkFile))
 		if err == nil {
 			var b watermarkBatch
 			if err := json.Unmarshal(data, &b); err != nil || b.Version != 1 {
@@ -129,6 +150,11 @@ func RunWatermarks(ctx context.Context, m *auth.Manager, remote Remote, dir stri
 	for {
 		select {
 		case <-ctx.Done():
+			final, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if err := w.sync(final, &m.History, time.Now()); err != nil {
+				log.Warnf("final quota sync: %v", err)
+			}
 			return
 		case <-time.After(time.Minute + rand.N(30*time.Second)):
 			sync()
