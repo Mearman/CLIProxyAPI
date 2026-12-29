@@ -759,7 +759,8 @@ func (s *session) listTools(ctx context.Context, client *http.Client, token stri
 
 // ServeClient handles a request authenticated by the server's native access middleware.
 func (g *Gateway) ServeClient(w http.ResponseWriter, r *http.Request, principal string) {
-	if g.manager == nil || capabilityPolicy(g.config(), principal) == nil {
+	cfg := g.config()
+	if g.manager == nil || capabilityPolicy(cfg, principal) == nil {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
@@ -770,17 +771,16 @@ func (g *Gateway) ServeClient(w http.ResponseWriter, r *http.Request, principal 
 		}
 		return tools
 	}, func(ctx context.Context, name string, arguments map[string]json.RawMessage) (json.RawMessage, error) {
-		return g.call(ctx, principal, name, arguments)
-	})
-}
-
-func (g *Gateway) call(ctx context.Context, principal, name string, arguments map[string]json.RawMessage) (json.RawMessage, error) {
-	for _, entry := range g.tools(ctx, principal) {
-		if entry.Name == name {
-			return g.invoke(ctx, principal, entry, arguments)
+		for _, entry := range g.tools(ctx, principal) {
+			if entry.Name == name {
+				if err := mcpgateway.CheckDirectToolCall(ctx, cfg.ConnectorCallGate, principal, entry.tool, arguments); err != nil {
+					return nil, err
+				}
+				return g.invoke(ctx, principal, entry, arguments)
+			}
 		}
-	}
-	return nil, fmt.Errorf("Claude connector tool is unavailable: %w", mcpgateway.ErrUnknownTool)
+		return nil, fmt.Errorf("Claude connector tool is unavailable: %w", mcpgateway.ErrUnknownTool)
+	})
 }
 
 func (g *Gateway) invoke(ctx context.Context, principal string, entry target, arguments map[string]json.RawMessage) (json.RawMessage, error) {

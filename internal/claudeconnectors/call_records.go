@@ -9,7 +9,6 @@ import (
 
 	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
-	"github.com/router-for-me/CLIProxyAPI/v8/internal/mcpgateway"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -26,11 +25,6 @@ const (
 	toolIDPrefix   = "toolu_"
 	recordIDPrefix = "mcptoolu_"
 )
-
-// changesNothing reports whether the tool declares itself read-only. A tool that declares nothing may write.
-func changesNothing(tool mcpgateway.Tool) bool {
-	return ojson.GetBytes(tool.Annotations, "readOnlyHint").Type == ojson.True
-}
 
 // record adds the pair for a finished call to the content the client is sent.
 func (l *LocalTools) record(call ojson.Result, result json.RawMessage) {

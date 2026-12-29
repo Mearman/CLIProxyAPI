@@ -561,6 +561,10 @@ func (g *Gateway) targets(ctx context.Context, principal string) []target {
 			key := entry.server.name + "\x00" + entry.capability + "\x00" + entry.tool.Name
 			if i, found := index[key]; found {
 				merged[i].accounts = append(merged[i].accounts, entry.accounts...)
+				// A shared tool is read-only only if every account's definition declares it so.
+				if mcpgateway.IsReadOnly(merged[i].tool) && !mcpgateway.IsReadOnly(entry.tool) {
+					merged[i].tool.Annotations = nil
+				}
 				continue
 			}
 			index[key] = len(merged)
@@ -689,7 +693,8 @@ func (g *Gateway) BindTools(ctx context.Context, principal string) ([]mcpgateway
 
 // ServeClient handles the MCP endpoint for a client authenticated by the server's native access middleware.
 func (g *Gateway) ServeClient(w http.ResponseWriter, r *http.Request, principal string) {
-	if len(g.grants(g.config(), principal)) == 0 {
+	cfg := g.config()
+	if len(g.grants(cfg, principal)) == 0 {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
@@ -707,6 +712,9 @@ func (g *Gateway) ServeClient(w http.ResponseWriter, r *http.Request, principal 
 			}
 			for _, entry := range g.targets(ctx, principal) {
 				if entry.tool.Name == name {
+					if err := mcpgateway.CheckDirectToolCall(ctx, cfg.ConnectorCallGate, principal, entry.tool, args); err != nil {
+						return nil, err
+					}
 					return g.invoke(ctx, principal, entry, args)
 				}
 			}

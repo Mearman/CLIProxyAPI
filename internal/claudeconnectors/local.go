@@ -364,7 +364,7 @@ func (l *LocalTools) Resolve(ctx context.Context, payload, response []byte, allo
 		executed = append(executed, entry)
 		result := l.result(ctx, id, entry, block.Get("input"))
 		results = append(results, result)
-		if wireToolAllowed(ctx, entry.Name) && !changesNothing(entry.Tool) {
+		if wireToolAllowed(ctx, entry.Name) && !mcpgateway.IsReadOnly(entry.Tool) {
 			l.record(block, result)
 		}
 	}
@@ -400,9 +400,7 @@ func (l *LocalTools) result(ctx context.Context, id string, entry mcpgateway.Bou
 	case input.Exists() && json.Unmarshal([]byte(input.Raw), &args) != nil:
 		err = fmt.Errorf("invalid Claude connector arguments")
 	default:
-		if !changesNothing(entry.Tool) {
-			err = checkCall(ctx, l.gate, l.caller, entry.Name, input)
-		}
+		err = mcpgateway.CheckToolCall(ctx, l.gate, entry.Tool, l.caller.Session, l.caller.Agent, json.RawMessage(input.Raw))
 		if err == nil {
 			raw, err = entry.Call(ctx, args)
 		}
