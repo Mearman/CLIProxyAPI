@@ -24,6 +24,11 @@ type BorrowPolicy struct {
 }
 
 func (c *Config) validateReserves() error {
+	for key, project := range c.ClientKeyProjects {
+		if strings.TrimSpace(key) == "" || strings.TrimSpace(project) == "" || key != strings.TrimSpace(key) || project != strings.TrimSpace(project) {
+			return fmt.Errorf("client-key-projects requires non-empty keys and project names without surrounding whitespace")
+		}
+	}
 	seen := map[string]bool{}
 	for prefix, r := range c.Routing.Reserves {
 		p := r.BorrowPolicy
@@ -44,6 +49,9 @@ func (c *Config) validateReserves() error {
 		for key, project := range p.ClientProjects {
 			if strings.TrimSpace(key) == "" || strings.TrimSpace(project) == "" || !slices.Contains(p.Projects, project) || slices.Contains(c.PrefixClientKeys[prefix], key) || seen[key] {
 				return fmt.Errorf("invalid or ambiguous borrower for %s", prefix)
+			}
+			if mapped, ok := c.ClientKeyProjects[key]; ok && project != mapped {
+				return fmt.Errorf("client project conflicts with borrower mapping for %s", prefix)
 			}
 			seen[key] = true
 		}

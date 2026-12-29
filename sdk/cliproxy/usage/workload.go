@@ -45,21 +45,28 @@ func WorkloadLabel(s string) string {
 // TakeWorkload strips the reserved header namespace even on malformed or duplicate input.
 func TakeWorkload(ctx context.Context, h http.Header) context.Context {
 	w := WorkloadFromContext(ctx)
+	var projects, repos []string
 	for key, values := range h {
 		name := strings.ToLower(key)
 		if !strings.HasPrefix(name, "x-workload-") {
 			continue
 		}
 		delete(h, key)
-		if len(values) != 1 {
-			continue
-		}
 		switch name {
 		case "x-workload-project":
-			w.Project = WorkloadLabel(values[0])
+			projects = append(projects, values...)
 		case "x-workload-repo":
-			w.Repo = WorkloadLabel(values[0])
+			repos = append(repos, values...)
 		}
+	}
+	if len(projects) == 1 {
+		w.Project = WorkloadLabel(projects[0])
+	}
+	if len(repos) == 1 {
+		w.Repo = WorkloadLabel(repos[0])
+	}
+	if len(projects) != 1 && len(repos) != 1 {
+		return ctx
 	}
 	if w.Repo != "" || w.Project != "" {
 		w.Source = "header"

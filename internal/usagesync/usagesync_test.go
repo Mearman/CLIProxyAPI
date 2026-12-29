@@ -219,3 +219,30 @@ func TestNewRejectsAnUnusableHost(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkloadSurvivesJournalRoundTrip(t *testing.T) {
+	sink := newMemorySink()
+	syncer := newSyncer(t, t.TempDir(), sink)
+	labelled := record("labelled")
+	labelled.SessionID = "session"
+	labelled.Repo = "org/repo"
+	labelled.Project = "team"
+	labelled.AttributionSource = "client-key"
+	syncer.HandleUsage(context.Background(), labelled)
+	syncer.HandleUsage(context.Background(), record("legacy"))
+	if err := syncer.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.objects) != 1 {
+		t.Fatal("expected one sealed batch")
+	}
+	for _, data := range sink.objects {
+		rows, err := Decode(data)
+		if err != nil || len(rows) != 2 {
+			t.Fatal(err, len(rows))
+		}
+		if rows[0].SessionID != "session" || rows[0].Repo != "org/repo" || rows[0].Project != "team" || rows[0].AttributionSource != "client-key" || rows[1].Project != "" || rows[1].SessionID != "" || rows[1].Repo != "" {
+			t.Fatal(rows)
+		}
+	}
+}

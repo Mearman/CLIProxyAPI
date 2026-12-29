@@ -122,6 +122,9 @@ func BuildConfigChangeDetails(oldCfg, newCfg *config.Config) []string {
 	if !reflect.DeepEqual(oldCfg.PrefixClientKeys, newCfg.PrefixClientKeys) {
 		changes = append(changes, "prefix-client-keys: updated (keys redacted)")
 	}
+	if !reflect.DeepEqual(oldCfg.ClientKeyProjects, newCfg.ClientKeyProjects) {
+		changes = append(changes, "client-key-projects: updated (keys redacted)")
+	}
 	if !reflect.DeepEqual(oldCfg.ClientKeyProviders, newCfg.ClientKeyProviders) {
 		changes = append(changes, "client-key-providers: updated (keys redacted)")
 	}

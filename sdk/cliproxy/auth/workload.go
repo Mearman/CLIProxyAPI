@@ -50,16 +50,20 @@ func (m *Manager) captureWorkload(ctx context.Context, req cliproxyexecutor.Requ
 	}
 	w := usage.WorkloadFromContext(ctx)
 	if cfg, _ := m.runtimeConfig.Load().(*config.Config); cfg != nil && w.Project == "" {
-		for _, reserve := range cfg.Routing.Reserves {
-			if !reserve.BorrowPolicy.Enabled {
-				continue
+		project := clientProject(ctx, cfg.ClientKeyProjects)
+		if project == "" {
+			for _, reserve := range cfg.Routing.Reserves {
+				if reserve.BorrowPolicy.Enabled {
+					project = clientProject(ctx, reserve.BorrowPolicy.ClientProjects)
+					if project != "" {
+						break
+					}
+				}
 			}
-			if project := clientProject(ctx, reserve.BorrowPolicy); project != "" {
-				w.Project = usage.WorkloadLabel(project)
-				w.Source = "client-key"
-				ctx = usage.WithWorkload(ctx, w)
-				break
-			}
+		}
+		if w.Project = usage.WorkloadLabel(project); w.Project != "" {
+			w.Source = "client-key"
+			ctx = usage.WithWorkload(ctx, w)
 		}
 	}
 	workloadPayload := opts.OriginalRequest

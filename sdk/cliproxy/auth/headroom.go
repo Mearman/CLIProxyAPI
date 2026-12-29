@@ -72,7 +72,7 @@ func canBorrow(ctx context.Context, p config.BorrowPolicy, windows []quota.Windo
 	if !p.Enabled || p.Owner != "proxy" {
 		return false
 	}
-	project := clientProject(ctx, p)
+	project := clientProject(ctx, p.ClientProjects)
 	if project == "" || !slices.Contains(p.Projects, project) {
 		return false
 	}
@@ -97,10 +97,10 @@ func canBorrow(ctx context.Context, p config.BorrowPolicy, windows []quota.Windo
 	return short && weekly
 }
 
-func clientProject(ctx context.Context, p config.BorrowPolicy) string {
+func clientProject(ctx context.Context, projects map[string]string) string {
 	key := usage.APIKeyFromContext(ctx)
 	project := ""
-	for client, name := range p.ClientProjects {
+	for client, name := range projects {
 		if len(key) > 0 && subtle.ConstantTimeCompare([]byte(client), []byte(key)) == 1 {
 			project = name
 		}
