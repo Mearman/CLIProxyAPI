@@ -31,8 +31,11 @@ const (
 	// maxToolName is the longest tool name the Messages API accepts.
 	maxToolName = 64
 
-	catalogTTL      = 5 * time.Minute
-	catalogRetryTTL = 30 * time.Second
+	catalogTTL         = 5 * time.Minute
+	catalogRetryTTL    = 30 * time.Second
+	catalogRetryMaxTTL = 5 * time.Minute
+	authFailureBaseTTL = 5 * time.Minute
+	authFailureMaxTTL  = time.Hour
 	// expiryMargin renews an access token before a request made with it could outlive it.
 	expiryMargin = 5 * time.Minute
 )
@@ -45,9 +48,17 @@ type accessToken struct {
 	expires     time.Time
 }
 
+type refreshResult struct {
+	value     string
+	fromCache bool
+}
+
 type catalog struct {
-	tools   []mcpgateway.Tool
-	expires time.Time
+	tools       []mcpgateway.Tool
+	refreshHash [32]byte
+	expires     time.Time
+	failures    int
+	lastErr     string
 }
 
 type account struct {
@@ -95,6 +106,7 @@ type Gateway struct {
 	firstListWait time.Duration
 	// refreshes shares one token refresh per account among its callers.
 	refreshes singleflight.Group
+	now       func() time.Time
 }
 
 // New returns a gateway over the stored accounts.
@@ -105,7 +117,52 @@ func New(manager *coreauth.Manager, currentConfig func() *config.SDKConfig) *Gat
 		tokens: make(map[string]accessToken), catalogs: make(map[string]catalog),
 		inflight: make(map[string]time.Time), listed: make(map[string]chan struct{}),
 		firstListWait: 5 * time.Second,
+		now:           time.Now,
 	}
+}
+
+func (g *Gateway) nowTime() time.Time {
+	if g.now != nil {
+		return g.now()
+	}
+	return time.Now()
+}
+
+func isUnauthorized(err error) bool {
+	var se *statusError
+	return errors.As(err, &se) && se.status == http.StatusUnauthorized
+}
+
+func isAuthFailure(err error) bool {
+	if errors.Is(err, errSignedOut) {
+		return true
+	}
+	var se *statusError
+	return errors.As(err, &se) && (se.status == http.StatusUnauthorized || se.status == http.StatusForbidden)
+}
+
+func failureBackoff(err error, failures int) time.Duration {
+	if failures < 1 {
+		failures = 1
+	}
+	if isAuthFailure(err) {
+		switch failures {
+		case 1:
+			return authFailureBaseTTL
+		case 2:
+			return 15 * time.Minute
+		case 3:
+			return 30 * time.Minute
+		default:
+			return authFailureMaxTTL
+		}
+	}
+	shift := min(failures-1, 4)
+	delay := catalogRetryTTL << shift
+	if delay > catalogRetryMaxTTL {
+		return catalogRetryMaxTTL
+	}
+	return delay
 }
 
 func (g *Gateway) clientFor(ctx context.Context, auth *coreauth.Auth) *http.Client {
@@ -171,8 +228,20 @@ func (g *Gateway) latest(auth *coreauth.Auth) *coreauth.Auth {
 }
 
 func (g *Gateway) token(ctx context.Context, auth *coreauth.Auth) (string, error) {
+	value, _, err := g.tokenWithSource(ctx, auth)
+	return value, err
+}
+
+func (g *Gateway) tokenWithSource(ctx context.Context, auth *coreauth.Auth) (string, bool, error) {
 	auth = g.latest(auth)
 	hash := sha256.Sum256([]byte(metadata(auth, "refresh_token")))
+	g.mu.Lock()
+	cached := g.tokens[auth.ID]
+	now := g.nowTime()
+	g.mu.Unlock()
+	if cached.value != "" && cached.refreshHash == hash && now.Before(cached.expires) {
+		return cached.value, true, nil
+	}
 	// The other callers sharing this refresh must not lose it when this request is cancelled.
 	detached := context.WithoutCancel(ctx)
 	result := g.refreshes.DoChan(auth.ID+string(hash[:]), func() (any, error) {
@@ -180,32 +249,41 @@ func (g *Gateway) token(ctx context.Context, auth *coreauth.Auth) (string, error
 	})
 	select {
 	case done := <-result:
-		value, _ := done.Val.(string)
-		return value, done.Err
+		res, _ := done.Val.(refreshResult)
+		return res.value, res.fromCache, done.Err
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return "", false, ctx.Err()
 	}
 }
 
-func (g *Gateway) refresh(ctx context.Context, auth *coreauth.Auth) (string, error) {
+func (g *Gateway) invalidateToken(authID, rejected string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if cached, ok := g.tokens[authID]; ok && cached.value == rejected {
+		delete(g.tokens, authID)
+	}
+}
+
+func (g *Gateway) refresh(ctx context.Context, auth *coreauth.Auth) (refreshResult, error) {
 	refresh := metadata(auth, "refresh_token")
 	if refresh == "" {
-		return "", errors.New("account holds no refresh token; sign it in again with --mcp-login")
+		return refreshResult{}, errors.New("account holds no refresh token; sign it in again with --mcp-login")
 	}
 	hash := sha256.Sum256([]byte(refresh))
 	g.mu.Lock()
 	cached := g.tokens[auth.ID]
+	now := g.nowTime()
 	g.mu.Unlock()
-	if cached.refreshHash == hash && time.Now().Before(cached.expires) {
-		return cached.value, nil
+	if cached.value != "" && cached.refreshHash == hash && now.Before(cached.expires) {
+		return refreshResult{value: cached.value, fromCache: true}, nil
 	}
 	cfg := g.config()
 	if cfg == nil {
-		return "", errors.New("no configuration")
+		return refreshResult{}, errors.New("no configuration")
 	}
 	issuer, found := oauthServer(cfg.RemoteMCP, metadata(auth, "oauth"))
 	if !found {
-		return "", fmt.Errorf("account %s names an unknown OAuth server", auth.ID)
+		return refreshResult{}, fmt.Errorf("account %s names an unknown OAuth server", auth.ID)
 	}
 	tokens, err := postToken(ctx, g.clientFor(ctx, auth), issuer.TokenURL, url.Values{
 		"grant_type": {"refresh_token"}, "refresh_token": {refresh},
@@ -213,19 +291,19 @@ func (g *Gateway) refresh(ctx context.Context, auth *coreauth.Auth) (string, err
 	})
 	if err != nil {
 		if tokens.Error == "invalid_grant" {
-			return "", fmt.Errorf("account %s: %w with --mcp-login: %w", auth.ID, errSignedOut, err)
+			return refreshResult{}, fmt.Errorf("account %s: %w with --mcp-login: %w", auth.ID, errSignedOut, err)
 		}
-		return "", err
+		return refreshResult{}, err
 	}
 	// Keeping a replaced token safe against failed saves and sign-ins by other processes is not supported, so a
 	// provider that replaces it is refused plainly rather than failing later. Google does not replace it.
 	if tokens.RefreshToken != "" && tokens.RefreshToken != refresh {
-		return "", fmt.Errorf("account %s: the authorization server replaced the refresh token, which is not supported", auth.ID)
+		return refreshResult{}, fmt.Errorf("account %s: the authorization server replaced the refresh token, which is not supported", auth.ID)
 	}
 	g.mu.Lock()
-	g.tokens[auth.ID] = accessToken{refreshHash: hash, value: tokens.AccessToken, expires: time.Now().Add(time.Duration(tokens.ExpiresIn)*time.Second - expiryMargin)}
+	g.tokens[auth.ID] = accessToken{refreshHash: hash, value: tokens.AccessToken, expires: g.nowTime().Add(time.Duration(tokens.ExpiresIn)*time.Second - expiryMargin)}
 	g.mu.Unlock()
-	return tokens.AccessToken, nil
+	return refreshResult{value: tokens.AccessToken, fromCache: false}, nil
 }
 
 func (g *Gateway) accounts(cfg *config.SDKConfig, principal string) []account {
@@ -320,14 +398,19 @@ func (t *target) finish() error {
 // off the request path because no timeout may be put on a connected upstream: a server that never answers must only cost
 // its own tools.
 func (g *Gateway) startListing(ctx context.Context, a account, s server) string {
-	key := a.auth.ID + "\x00" + s.name + "\x00" + s.url
+	auth := g.latest(a.auth)
+	refreshHash := sha256.Sum256([]byte(metadata(auth, "refresh_token")))
+	key := auth.ID + "\x00" + s.name + "\x00" + s.url
+	now := g.nowTime()
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if _, running := g.inflight[key]; !running && !time.Now().Before(g.catalogs[key].expires) {
-		g.inflight[key] = time.Now()
+	entry, known := g.catalogs[key]
+	stale := !known || entry.refreshHash != refreshHash || !now.Before(entry.expires)
+	if _, running := g.inflight[key]; !running && stale {
+		g.inflight[key] = now
 		g.listed[key] = make(chan struct{})
 		g.listing.Add(1)
-		go g.list(context.WithoutCancel(ctx), key, a, s)
+		go g.list(context.WithoutCancel(ctx), key, account{alias: a.alias, auth: auth, allowed: a.allowed}, s, refreshHash)
 	}
 	return key
 }
@@ -341,12 +424,15 @@ func (g *Gateway) serverTools(ctx context.Context, key string) []mcpgateway.Tool
 	done := g.listed[key]
 	g.mu.Unlock()
 	if !known && running {
-		timer := time.NewTimer(time.Until(started.Add(g.firstListWait)))
-		defer timer.Stop()
-		select {
-		case <-done:
-		case <-timer.C:
-		case <-ctx.Done():
+		remaining := started.Add(g.firstListWait).Sub(g.nowTime())
+		if remaining > 0 {
+			timer := time.NewTimer(remaining)
+			defer timer.Stop()
+			select {
+			case <-done:
+			case <-timer.C:
+			case <-ctx.Done():
+			}
 		}
 	}
 	g.mu.Lock()
@@ -354,28 +440,72 @@ func (g *Gateway) serverTools(ctx context.Context, key string) []mcpgateway.Tool
 	return g.catalogs[key].tools
 }
 
-func (g *Gateway) list(ctx context.Context, key string, a account, s server) {
+func (g *Gateway) fetchServerTools(ctx context.Context, auth *coreauth.Auth, serverURL, token string) ([]mcpgateway.Tool, error) {
+	sess, err := openSession(ctx, g.clientFor(ctx, auth), serverURL, token)
+	if err != nil {
+		return nil, err
+	}
+	return sess.tools(ctx)
+}
+
+func (g *Gateway) list(ctx context.Context, key string, a account, s server, refreshHash [32]byte) {
 	defer g.listing.Done()
 	var tools []mcpgateway.Tool
-	token, err := g.token(ctx, a.auth)
+	token, fromCache, err := g.tokenWithSource(ctx, a.auth)
 	if err == nil {
-		var sess *session
-		if sess, err = openSession(ctx, g.clientFor(ctx, a.auth), s.url, token); err == nil {
-			tools, err = sess.tools(ctx)
+		tools, err = g.fetchServerTools(ctx, a.auth, s.url, token)
+		if err != nil && isUnauthorized(err) && fromCache {
+			g.invalidateToken(a.auth.ID, token)
+			freshToken, _, errRefresh := g.tokenWithSource(ctx, a.auth)
+			if errRefresh != nil {
+				err = errRefresh
+			} else if freshToken != token {
+				tools, err = g.fetchServerTools(ctx, a.auth, s.url, freshToken)
+			}
 		}
 	}
+
 	g.mu.Lock()
-	defer g.mu.Unlock()
+	prev, existed := g.catalogs[key]
+	now := g.nowTime()
 	ttl := catalogTTL
+	errText := ""
+	failures := 0
+	var logWarn bool
 	if err != nil {
+		errText = err.Error()
+		if existed && prev.refreshHash == refreshHash {
+			failures = prev.failures + 1
+		} else {
+			failures = 1
+		}
+		logWarn = failures == 1 || errText != prev.lastErr
 		// Histories refer to these tools, so a failure keeps the last good list.
-		ttl, tools = catalogRetryTTL, g.catalogs[key].tools
-		log.Warnf("remote MCP: listing the %s tools of %s failed: %v", s.name, a.auth.ID, err)
+		ttl, tools = failureBackoff(err, failures), prev.tools
 	}
-	g.catalogs[key] = catalog{tools: tools, expires: time.Now().Add(ttl)}
+	g.catalogs[key] = catalog{
+		tools:       tools,
+		refreshHash: refreshHash,
+		expires:     now.Add(ttl),
+		failures:    failures,
+		lastErr:     errText,
+	}
+	g.mu.Unlock()
+
+	if err != nil {
+		// Emit before closing listed so cold waiters observe the warning immediately.
+		if logWarn {
+			log.Warnf("remote MCP: listing the %s tools of %s failed: %v", s.name, a.auth.ID, err)
+		} else {
+			log.Debugf("remote MCP: listing the %s tools of %s failed: %v", s.name, a.auth.ID, err)
+		}
+	}
+
+	g.mu.Lock()
 	close(g.listed[key])
 	delete(g.listed, key)
 	delete(g.inflight, key)
+	g.mu.Unlock()
 }
 
 // forgetEmptyCatalogs makes servers with no tools cold again, so that they are listed anew and waited for.
@@ -504,18 +634,30 @@ func (g *Gateway) invoke(ctx context.Context, principal string, entry target, ar
 	if entry.local != nil {
 		return entry.local(ctx, g, a, arguments)
 	}
-	token, err := g.token(ctx, a.auth)
-	if err != nil {
-		return nil, err
+	for attempt := range 2 {
+		token, fromCache, errToken := g.tokenWithSource(ctx, a.auth)
+		if errToken != nil {
+			return nil, errToken
+		}
+		sess, errOpen := openSession(ctx, g.clientFor(ctx, a.auth), entry.server.url, token)
+		if errOpen != nil {
+			if attempt == 0 && fromCache && isUnauthorized(errOpen) {
+				g.invalidateToken(a.auth.ID, token)
+				continue
+			}
+			return nil, errOpen
+		}
+		if _, ok = g.current(principal, entry, chosen); !ok {
+			return nil, errors.New("account is unavailable or access was revoked")
+		}
+		raw, errCall := sess.call(ctx, entry.upstream, arguments)
+		if attempt == 0 && fromCache && isUnauthorized(errCall) {
+			g.invalidateToken(a.auth.ID, token)
+			continue
+		}
+		return raw, errCall
 	}
-	sess, err := openSession(ctx, g.clientFor(ctx, a.auth), entry.server.url, token)
-	if err != nil {
-		return nil, err
-	}
-	if _, ok = g.current(principal, entry, chosen); !ok {
-		return nil, errors.New("account is unavailable or access was revoked")
-	}
-	return sess.call(ctx, entry.upstream, arguments)
+	return nil, errors.New("account authorization failed")
 }
 
 // BindTools returns the granted tools for a native tool loop, with the account aliases each tool serves.

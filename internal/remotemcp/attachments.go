@@ -65,28 +65,36 @@ func (p part) files() []part {
 }
 
 func (g *Gateway) gmail(ctx context.Context, a account, method, path, contentType string, body []byte, out any) error {
-	token, err := g.token(ctx, a.auth)
-	if err != nil {
-		return err
+	for attempt := range 2 {
+		token, fromCache, err := g.tokenWithSource(ctx, a.auth)
+		if err != nil {
+			return err
+		}
+		req, err := http.NewRequestWithContext(ctx, method, g.gmailAPI+path, bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		resp, err := g.clientFor(ctx, a.auth).Do(req)
+		if err != nil {
+			return fmt.Errorf("Gmail request: %w", err)
+		}
+		if resp.StatusCode == http.StatusUnauthorized && fromCache && attempt == 0 {
+			_ = resp.Body.Close()
+			g.invalidateToken(a.auth.ID, token)
+			continue
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			detail, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBytes))
+			return fmt.Errorf("Gmail request: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(detail)))
+		}
+		return json.NewDecoder(io.LimitReader(resp.Body, maxAPIBytes)).Decode(out)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, g.gmailAPI+path, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	if contentType != "" {
-		req.Header.Set("Content-Type", contentType)
-	}
-	resp, err := g.clientFor(ctx, a.auth).Do(req)
-	if err != nil {
-		return fmt.Errorf("Gmail request: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		detail, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBytes))
-		return fmt.Errorf("Gmail request: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(detail)))
-	}
-	return json.NewDecoder(io.LimitReader(resp.Body, maxAPIBytes)).Decode(out)
+	return errors.New("Gmail request: unauthorized after refreshing token")
 }
 
 func messagePath(messageID string) string {
