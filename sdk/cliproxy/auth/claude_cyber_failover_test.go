@@ -347,3 +347,112 @@ func TestClaudeCyberFailover_StopCases(t *testing.T) {
 		}
 	})
 }
+
+func TestClaudeCVPPerModelRoutingAndFailover(t *testing.T) {
+	affinity := NewSessionAffinitySelectorWithConfig(SessionAffinityConfig{Fallback: &FillFirstSelector{}})
+	m := NewManager(nil, affinity, nil)
+	exec := &cyberFailoverExecutor{}
+	m.RegisterExecutor(exec)
+
+	now := time.Now()
+	sonnet := &registry.ModelInfo{ID: "claude-sonnet-5-6", Type: "claude", OwnedBy: "anthropic"}
+	sonnetCVP := &registry.ModelInfo{ID: "claude-sonnet-5-6-cvp", SourceModelID: "claude-sonnet-5-6", Type: "claude", OwnedBy: "anthropic"}
+	sonnetNonCVP := &registry.ModelInfo{ID: "claude-sonnet-5-6-non-cvp", SourceModelID: "claude-sonnet-5-6", Type: "claude", OwnedBy: "anthropic"}
+	fable := &registry.ModelInfo{ID: "claude-fable-5-2", Type: "claude", OwnedBy: "anthropic"}
+	fableNonCVP := &registry.ModelInfo{ID: "claude-fable-5-2-non-cvp", SourceModelID: "claude-fable-5-2", Type: "claude", OwnedBy: "anthropic"}
+	cvpBadge := claudeauth.ProgramBadge{Message: "CVP: Defense Access", Variant: "neutral"}
+
+	stdCat := claudeauth.NewCatalogWithProgramBadges([]*registry.ModelInfo{sonnet, fable}, nil, true, false, now)
+	cvpCat := claudeauth.NewCatalogWithProgramBadges([]*registry.ModelInfo{sonnet, fable}, map[string]claudeauth.ProgramBadge{
+		"claude-sonnet-5-6": cvpBadge,
+	}, true, false, now)
+
+	ctx := context.Background()
+	nonCVP, err := m.Register(ctx, &Auth{ID: "pm-noncvp", Provider: "claude", ClaudeCatalog: stdCat, Attributes: map[string]string{"priority": "10"}})
+	if err != nil {
+		t.Fatalf("register nonCVP: %v", err)
+	}
+	cvpAuth, err := m.Register(ctx, &Auth{ID: "pm-cvp", Provider: "claude", ClaudeCatalog: cvpCat, Attributes: map[string]string{"priority": "1"}})
+	if err != nil {
+		t.Fatalf("register cvpAuth: %v", err)
+	}
+	_, _, _ = m.Modify(WithSkipPersist(ctx), nonCVP.ID, nonCVP.RegistrationEpoch, func(cur *Auth) error {
+		cur.ClaudeCatalog = stdCat
+		return nil
+	})
+	_, _, _ = m.Modify(WithSkipPersist(ctx), cvpAuth.ID, cvpAuth.RegistrationEpoch, func(cur *Auth) error {
+		cur.ClaudeCatalog = cvpCat
+		return nil
+	})
+	reg := registry.GetGlobalRegistry()
+	reg.RegisterClient(nonCVP.ID, "claude", []*registry.ModelInfo{sonnet, sonnetNonCVP, fable, fableNonCVP})
+	reg.RegisterClient(cvpAuth.ID, "claude", []*registry.ModelInfo{sonnet, sonnetCVP, fable, fableNonCVP})
+	t.Cleanup(func() {
+		reg.UnregisterClient(nonCVP.ID)
+		reg.UnregisterClient(cvpAuth.ID)
+	})
+
+	var seenModels []string
+	cyberErr := cyberFailoverStatusErr{code: http.StatusBadRequest, msg: "claude refusal (cyber): blocked"}
+	exec.executeFn = func(_ context.Context, auth *Auth, req cliproxyexecutor.Request, _ cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
+		seenModels = append(seenModels, auth.ID+":"+req.Model)
+		if req.Model == "claude-fable-5-2" {
+			return cliproxyexecutor.Response{}, cyberErr
+		}
+		if auth.ID == nonCVP.ID {
+			return cliproxyexecutor.Response{}, cyberErr
+		}
+		return cliproxyexecutor.Response{Payload: []byte(`{"id":"ok"}`)}, nil
+	}
+
+	// Explicit -cvp route selects only cvpAuth and strips suffix upstream.
+	if _, err := m.Execute(ctx, []string{"claude"}, cliproxyexecutor.Request{Model: "claude-sonnet-5-6-cvp"}, cliproxyexecutor.Options{}); err != nil {
+		t.Fatalf("Execute(-cvp) error = %v", err)
+	}
+	if len(seenModels) != 1 || seenModels[0] != "pm-cvp:claude-sonnet-5-6" {
+		t.Fatalf("unexpected -cvp dispatch: %v", seenModels)
+	}
+
+	// Explicit -non-cvp route selects only nonCVP, strips suffix upstream, and never fails over to CVP.
+	seenModels = nil
+	if _, err := m.Execute(ctx, []string{"claude"}, cliproxyexecutor.Request{Model: "claude-sonnet-5-6-non-cvp"}, cliproxyexecutor.Options{}); err == nil {
+		t.Fatal("expected -non-cvp cyber refusal not to fail over")
+	}
+	if len(seenModels) != 1 || seenModels[0] != "pm-noncvp:claude-sonnet-5-6" {
+		t.Fatalf("unexpected -non-cvp dispatch: %v", seenModels)
+	}
+
+	// Uncovered model (Fable) never fails over even though cvpAuth exists in the pool.
+	seenModels = nil
+	if _, err := m.Execute(ctx, []string{"claude"}, cliproxyexecutor.Request{Model: "claude-fable-5-2"}, cliproxyexecutor.Options{}); err == nil {
+		t.Fatal("expected Fable cyber refusal to stop without failover")
+	}
+	if len(seenModels) != 1 || seenModels[0] != "pm-noncvp:claude-fable-5-2" {
+		t.Fatalf("unexpected Fable dispatch: %v", seenModels)
+	}
+
+	// Bootstrap badge lookup: CVP only on -cvp route, never on mixed bare route or -non-cvp.
+	if badge, ok := m.ClaudeProgramBadgeForRoute(ctx, "claude-sonnet-5-6-cvp", now); !ok || badge != cvpBadge {
+		t.Fatalf("expected CVP badge on -cvp route, got ok=%v badge=%+v", ok, badge)
+	}
+	if _, ok := m.ClaudeProgramBadgeForRoute(ctx, "claude-sonnet-5-6", now); ok {
+		t.Fatal("expected no CVP badge on mixed bare route")
+	}
+	if _, ok := m.ClaudeProgramBadgeForRoute(ctx, "claude-sonnet-5-6-non-cvp", now); ok {
+		t.Fatal("expected no CVP badge on -non-cvp route")
+	}
+
+	// Available models list hides unpaired claude-fable-5-2-non-cvp while keeping paired sonnet variants.
+	avail := make(map[string]bool)
+	for _, entry := range reg.GetAvailableModels("claude") {
+		if id, ok := entry["id"].(string); ok {
+			avail[id] = true
+		}
+	}
+	if !avail["claude-sonnet-5-6-cvp"] || !avail["claude-sonnet-5-6-non-cvp"] {
+		t.Fatalf("expected paired sonnet variants in available models, got %v", avail)
+	}
+	if avail["claude-fable-5-2-non-cvp"] {
+		t.Fatalf("expected unpaired claude-fable-5-2-non-cvp hidden, got %v", avail)
+	}
+}

@@ -2307,7 +2307,7 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 				continue
 			}
 			if m.shouldFailoverClaudeCyberRefusal(execCtx, provider, auth, routeModel, opts, tried, authErr) {
-				m.excludeNonClaudeCVPAuths(tried, time.Now())
+				m.excludeNonClaudeCVPAuths(tried, routeModel, time.Now())
 				entry.Infof("claude cyber refusal on non-CVP auth %s; failing over to active CVP-entitled credential for model %s", auth.ID, routeModel)
 				lastErr = keepPreferredCandidateError(lastErr, authErr)
 				if homeMode {
@@ -3187,7 +3187,7 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 			}
 			syncPreferredUpstreamError(&upstreamErr, errStream)
 			if selection == nil && m.shouldFailoverClaudeCyberRefusal(execCtx, provider, auth, routeModel, opts, tried, errStream) {
-				m.excludeNonClaudeCVPAuths(tried, time.Now())
+				m.excludeNonClaudeCVPAuths(tried, routeModel, time.Now())
 				entry.Infof("claude cyber refusal on non-CVP auth %s; failing over to active CVP-entitled credential for model %s", auth.ID, routeModel)
 				lastErr = keepPreferredCandidateError(lastErr, errStream)
 				continue

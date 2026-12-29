@@ -201,6 +201,48 @@ func (h *ClaudeCodeAPIHandler) ClaudeModels(c *gin.Context) {
 	h.WriteModelListResponse(c, h.HandlerType(), claudemodels.BuildResponse(h.Models(), disableCloaking))
 }
 
+// ClaudeBootstrap serves GET /api/claude_cli/bootstrap for Claude Code clients.
+// When entrypoint=cli and program_badges=1, it returns program_badge_models with a CVP badge
+// only on routes where every active serving credential covers the base model under CVP.
+func (h *ClaudeCodeAPIHandler) ClaudeBootstrap(c *gin.Context) {
+	if c.Query("entrypoint") != "cli" || c.Query("program_badges") != "1" {
+		c.JSON(http.StatusOK, gin.H{})
+		return
+	}
+	cfg := h.CurrentConfig()
+	disableCloaking := cfg != nil && cfg.ClaudeCode.DisableCloakingModelList
+	now := time.Now()
+	available := h.Models()
+	items := make([]map[string]any, 0, len(available))
+	for _, model := range available {
+		rawID, _ := model["id"].(string)
+		rawID = strings.TrimSpace(rawID)
+		if rawID == "" {
+			continue
+		}
+		displayID := rawID
+		if !disableCloaking {
+			displayID = claudemodels.EnsureClaudeModelIDPrefix(rawID)
+		}
+		entry := map[string]any{
+			"id":      displayID,
+			"section": "main",
+		}
+		if h.AuthManager != nil {
+			if badge, ok := h.AuthManager.ClaudeProgramBadgeForRoute(c.Request.Context(), rawID, now); ok {
+				entry["program_badge"] = map[string]any{
+					"message": badge.Message,
+					"variant": badge.Variant,
+				}
+			}
+		}
+		items = append(items, entry)
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"program_badge_models": items,
+	})
+}
+
 // handleNonStreamingResponse handles non-streaming content generation requests for Claude models.
 // This function processes the request synchronously and returns the complete generated
 // response in a single API call. It supports various generation parameters and

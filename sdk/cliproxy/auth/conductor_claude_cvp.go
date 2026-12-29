@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/MoeForge/moego/ojson"
+	claudeauth "github.com/router-for-me/CLIProxyAPI/v8/internal/claudecatalog"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/clienterror"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
@@ -19,6 +20,9 @@ const (
 
 func (m *Manager) hasEligibleActiveClaudeCVPAuth(ctx context.Context, routeModel string, opts cliproxyexecutor.Options, tried map[string]struct{}, now time.Time) bool {
 	if m == nil || m.HomeEnabled() || pinnedAuthIDFromMetadata(opts.Metadata) != "" {
+		return false
+	}
+	if _, pref := claudeauth.SplitCVPModelRoute(routeModel); pref == claudeauth.CVPPreferenceNonCVP {
 		return false
 	}
 	eligibility := m.selectionEligibility(ctx, opts)
@@ -39,7 +43,7 @@ func (m *Manager) hasEligibleActiveClaudeCVPAuth(ctx context.Context, routeModel
 		if isAuthRefusedForRequestRetry(ctx, candidate.ID) {
 			continue
 		}
-		if !candidate.HasClaudeCVPEntitlement(now) {
+		if !candidate.HasClaudeCVPForModel(routeModel, now) {
 			continue
 		}
 		if excludeZeroWeight && authWeight(candidate) <= 0 {
@@ -64,7 +68,13 @@ func (m *Manager) hasEligibleActiveClaudeCVPAuth(ctx context.Context, routeModel
 }
 
 func (m *Manager) canFailoverClaudeCyberRefusal(ctx context.Context, provider string, auth *Auth, routeModel string, opts cliproxyexecutor.Options, tried map[string]struct{}, now time.Time) bool {
-	if canonicalSchedulingProvider(provider) != "claude" || auth == nil || auth.HasClaudeCVPEntitlement(now) {
+	if canonicalSchedulingProvider(provider) != "claude" || auth == nil {
+		return false
+	}
+	if _, pref := claudeauth.SplitCVPModelRoute(routeModel); pref == claudeauth.CVPPreferenceNonCVP {
+		return false
+	}
+	if auth.HasClaudeCVPForModel(routeModel, now) {
 		return false
 	}
 	return m.hasEligibleActiveClaudeCVPAuth(ctx, routeModel, opts, tried, now)
@@ -77,17 +87,60 @@ func (m *Manager) shouldFailoverClaudeCyberRefusal(ctx context.Context, provider
 	return m.canFailoverClaudeCyberRefusal(ctx, provider, auth, routeModel, opts, tried, time.Now())
 }
 
-func (m *Manager) excludeNonClaudeCVPAuths(tried map[string]struct{}, now time.Time) {
+func (m *Manager) excludeNonClaudeCVPAuths(tried map[string]struct{}, routeModel string, now time.Time) {
 	if m == nil || tried == nil {
 		return
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	for id, candidate := range m.auths {
-		if candidate == nil || !candidate.HasClaudeCVPEntitlement(now) {
+		if candidate == nil || !candidate.HasClaudeCVPForModel(routeModel, now) {
 			tried[id] = struct{}{}
 		}
 	}
+}
+
+// ClaudeProgramBadgeForRoute returns a CVP programme badge only when at least one active
+// Claude credential serves routeID and every serving credential covers its base model under CVP.
+func (m *Manager) ClaudeProgramBadgeForRoute(ctx context.Context, routeID string, now time.Time) (claudeauth.ProgramBadge, bool) {
+	if m == nil || strings.TrimSpace(routeID) == "" {
+		return claudeauth.ProgramBadge{}, false
+	}
+	if _, pref := claudeauth.SplitCVPModelRoute(routeID); pref == claudeauth.CVPPreferenceNonCVP {
+		return claudeauth.ProgramBadge{}, false
+	}
+	eligibility := m.selectionEligibility(ctx, cliproxyexecutor.Options{})
+	registryRef := registry.GetGlobalRegistry()
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	serving := 0
+	var badge claudeauth.ProgramBadge
+	for _, candidate := range m.auths {
+		if candidate == nil || candidate.Disabled || candidate.Status == StatusDisabled {
+			continue
+		}
+		if canonicalSchedulingProvider(executorKeyFromAuth(candidate)) != "claude" {
+			continue
+		}
+		if !eligibility.allows(candidate, routeID) {
+			continue
+		}
+		if !m.authSupportsRouteModel(registryRef, candidate, routeID) {
+			continue
+		}
+		serving++
+		candidateBadge, ok := candidate.ClaudeProgramBadgeForModel(routeID, now)
+		if !ok || !claudeauth.IsCVPProgramBadge(candidateBadge.Message) {
+			return claudeauth.ProgramBadge{}, false
+		}
+		if badge.Message == "" {
+			badge = candidateBadge
+		}
+	}
+	if serving == 0 || badge.Message == "" {
+		return claudeauth.ProgramBadge{}, false
+	}
+	return badge, true
 }
 
 // isClaudePreContentSSEChunk reports whether payload consists solely of Claude

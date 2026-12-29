@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -20,12 +21,31 @@ const (
 	CatalogMaxAge = 6 * time.Hour
 	// DefaultModelsBaseURL is the default Anthropic API base URL used for /v1/models discovery.
 	DefaultModelsBaseURL   = "https://api.anthropic.com"
+	CVPModelSuffix         = "-cvp"
+	NonCVPModelSuffix      = "-non-cvp"
+	bootstrapEndpointPath  = "/api/claude_cli/bootstrap?entrypoint=cli&program_badges=1"
+	bootstrapUserAgent     = "claude-cli/2.1.358 (external, cli)"
 	modelsAnthropicVersion = "2023-06-01"
 	modelsAnthropicBeta    = "oauth-2025-04-20"
 	modelsUserAgent        = "claude-code/2.1.354 (sdk-cli)"
 	maxModelsResponseBytes = 4 << 20
 	maxModelsErrorBytes    = 4 << 10
 	maxModelsPages         = 5
+)
+
+// ProgramBadge describes a server-advertised programme badge such as "CVP: Defense Access".
+type ProgramBadge struct {
+	Message string `json:"message"`
+	Variant string `json:"variant,omitempty"`
+}
+
+// CVPPreference captures whether a model route asks for CVP, non-CVP, or either.
+type CVPPreference int
+
+const (
+	CVPPreferenceAny CVPPreference = iota
+	CVPPreferenceOnly
+	CVPPreferenceNonCVP
 )
 
 var claudeEffortLevelOrder = []string{"low", "medium", "high", "xhigh", "max"}
@@ -43,17 +63,25 @@ func (e HTTPError) Error() string {
 	return fmt.Sprintf("claude models HTTP %d: %s", e.Code, e.Body)
 }
 
-// Catalog is an immutable per-credential snapshot of models discovered from /v1/models.
+// Catalog is an immutable per-credential snapshot of models discovered from /v1/models
+// and optional per-model programme badges discovered from /api/claude_cli/bootstrap.
 type Catalog struct {
-	models      []*registry.ModelInfo
-	modelSet    map[string]struct{}
-	cvpEntitled bool
-	denied      bool
-	fetchedAt   time.Time
+	models           []*registry.ModelInfo
+	modelSet         map[string]struct{}
+	programBadges    map[string]ProgramBadge
+	hasProgramBadges bool
+	cvpEntitled      bool
+	denied           bool
+	fetchedAt        time.Time
 }
 
 // NewCatalog builds an immutable Catalog snapshot from discovered model entries.
 func NewCatalog(models []*registry.ModelInfo, cvpEntitled bool, fetchedAt time.Time) *Catalog {
+	return NewCatalogWithProgramBadges(models, nil, false, cvpEntitled, fetchedAt)
+}
+
+// NewCatalogWithProgramBadges builds an immutable Catalog snapshot including per-model programme badges.
+func NewCatalogWithProgramBadges(models []*registry.ModelInfo, programBadges map[string]ProgramBadge, hasProgramBadges bool, cvpEntitled bool, fetchedAt time.Time) *Catalog {
 	cloned := make([]*registry.ModelInfo, 0, len(models))
 	modelSet := make(map[string]struct{}, len(models))
 	for _, m := range models {
@@ -72,15 +100,37 @@ func NewCatalog(models []*registry.ModelInfo, cvpEntitled bool, fetchedAt time.T
 		}
 		modelSet[key] = struct{}{}
 		cloned = append(cloned, copyModel)
-		if IsMythosModelID(id) {
+		if !hasProgramBadges && IsMythosModelID(id) {
 			cvpEntitled = true
 		}
 	}
+	var clonedBadges map[string]ProgramBadge
+	if hasProgramBadges {
+		cvpEntitled = false
+		clonedBadges = make(map[string]ProgramBadge, len(programBadges))
+		for rawID, badge := range programBadges {
+			key := NormalizeBadgeModelKey(rawID)
+			msg := strings.TrimSpace(badge.Message)
+			if key == "" || msg == "" {
+				continue
+			}
+			variant := strings.TrimSpace(badge.Variant)
+			if variant == "" {
+				variant = "neutral"
+			}
+			clonedBadges[key] = ProgramBadge{Message: msg, Variant: variant}
+			if IsCVPProgramBadge(msg) {
+				cvpEntitled = true
+			}
+		}
+	}
 	return &Catalog{
-		models:      cloned,
-		modelSet:    modelSet,
-		cvpEntitled: cvpEntitled,
-		fetchedAt:   fetchedAt,
+		models:           cloned,
+		modelSet:         modelSet,
+		programBadges:    clonedBadges,
+		hasProgramBadges: hasProgramBadges,
+		cvpEntitled:      cvpEntitled,
+		fetchedAt:        fetchedAt,
 	}
 }
 
@@ -121,9 +171,49 @@ func (c *Catalog) Denied() bool {
 	return c != nil && c.denied
 }
 
-// CVPEntitled reports whether the account's /v1/models response includes Mythos/CVP models.
+// HasProgramBadges reports whether bootstrap returned an authoritative program_badge_models list.
+func (c *Catalog) HasProgramBadges() bool {
+	return c != nil && !c.denied && c.hasProgramBadges
+}
+
+// ProgramBadge returns the programme badge recorded for modelID, if any.
+func (c *Catalog) ProgramBadge(modelID string) (ProgramBadge, bool) {
+	if c == nil || c.denied || !c.hasProgramBadges || len(c.programBadges) == 0 {
+		return ProgramBadge{}, false
+	}
+	badge, ok := c.programBadges[NormalizeBadgeModelKey(modelID)]
+	return badge, ok
+}
+
+// HasCVPForModel reports whether this account has CVP coverage for modelID.
+// When authoritative program_badge_models were fetched, coverage is checked per model;
+// otherwise it falls back to the account-level Mythos entitlement flag.
+func (c *Catalog) HasCVPForModel(modelID string) bool {
+	if c == nil || c.denied {
+		return false
+	}
+	if c.hasProgramBadges {
+		badge, ok := c.ProgramBadge(modelID)
+		return ok && IsCVPProgramBadge(badge.Message)
+	}
+	return c.cvpEntitled
+}
+
+// CVPEntitled reports whether the account has CVP coverage on any model (or Mythos when
+// programme badges were unavailable).
 func (c *Catalog) CVPEntitled() bool {
-	return c != nil && !c.denied && c.cvpEntitled
+	if c == nil || c.denied {
+		return false
+	}
+	if c.hasProgramBadges {
+		for _, badge := range c.programBadges {
+			if IsCVPProgramBadge(badge.Message) {
+				return true
+			}
+		}
+		return false
+	}
+	return c.cvpEntitled
 }
 
 // Models returns deep clones of the discovered models.
@@ -155,7 +245,10 @@ func (c *Catalog) SameModels(other *Catalog) bool {
 	if c == nil || other == nil {
 		return false
 	}
-	if c.denied != other.denied || c.cvpEntitled != other.cvpEntitled || len(c.models) != len(other.models) {
+	if c.denied != other.denied || c.cvpEntitled != other.cvpEntitled || c.hasProgramBadges != other.hasProgramBadges || len(c.models) != len(other.models) {
+		return false
+	}
+	if !maps.Equal(c.programBadges, other.programBadges) {
 		return false
 	}
 	left := sortedCatalogModels(c.models)
@@ -166,6 +259,69 @@ func (c *Catalog) SameModels(other *Catalog) bool {
 		}
 	}
 	return true
+}
+
+// SplitCVPModelRoute strips a trailing -cvp or -non-cvp route suffix from the model segment
+// while preserving optional provider prefixes, [1m] context suffixes, and (thinking) suffixes.
+func SplitCVPModelRoute(id string) (string, CVPPreference) {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" {
+		return "", CVPPreferenceAny
+	}
+	thinkingSuffix := ""
+	core := trimmed
+	if lastOpen := strings.LastIndexByte(core, '('); lastOpen >= 0 && strings.HasSuffix(core, ")") {
+		thinkingSuffix = core[lastOpen:]
+		core = strings.TrimSpace(core[:lastOpen])
+	}
+	prefix := ""
+	name := core
+	if slash := strings.LastIndexByte(core, '/'); slash >= 0 {
+		prefix = core[:slash+1]
+		name = core[slash+1:]
+	}
+	contextSuffix := ""
+	if len(name) >= 4 && strings.EqualFold(name[len(name)-4:], "[1m]") {
+		contextSuffix = name[len(name)-4:]
+		name = name[:len(name)-4]
+	}
+	lowerName := strings.ToLower(name)
+	switch {
+	case strings.HasSuffix(lowerName, NonCVPModelSuffix):
+		if len(name) <= len(NonCVPModelSuffix) {
+			return trimmed, CVPPreferenceAny
+		}
+		return prefix + name[:len(name)-len(NonCVPModelSuffix)] + contextSuffix + thinkingSuffix, CVPPreferenceNonCVP
+	case strings.HasSuffix(lowerName, CVPModelSuffix):
+		if len(name) <= len(CVPModelSuffix) {
+			return trimmed, CVPPreferenceAny
+		}
+		return prefix + name[:len(name)-len(CVPModelSuffix)] + contextSuffix + thinkingSuffix, CVPPreferenceOnly
+	default:
+		return trimmed, CVPPreferenceAny
+	}
+}
+
+// NormalizeBadgeModelKey reduces a route or model ID to its lowercase canonical key
+// without provider prefixes, CVP route suffixes, [1m] context markers, or (thinking) suffixes.
+func NormalizeBadgeModelKey(id string) string {
+	base, _ := SplitCVPModelRoute(id)
+	if lastOpen := strings.LastIndexByte(base, '('); lastOpen >= 0 && strings.HasSuffix(base, ")") {
+		base = strings.TrimSpace(base[:lastOpen])
+	}
+	if slash := strings.LastIndexByte(base, '/'); slash >= 0 {
+		base = base[slash+1:]
+	}
+	if len(base) >= 4 && strings.EqualFold(base[len(base)-4:], "[1m]") {
+		base = base[:len(base)-4]
+	}
+	return strings.ToLower(strings.TrimSpace(base))
+}
+
+// IsCVPProgramBadge reports whether message labels a Cyber Verification Program tier.
+func IsCVPProgramBadge(message string) bool {
+	lower := strings.ToLower(strings.TrimSpace(message))
+	return strings.HasPrefix(lower, "cvp") || strings.Contains(lower, "cyber verification")
 }
 
 // IsMythosModelID reports whether id refers to a Claude Mythos model, ignoring
@@ -286,7 +442,66 @@ func FetchCatalog(ctx context.Context, client *http.Client, baseURL, accessToken
 		}
 		afterID = strings.TrimSpace(page.LastID)
 	}
-	return NewCatalog(models, cvpEntitled, now), nil
+	badges, hasBadges := fetchProgramBadges(ctx, client, base, accessToken)
+	return NewCatalogWithProgramBadges(models, badges, hasBadges, cvpEntitled, now), nil
+}
+
+type anthropicBootstrapResponse struct {
+	ProgramBadgeModels *[]anthropicProgramBadgeModel `json:"program_badge_models"`
+}
+
+type anthropicProgramBadgeModel struct {
+	ID           string        `json:"id"`
+	ProgramBadge *ProgramBadge `json:"program_badge"`
+}
+
+// fetchProgramBadges queries Anthropic's Claude CLI bootstrap endpoint for per-model CVP badges.
+// Both entrypoint=cli and program_badges=1 are required verbatim; other entrypoints or
+// program_badges=true omit program_badge_models. Failures fail open so /v1/models stays usable.
+func fetchProgramBadges(ctx context.Context, client *http.Client, base, accessToken string) (map[string]ProgramBadge, bool) {
+	req, errReq := http.NewRequestWithContext(ctx, http.MethodGet, base+bootstrapEndpointPath, nil)
+	if errReq != nil {
+		return nil, false
+	}
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	req.Header.Set("Anthropic-Version", modelsAnthropicVersion)
+	req.Header.Set("Anthropic-Beta", modelsAnthropicBeta)
+	req.Header.Set("User-Agent", bootstrapUserAgent)
+	req.Header.Set("Accept", "application/json")
+
+	resp, errDo := client.Do(req)
+	if errDo != nil {
+		return nil, false
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, false
+	}
+	body, errRead := io.ReadAll(io.LimitReader(resp.Body, maxModelsResponseBytes+1))
+	if errRead != nil || len(body) > maxModelsResponseBytes {
+		return nil, false
+	}
+	var payload anthropicBootstrapResponse
+	if errUnmarshal := json.Unmarshal(body, &payload); errUnmarshal != nil || payload.ProgramBadgeModels == nil {
+		return nil, false
+	}
+	badges := make(map[string]ProgramBadge, len(*payload.ProgramBadgeModels))
+	for _, entry := range *payload.ProgramBadgeModels {
+		if entry.ProgramBadge == nil {
+			continue
+		}
+		key := NormalizeBadgeModelKey(entry.ID)
+		msg := strings.TrimSpace(entry.ProgramBadge.Message)
+		if key == "" || msg == "" {
+			continue
+		}
+		variant := strings.TrimSpace(entry.ProgramBadge.Variant)
+		if variant == "" {
+			variant = "neutral"
+		}
+		badges[key] = ProgramBadge{Message: msg, Variant: variant}
+	}
+	return badges, true
 }
 
 func modelInfoFromAnthropicEntry(entry anthropicModelEntry) *registry.ModelInfo {

@@ -142,6 +142,19 @@ func (r *claudeCatalogRefresher) currentTime() time.Time {
 	return time.Now()
 }
 
+func (s *Service) claudeCatalogNow() time.Time {
+	if s == nil {
+		return time.Now()
+	}
+	s.cfgMu.RLock()
+	r := s.claudeCatalogs
+	s.cfgMu.RUnlock()
+	if r != nil {
+		return r.currentTime()
+	}
+	return time.Now()
+}
+
 // The catalog refresher observes credential changes only.
 func (*claudeCatalogRefresher) NeedsOriginalRequestOnResult() bool { return false }
 

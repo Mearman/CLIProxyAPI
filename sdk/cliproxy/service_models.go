@@ -158,7 +158,7 @@ func (s *Service) registerModelsForAuthWithConfigAndCache(ctx context.Context, c
 			}
 		}
 		if authKind != "apikey" {
-			catalog := a.ActiveClaudeCatalog(time.Now())
+			catalog := a.ActiveClaudeCatalog(s.claudeCatalogNow())
 			filtered := make([]*ModelInfo, 0, len(models))
 			seen := make(map[string]struct{}, len(models))
 			for _, m := range models {
@@ -192,6 +192,40 @@ func (s *Service) registerModelsForAuthWithConfigAndCache(ctx context.Context, c
 					seen[key] = struct{}{}
 					filtered = append(filtered, discovered)
 				}
+			}
+			if catalog != nil && catalog.HasProgramBadges() {
+				baseModels := filtered
+				withVariants := make([]*ModelInfo, 0, len(baseModels)*2)
+				withVariants = append(withVariants, baseModels...)
+				for _, m := range baseModels {
+					if m == nil || claudeauth.IsMythosModelID(m.ID) {
+						continue
+					}
+					if _, pref := claudeauth.SplitCVPModelRoute(m.ID); pref != claudeauth.CVPPreferenceAny {
+						continue
+					}
+					variantSuffix := claudeauth.NonCVPModelSuffix
+					displaySuffix := " (Non-CVP)"
+					if catalog.HasCVPForModel(m.ID) {
+						variantSuffix = claudeauth.CVPModelSuffix
+						displaySuffix = " (CVP)"
+					}
+					variantID := m.ID + variantSuffix
+					variantKey := strings.ToLower(strings.TrimSpace(variantID))
+					if _, exists := seen[variantKey]; exists {
+						continue
+					}
+					variant := cloneModelInfoForCatalogRoute(m)
+					variant.ID = variantID
+					variant.SourceModelID = m.ID
+					variant.MetadataModelID = m.ID
+					if variant.DisplayName != "" && !strings.HasSuffix(variant.DisplayName, displaySuffix) {
+						variant.DisplayName += displaySuffix
+					}
+					seen[variantKey] = struct{}{}
+					withVariants = append(withVariants, &variant)
+				}
+				filtered = withVariants
 			}
 			models = filtered
 		}
