@@ -3114,7 +3114,6 @@ func applyCredentialResult(ctx context.Context, auth *Auth, result Result, model
 							Reason:          "credential_quota",
 							NextRecoverAt:   auth.Quota.NextRecoverAt,
 							ExceededAt:      auth.Quota.ExceededAt,
-							ExceededAt:      auth.Quota.ExceededAt,
 							BackoffLevel:    auth.Quota.BackoffLevel,
 							cooldownSignals: auth.Quota.cooldownSignals,
 						})
