@@ -1,10 +1,11 @@
 name: CI
 
 on:
+  # The trunk push starts a release. The sync workflow opens its PR with the workflow token, so the deploy key push supplies that check.
   push:
-    branches-ignore:
-      - main
-      - dev
+    branches:
+      - claude-pool
+      - 'sync/upstream-**'
   pull_request:
 
 permissions:
@@ -16,6 +17,7 @@ concurrency:
 
 jobs:
   test:
+    name: Required Checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -65,18 +67,3 @@ jobs:
           go test -count=1 -v \
             -run '^(TestReplicatedStoreOnCascadeNodes|TestReplicatedLoginReadBackWithAnyOneTargetRemoved|TestReplicatedRefreshIsClaimedOnceWithOneTargetRemoved|TestReplicatedStaleCopyDoesNotWin|TestClaudeRefreshConcurrentInstances|TestClaudeAccountGrouping|TestSpoolServesThroughStoreOutage)$' \
             ./internal/store/... ./sdk/cliproxy/auth/...
-
-  # One check that passes only when every job above did, for the merge workflow to wait on.
-  required:
-    name: Required Checks
-    if: always()
-    needs: [test]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Every job succeeded
-        env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          for result in $RESULTS; do
-            [ "$result" = success ] || { echo "A required job finished as $result."; exit 1; }
-          done
