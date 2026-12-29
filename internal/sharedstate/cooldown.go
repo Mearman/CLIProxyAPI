@@ -43,7 +43,7 @@ type CooldownConfig struct {
 
 // CooldownStore shares cooldown and quota state between instances. It implements the manager's cooldown state store, but Save and Load only touch local files: Sync does the store traffic.
 //
-// Each instance uploads one snapshot object of its own, replaced whenever its state changes, and keeps the last copy it downloaded of every other instance's snapshot. Load merges them per credential and model with the later retry deadline winning, so an earlier deadline from one instance never shortens a later one learned from another. Snapshots hold only runtime state, so a record that has expired is dropped on load.
+// Each instance uploads one snapshot object of its own, replaced whenever its state changes, and keeps the last copy it downloaded of every other instance's snapshot. Load merges them with cliproxyauth.MergeCooldownStateRecords: the later retry deadline wins unless a quota clear from any instance supersedes it, so a reset on one instance holds everywhere while an earlier deadline never shortens a later one. A cooldown that has expired is dropped on load.
 type CooldownStore struct {
 	cfg CooldownConfig
 
@@ -134,26 +134,14 @@ func (s *CooldownStore) Load(_ context.Context) ([]cliproxyauth.CooldownStateRec
 	own := s.own
 	s.mu.Unlock()
 
-	type key struct{ authID, model string }
-	merged := map[key]cliproxyauth.CooldownStateRecord{}
-	now := time.Now()
+	var records []cliproxyauth.CooldownStateRecord
 	add := func(data []byte, source string) {
 		var snapshot cooldownSnapshot
 		if err := json.Unmarshal(data, &snapshot); err != nil {
 			log.Warnf("sharedstate: ignore unreadable cooldown snapshot %s: %v", source, err)
 			return
 		}
-		for _, record := range snapshot.Records {
-			if strings.TrimSpace(record.AuthID) == "" || !record.NextRetryAfter.After(now) {
-				continue
-			}
-			k := key{strings.TrimSpace(record.AuthID), strings.TrimSpace(record.Model)}
-			current, seen := merged[k]
-			if !seen || record.NextRetryAfter.After(current.NextRetryAfter) ||
-				(record.NextRetryAfter.Equal(current.NextRetryAfter) && record.UpdatedAt.After(current.UpdatedAt)) {
-				merged[k] = record
-			}
-		}
+		records = append(records, snapshot.Records...)
 	}
 	if len(own) > 0 {
 		add(own, "own")
@@ -174,17 +162,7 @@ func (s *CooldownStore) Load(_ context.Context) ([]cliproxyauth.CooldownStateRec
 		add(data, entry.Name())
 	}
 
-	out := make([]cliproxyauth.CooldownStateRecord, 0, len(merged))
-	for _, record := range merged {
-		out = append(out, record)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].AuthID != out[j].AuthID {
-			return out[i].AuthID < out[j].AuthID
-		}
-		return out[i].Model < out[j].Model
-	})
-	return out, nil
+	return cliproxyauth.MergeCooldownStateRecords(records, time.Now()), nil
 }
 
 // Sync uploads this instance's snapshot when it changed and downloads the snapshots of other instances that changed. A failed upload stays pending for the next call. The first error is returned after the whole pass has been tried.

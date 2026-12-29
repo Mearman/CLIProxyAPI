@@ -68,3 +68,29 @@ func (h *Handler) ResetQuota(c *gin.Context) {
 		"models":     models,
 	})
 }
+
+// ReconcileQuota lifts a credential_quota cooldown of one auth index if upstream usage shows headroom.
+func (h *Handler) ReconcileQuota(c *gin.Context) {
+	if h.authManager == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "core auth manager unavailable"})
+		return
+	}
+	var req struct {
+		AuthIndex string `json:"auth_index"`
+	}
+	if errBindJSON := c.ShouldBindJSON(&req); errBindJSON != nil {
+		c.JSON(clienterror.HTTPStatusFromErrorOr(errBindJSON, http.StatusBadRequest), gin.H{"error": "invalid request body"})
+		return
+	}
+	auth := h.authByIndex(strings.TrimSpace(req.AuthIndex))
+	if auth == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "auth not found"})
+		return
+	}
+	cleared, errReconcile := h.authManager.ReconcileQuota(c.Request.Context(), auth.ID)
+	if errReconcile != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": fmt.Sprintf("failed to reconcile quota: %v", errReconcile)})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"status": "ok", "auth_index": auth.Index, "cleared": cleared})
+}

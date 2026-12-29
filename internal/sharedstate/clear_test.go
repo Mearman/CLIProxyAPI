@@ -1,0 +1,156 @@
+package sharedstate
+
+import (
+	"context"
+	"net/http"
+	"testing"
+	"time"
+
+	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+)
+
+const (
+	clearTestAuth  = "claude-shared.json"
+	clearTestModel = "claude-shared-model"
+)
+
+type instance struct {
+	store   *CooldownStore
+	manager *cliproxyauth.Manager
+}
+
+func newInstance(t *testing.T, dir, host string, remote Remote) instance {
+	t.Helper()
+	store := newHost(t, dir, host, remote)
+	manager := cliproxyauth.NewManager(nil, nil, nil)
+	manager.SetCooldownStateStore(store)
+	if _, err := manager.Register(context.Background(), &cliproxyauth.Auth{ID: clearTestAuth, Provider: "claude"}); err != nil {
+		t.Fatalf("Register() error = %v", err)
+	}
+	return instance{store: store, manager: manager}
+}
+
+func (i instance) exhaust() {
+	retryAfter := 5 * 24 * time.Hour
+	i.manager.MarkResult(context.Background(), cliproxyauth.Result{
+		AuthID: clearTestAuth, Provider: "claude", Model: clearTestModel, CredentialScope: true, RetryAfter: &retryAfter,
+		Error: &cliproxyauth.Error{HTTPStatus: http.StatusTooManyRequests, Message: "usage limit reached"},
+	})
+}
+
+func (i instance) cooled(t *testing.T) bool {
+	t.Helper()
+	auth, ok := i.manager.GetByID(clearTestAuth)
+	if !ok {
+		t.Fatal("auth missing")
+	}
+	now := time.Now()
+	if auth.Unavailable && auth.NextRetryAfter.After(now) || auth.Quota.Exceeded && auth.Quota.NextRecoverAt.After(now) {
+		return true
+	}
+	for _, state := range auth.ModelStates {
+		if state != nil && state.Unavailable && state.NextRetryAfter.After(now) {
+			return true
+		}
+	}
+	return false
+}
+
+// settle runs enough sync rounds for every snapshot to reach every instance and be republished.
+func settle(t *testing.T, instances ...instance) {
+	t.Helper()
+	for range 3 {
+		for _, i := range instances {
+			mustSync(t, i.store)
+			if err := i.manager.RestoreCooldownStates(context.Background()); err != nil {
+				t.Fatalf("RestoreCooldownStates() error = %v", err)
+			}
+		}
+	}
+}
+
+func fleet(t *testing.T, remote Remote) []instance {
+	t.Helper()
+	return []instance{newInstance(t, t.TempDir(), "host-a", remote), newInstance(t, t.TempDir(), "host-b", remote), newInstance(t, t.TempDir(), "host-c", remote)}
+}
+
+func wantCooled(t *testing.T, want bool, instances ...instance) {
+	t.Helper()
+	for n, i := range instances {
+		if got := i.cooled(t); got != want {
+			t.Errorf("instance %d cooled = %v, want %v", n, got, want)
+		}
+	}
+}
+
+func reset(t *testing.T, i instance) {
+	t.Helper()
+	if _, _, err := i.manager.ResetQuota(context.Background(), clearTestAuth); err != nil {
+		t.Fatalf("ResetQuota() error = %v", err)
+	}
+}
+
+func TestAResetOnOneInstanceClearsEveryInstanceForGood(t *testing.T) {
+	hosts := fleet(t, newFakeRemote())
+	hosts[0].exhaust()
+	settle(t, hosts...)
+	wantCooled(t, true, hosts...)
+
+	reset(t, hosts[0])
+	settle(t, hosts...)
+	wantCooled(t, false, hosts...)
+}
+
+func TestAResetOnAnInstanceThatIsNotCooledClearsItsPeers(t *testing.T) {
+	remote := newFakeRemote()
+	hosts := fleet(t, remote)
+	hosts[0].exhaust()
+	mustSync(t, hosts[0].store)
+
+	// The third instance has not synced yet, so it has nothing cooled to reset.
+	reset(t, hosts[2])
+	settle(t, hosts...)
+	wantCooled(t, false, hosts...)
+}
+
+func TestAQuotaReportedAfterAResetStillSpreads(t *testing.T) {
+	hosts := fleet(t, newFakeRemote())
+	hosts[0].exhaust()
+	settle(t, hosts...)
+	reset(t, hosts[0])
+	settle(t, hosts...)
+
+	hosts[1].exhaust()
+	settle(t, hosts...)
+	wantCooled(t, true, hosts...)
+}
+
+func TestAResetSurvivesARestart(t *testing.T) {
+	remote := newFakeRemote()
+	dir := t.TempDir()
+	first := newInstance(t, dir, "host-a", remote)
+	stale := newInstance(t, t.TempDir(), "host-b", remote)
+	first.exhaust()
+	settle(t, first, stale)
+	reset(t, first)
+	mustSync(t, first.store)
+
+	restarted := newInstance(t, dir, "host-a", remote)
+	settle(t, restarted, stale)
+	wantCooled(t, false, restarted, stale)
+}
+
+func TestASuccessIsNotOverwrittenByAnOlderPeerCooldown(t *testing.T) {
+	remote := newFakeRemote()
+	limited := newInstance(t, t.TempDir(), "host-a", remote)
+	healthy := newInstance(t, t.TempDir(), "host-b", remote)
+	limited.exhaust()
+	mustSync(t, limited.store)
+
+	// The healthy instance gets a 200 before it has seen its peer's cooldown.
+	healthy.manager.MarkResult(context.Background(), cliproxyauth.Result{
+		AuthID: clearTestAuth, Provider: "claude", Model: clearTestModel, Success: true, StartedAt: time.Now(),
+	})
+	settle(t, limited, healthy)
+	wantCooled(t, false, limited, healthy)
+}

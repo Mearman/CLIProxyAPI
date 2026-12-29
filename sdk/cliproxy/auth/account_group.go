@@ -203,7 +203,7 @@ func (m *Manager) coolAccountGroupSiblings(ctx context.Context, reporter *Auth, 
 // per-login auth failures survive.
 //
 // It must be called without the manager or any auth mutation lock held.
-func (m *Manager) releaseAccountGroupSiblingQuota(ctx context.Context, reporter *Auth, executionSeq uint64) {
+func (m *Manager) releaseAccountGroupSiblingQuota(ctx context.Context, reporter *Auth, executionSeq uint64, startedAt time.Time) {
 	if m == nil || accountGroupKey(reporter) == "" {
 		return
 	}
@@ -215,7 +215,13 @@ func (m *Manager) releaseAccountGroupSiblingQuota(ctx context.Context, reporter 
 		if executionSeq > 0 && sibling.cooldownRecordedSeq > 0 && executionSeq <= sibling.cooldownRecordedSeq {
 			return false
 		}
+		if !startedAt.IsZero() && sibling.Quota.ExceededAt.After(startedAt) {
+			return false
+		}
 		releaseCredentialQuota(sibling, sibling.Clone(), now, false)
+		if !startedAt.IsZero() {
+			m.noteQuotaClearLocked(sibling.ID, "", quotaClear{credential: startedAt})
+		}
 		return true
 	})
 }
@@ -298,6 +304,7 @@ func applySiblingCredentialQuota(sibling *Auth, cooldown QuotaState, lastErr *Er
 		BackoffLevel:    cooldown.BackoffLevel,
 		cooldownSignals: cooldown.cooldownSignals,
 	})
+	stampQuotaExceeded(sibling, "", true, cooldown.ExceededAt)
 	sibling.LastError = cloneError(lastErr)
 	sibling.StatusMessage = statusMessage
 	sibling.Status = StatusError
@@ -327,6 +334,7 @@ func applySiblingModelQuota(sibling *Auth, modelKey string, cooldown QuotaState,
 	applyCooldownFields(&state.Quota, QuotaState{
 		Exceeded:        true,
 		Reason:          "quota",
+		ExceededAt:      cooldown.ExceededAt,
 		NextRecoverAt:   cooldown.NextRecoverAt,
 		BackoffLevel:    cooldown.BackoffLevel,
 		cooldownSignals: cooldown.cooldownSignals,

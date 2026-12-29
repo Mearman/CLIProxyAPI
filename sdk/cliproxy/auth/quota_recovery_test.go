@@ -1,0 +1,139 @@
+package auth
+
+import (
+	"context"
+	"net/http"
+	"testing"
+	"time"
+)
+
+type quotaProbeExecutor struct {
+	stub429CooldownExecutor
+	headroom bool
+	during   func()
+}
+
+func (e *quotaProbeExecutor) ProbeQuotaHeadroom(context.Context, *Auth) (bool, error) {
+	if e.during != nil {
+		e.during()
+	}
+	return e.headroom, nil
+}
+
+func exhaustedProbeManager(t *testing.T) (*Manager, *quotaProbeExecutor, func()) {
+	t.Helper()
+	m := NewManager(nil, nil, nil)
+	executor := &quotaProbeExecutor{stub429CooldownExecutor: stub429CooldownExecutor{id: "claude"}}
+	m.RegisterExecutor(executor)
+	if _, err := m.Register(context.Background(), &Auth{ID: "login.json", Provider: "claude"}); err != nil {
+		t.Fatalf("Register() error = %v", err)
+	}
+	exhaust := func() {
+		retryAfter := 5 * 24 * time.Hour
+		m.MarkResult(context.Background(), Result{
+			AuthID: "login.json", Provider: "claude", Model: "claude-probe-model", CredentialScope: true, RetryAfter: &retryAfter,
+			Error: &Error{HTTPStatus: http.StatusTooManyRequests, Message: "usage limit reached"},
+		})
+	}
+	exhaust()
+	return m, executor, exhaust
+}
+
+func TestReconcileQuotaFollowsUpstreamUsage(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		headroom bool
+		race     bool
+		cleared  bool
+	}{
+		{name: "headroom lifts the cooldown", headroom: true, cleared: true},
+		{name: "no headroom keeps it"},
+		{name: "a 429 during the read wins", headroom: true, race: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			m, executor, exhaust := exhaustedProbeManager(t)
+			executor.headroom = test.headroom
+			if test.race {
+				executor.during = exhaust
+			}
+			cleared, err := m.ReconcileQuota(context.Background(), "login.json")
+			if err != nil || cleared != test.cleared {
+				t.Fatalf("ReconcileQuota() = %v, %v, want %v", cleared, err, test.cleared)
+			}
+			auth, _ := m.GetByID("login.json")
+			if cooled := auth.Quota.Exceeded; cooled == test.cleared {
+				t.Fatalf("quota exceeded = %v after cleared = %v", cooled, test.cleared)
+			}
+		})
+	}
+}
+
+func TestOnlyASuccessStartedAfterA429ClearsTheSharedModelCooldown(t *testing.T) {
+	for _, after := range []bool{false, true} {
+		m := NewManager(nil, nil, nil)
+		if _, err := m.Register(context.Background(), &Auth{ID: "login.json", Provider: "claude"}); err != nil {
+			t.Fatalf("Register() error = %v", err)
+		}
+		before := time.Now()
+		retryAfter := time.Hour
+		m.MarkResult(context.Background(), Result{
+			AuthID: "login.json", Provider: "claude", Model: "claude-probe-model", RetryAfter: &retryAfter,
+			Error: &Error{HTTPStatus: http.StatusTooManyRequests, Message: "rate limit"},
+		})
+		auth, _ := m.GetByID("login.json")
+		stale := CredentialCooldowns(auth, time.Now(), false)
+		started := before
+		if after {
+			started = time.Now()
+		}
+		m.MarkResult(context.Background(), Result{AuthID: "login.json", Provider: "claude", Model: "claude-probe-model", Success: true, StartedAt: started})
+
+		merged := MergeCooldownStateRecords(append(m.cooldownStateRecordsSnapshot(), stale...), time.Now())
+		cooling := false
+		for _, record := range merged {
+			cooling = cooling || record.Model == "claude-probe-model" && !record.NextRetryAfter.IsZero()
+		}
+		if cooling == after {
+			t.Errorf("success started after 429 = %v: peer cooldown survives = %v", after, cooling)
+		}
+	}
+}
+
+func TestAClearedAccountWrapKeepsTheModelsOwnCooldownOnAPeer(t *testing.T) {
+	m, executor, exhaust := exhaustedProbeManager(t)
+	retryAfter := 2 * time.Hour
+	m.MarkResult(context.Background(), Result{
+		AuthID: "login.json", Provider: "claude", Model: "claude-other-model", RetryAfter: &retryAfter,
+		Error: &Error{HTTPStatus: http.StatusNotFound, Message: "model not found"},
+	})
+	exhaust()
+	auth, _ := m.GetByID("login.json")
+	stale := CredentialCooldowns(auth, time.Now(), false)
+	executor.headroom = true
+	if _, err := m.ReconcileQuota(context.Background(), "login.json"); err != nil {
+		t.Fatalf("ReconcileQuota() error = %v", err)
+	}
+
+	peer := NewManager(nil, nil, nil)
+	if _, err := peer.Register(context.Background(), &Auth{ID: "login.json", Provider: "claude"}); err != nil {
+		t.Fatalf("Register() error = %v", err)
+	}
+	peer.SetCooldownStateStore(&recordStore{records: MergeCooldownStateRecords(append(m.cooldownStateRecordsSnapshot(), stale...), time.Now())})
+	if err := peer.RestoreCooldownStates(context.Background()); err != nil {
+		t.Fatalf("RestoreCooldownStates() error = %v", err)
+	}
+	restored, _ := peer.GetByID("login.json")
+	for key, state := range restored.ModelStates {
+		if state.Quota.Reason == "credential_quota" {
+			t.Errorf("model %s still carries the cleared account quota", key)
+		}
+	}
+	if restored.Quota.Exceeded && restored.Quota.Reason == "credential_quota" {
+		t.Error("account quota restored after being cleared")
+	}
+}
+
+type recordStore struct{ records []CooldownStateRecord }
+
+func (s *recordStore) Load(context.Context) ([]CooldownStateRecord, error) { return s.records, nil }
+func (s *recordStore) Save(context.Context, []CooldownStateRecord) error   { return nil }

@@ -105,6 +105,7 @@ func (s *Service) Run(ctx context.Context) error {
 		})
 		interval := 15 * time.Minute
 		s.coreManager.StartAutoRefresh(ctx, interval)
+		s.coreManager.StartQuotaRecovery(ctx)
 		if cfg.Routing.TrendAware || cfg.Routing.PollQuota || len(cfg.Routing.Reserves) > 0 {
 			remote, _ := sdkAuth.GetTokenStore().(sharedstate.Remote)
 			go sharedstate.RunWatermarks(ctx, s.coreManager, remote, cfg.AuthDir, cfg.Routing.PollQuota)

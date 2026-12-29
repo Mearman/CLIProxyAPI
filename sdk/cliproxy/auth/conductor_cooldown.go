@@ -601,10 +601,6 @@ func (m *Manager) RestoreCooldownStates(ctx context.Context) error {
 	if errLoad != nil {
 		return errLoad
 	}
-	if len(records) == 0 {
-		return nil
-	}
-
 	now := time.Now()
 	authLevelRecords := make([]CooldownStateRecord, 0)
 	snapshotsByID := make(map[string]*Auth)
@@ -623,6 +619,7 @@ func (m *Manager) RestoreCooldownStates(ctx context.Context) error {
 			auth.RegistrationEpoch != base.registrationEpoch ||
 			!auth.LastRefreshedAt.Equal(base.lastRefreshedAt)
 	}
+	m.noteDisprovenLocked(records, now)
 	for _, record := range records {
 		if strings.TrimSpace(record.Model) == "" {
 			authLevelRecords = append(authLevelRecords, record)
@@ -675,8 +672,12 @@ func (m *Manager) RestoreCooldownStates(ctx context.Context) error {
 			}
 		}
 	}
+	for _, cleared := range m.adoptQuotaClearsLocked(records, now) {
+		snapshotsByID[cleared.ID] = cleared
+	}
 	for authID := range snapshotsByID {
 		if auth := m.auths[authID]; auth != nil {
+			snapshotsByID[authID] = auth.Clone()
 			if m.cooldownDisabledForAuth(auth) {
 				if clearDisabledCooldownStateForAuth(auth, now) {
 					snapshotsByID[authID] = auth.Clone()
@@ -885,6 +886,7 @@ func restoreCredentialCooldown(auth *Auth, record CooldownStateRecord, now time.
 				credRecover = quota.NextRecoverAt
 			}
 			mergedQuota.NextRecoverAt = credRecover
+			mergedQuota.ExceededAt = laterTime(prevQuota.ExceededAt, quota.ExceededAt)
 			if prevQuota.BackoffLevel > mergedQuota.BackoffLevel {
 				mergedQuota.BackoffLevel = prevQuota.BackoffLevel
 			}
@@ -893,6 +895,7 @@ func restoreCredentialCooldown(auth *Auth, record CooldownStateRecord, now time.
 			}
 		} else if prevQuota.Exceeded && prevQuota.NextRecoverAt.After(now) {
 			mergedQuota.Exceeded = true
+			mergedQuota.ExceededAt = laterTime(prevQuota.ExceededAt, quota.ExceededAt)
 			if prevQuota.NextRecoverAt.After(mergedQuota.NextRecoverAt) {
 				mergedQuota.NextRecoverAt = prevQuota.NextRecoverAt
 			}
@@ -1295,6 +1298,7 @@ func restoreCredentialCooldown(auth *Auth, record CooldownStateRecord, now time.
 			Exceeded:        true,
 			Reason:          "credential_quota",
 			NextRecoverAt:   auth.Quota.NextRecoverAt,
+			ExceededAt:      auth.Quota.ExceededAt,
 			BackoffLevel:    auth.Quota.BackoffLevel,
 			cooldownSignals: auth.Quota.cooldownSignals,
 		})
@@ -1879,13 +1883,11 @@ func (m *Manager) ResetQuota(ctx context.Context, authID string) (*Auth, []strin
 		return nil, nil, nil
 	}
 
-	var cooldownRecordsBefore []CooldownStateRecord
 	trackCooldownState := m.cooldownStore != nil
-	if trackCooldownState {
-		cooldownRecordsBefore = m.cooldownStateRecordsForAuthLocked(auth, now)
-	}
 
 	ResetCredentialQuota(auth, nil, now)
+	// Recorded even when nothing cooled here: another instance may still hold the cooldown.
+	m.noteQuotaClearLocked(auth.ID, "", quotaClear{all: now})
 	// The management callback lists the models reconciled by the account reset,
 	// including siblings that only carried the propagated account quota.
 	for key := range auth.ModelStates {
@@ -1901,10 +1903,7 @@ func (m *Manager) ResetQuota(ctx context.Context, authID string) (*Auth, []strin
 	auth.Generation++
 	auth.UpdatedAt = now
 	snapshot = auth.Clone()
-	if trackCooldownState {
-		cooldownRecordsAfter := m.cooldownStateRecordsForAuthLocked(auth, now)
-		cooldownStateChanged = !cooldownStateRecordsEqual(cooldownRecordsBefore, cooldownRecordsAfter)
-	}
+	cooldownStateChanged = trackCooldownState
 	errPersist := m.persistLocked(ctx, auth)
 	m.mu.Unlock()
 	releaseMutation()
@@ -1999,6 +1998,7 @@ func (m *Manager) cooldownStateRecordsSnapshot() []CooldownStateRecord {
 		}
 		records = append(records, m.cooldownStateRecordsForAuthLocked(auth, now)...)
 	}
+	records = attachQuotaClears(records, m.quotaClears)
 	m.mu.RUnlock()
 
 	sort.Slice(records, func(i, j int) bool {
@@ -2041,6 +2041,8 @@ func cooldownStateRecordEqual(a, b CooldownStateRecord) bool {
 		a.Reason != b.Reason ||
 		!a.NextRetryAfter.Equal(b.NextRetryAfter) ||
 		!a.UpdatedAt.Equal(b.UpdatedAt) ||
+		!a.QuotaClearedAt.Equal(b.QuotaClearedAt) ||
+		!a.CredentialQuotaClearedAt.Equal(b.CredentialQuotaClearedAt) ||
 		!cooldownQuotaEqual(a.Quota, b.Quota) {
 		return false
 	}
@@ -2082,6 +2084,7 @@ func cooldownQuotaEqual(a, b QuotaState) bool {
 	return a.Exceeded == b.Exceeded &&
 		a.Reason == b.Reason &&
 		a.BackoffLevel == b.BackoffLevel &&
+		a.ExceededAt.Equal(b.ExceededAt) &&
 		a.NextRecoverAt.Equal(b.NextRecoverAt)
 }
 
@@ -2472,6 +2475,7 @@ func (m *Manager) markResult(ctx context.Context, result Result) bool {
 		}
 		wasTOSSkippedBefore = m.shouldSkipAntigravityTOSRefresh(auth)
 		policy := CredentialResultPolicy{DisableCooling: m.cooldownDisabledForAuth(auth), DevinModelLevelCooling: m.devinModelLevelCoolingEnabled(), TransientErrorCooldownSeconds: int(transientErrorCooldownSeconds.Load())}
+		coolingBefore := activeQuotaCooling(auth, modelKey, now)
 		effect := applyCredentialResult(ctx, auth, result, modelKey, now, responseHeaders, policy, rejectsToken, m.currentExecutionSeq)
 		if auth.Quota.ObservedAt.Equal(now) && len(auth.Quota.Signals) > 0 {
 			workload := usage.WorkloadFromContext(ctx)
@@ -2490,6 +2494,12 @@ func (m *Manager) markResult(ctx context.Context, result Result) bool {
 		if trackCooldownState {
 			cooldownRecordsAfter := m.cooldownStateRecordsForAuthLocked(auth, now)
 			cooldownStateChanged = !cooldownStateRecordsEqual(cooldownRecordsBefore, cooldownRecordsAfter)
+		}
+		if started := result.startedOrDispatchedAt(); result.Success && !result.SkipQuotaObservation && !started.IsZero() {
+			m.noteProvenLocked(auth.ID, modelKey, started)
+		}
+		if result.Success && m.noteSuccessClearsLocked(auth, modelKey, coolingBefore, result.startedOrDispatchedAt(), now) {
+			cooldownStateChanged = trackCooldownState
 		}
 	}
 	m.mu.Unlock()
@@ -2515,7 +2525,7 @@ func (m *Manager) markResult(ctx context.Context, result Result) bool {
 		m.coolAccountGroupSiblings(ctx, authSnapshot, modelKey, result.RouteModel, result.CredentialScope)
 	}
 	if authSnapshot != nil && releasedCredentialQuota {
-		m.releaseAccountGroupSiblingQuota(ctx, authSnapshot, result.ExecutionSeq)
+		m.releaseAccountGroupSiblingQuota(ctx, authSnapshot, result.ExecutionSeq, result.startedOrDispatchedAt())
 	}
 	// A newly exhausted Devin credential must join the refresh schedule so
 	// quota revalidation can detect early restoration (issue #6690).
@@ -2546,6 +2556,14 @@ type credentialResultEffect struct {
 
 func rejectsAccessToken(result Result) bool {
 	return !result.Success && (result.Error == nil || (result.Error.Code != ErrorCodeForceCooldown && result.Error.Code != ErrorCodeAlternateTokenUnauthorized && result.Error.Code != ErrorCodeTerminalUnauthorized && result.Error.Code != antigravityTerminalOAuthGrantCode)) && !shouldSkipCredentialCooldown(result.Error) && (statusCodeFromResult(result.Error) == http.StatusUnauthorized || isUnauthorizedError(result.Error))
+}
+
+// startedOrDispatchedAt is when the request behind result was sent, or zero if unknown.
+func (r Result) startedOrDispatchedAt() time.Time {
+	if !r.StartedAt.IsZero() {
+		return r.StartedAt
+	}
+	return r.startedAt
 }
 
 func applyCredentialResult(ctx context.Context, auth *Auth, result Result, modelKey string, now time.Time, responseHeaders http.Header, policy CredentialResultPolicy, rejectsToken bool, currentSeq func() uint64) credentialResultEffect {
@@ -3095,6 +3113,8 @@ func applyCredentialResult(ctx context.Context, auth *Auth, result Result, model
 							Exceeded:        true,
 							Reason:          "credential_quota",
 							NextRecoverAt:   auth.Quota.NextRecoverAt,
+							ExceededAt:      auth.Quota.ExceededAt,
+			ExceededAt:      auth.Quota.ExceededAt,
 							BackoffLevel:    auth.Quota.BackoffLevel,
 							cooldownSignals: auth.Quota.cooldownSignals,
 						})
@@ -3309,6 +3329,14 @@ func applyCredentialResult(ctx context.Context, auth *Auth, result Result, model
 
 	auth.Generation++
 	auth.UpdatedAt = now
+
+	if policy.QuotaFailure(result) {
+		at := result.ObservedAt
+		if at.IsZero() {
+			at = now
+		}
+		stampQuotaExceeded(auth, modelKey, result.CredentialScope, at)
+	}
 
 	if !result.SkipQuotaObservation {
 		auth.Quota.ObserveResponseHeadersForProvider(result.Provider, responseHeaders, now)
@@ -3630,6 +3658,7 @@ func mergeModelState(target, source *ModelState) *ModelState {
 		Quota: QuotaState{
 			Exceeded:          target.Quota.Exceeded || source.Quota.Exceeded,
 			Reason:            preferred.Quota.Reason,
+			ExceededAt:        laterTime(target.Quota.ExceededAt, source.Quota.ExceededAt),
 			NextRecoverAt:     target.Quota.NextRecoverAt,
 			BackoffLevel:      target.Quota.BackoffLevel,
 			cooldownEvaluated: target.Quota.cooldownEvaluated || source.Quota.cooldownEvaluated,
@@ -3970,6 +3999,7 @@ func updateAggregatedAvailability(auth *Auth, now time.Time) {
 		}
 		auth.Quota.NextRecoverAt = quotaRecover
 		auth.Quota.BackoffLevel = models.Quota.BackoffLevel
+		auth.Quota.ExceededAt = laterTime(auth.Quota.ExceededAt, models.Quota.ExceededAt)
 	} else if auth.Quota.Exceeded && auth.Quota.NextRecoverAt.After(now) {
 		// Retain active auth-level quota cooldown
 	} else {

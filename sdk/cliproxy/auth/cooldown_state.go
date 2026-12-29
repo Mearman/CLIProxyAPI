@@ -39,6 +39,10 @@ type CooldownStateRecord struct {
 	// auth-level credential-quota layer so a restart cannot lose the
 	// distinction and quota restoration keeps reinstate-exactly semantics.
 	IndependentState *ModelState `json:"independent_state,omitempty"`
+	// QuotaClearedAt voids every quota cooldown of this credential and model observed at or before it; with no model it covers the whole credential. A record may carry only clears, with no cooldown.
+	QuotaClearedAt time.Time `json:"quota_cleared_at,omitzero"`
+	// CredentialQuotaClearedAt does the same for the account-wide credential_quota cooldown alone.
+	CredentialQuotaClearedAt time.Time `json:"credential_quota_cleared_at,omitzero"`
 	// CredentialQuotaPropagated preserves wrap provenance for models that
 	// carry no independent layer (e.g. the reporting model itself).
 	CredentialQuotaPropagated bool `json:"credential_quota_propagated,omitempty"`

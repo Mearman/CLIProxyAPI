@@ -249,12 +249,15 @@ type resultPolicyHolder struct {
 
 // Manager orchestrates auth lifecycle, selection, execution, and persistence.
 type Manager struct {
-	History                   quota.History
-	lastQuotaProbe            map[string]time.Time
-	lazyAntigravityCatalog    func(context.Context, string)
-	inFlightTracker           *inFlightTracker
-	store                     Store
-	cooldownStore             CooldownStateStore
+	History                quota.History
+	lastQuotaProbe         map[string]time.Time
+	lazyAntigravityCatalog func(context.Context, string)
+	inFlightTracker        *inFlightTracker
+	store                  Store
+	cooldownStore          CooldownStateStore
+	// quotaClears and quotaProbes are guarded by mu.
+	quotaClears               map[quotaClearKey]quotaClear
+	quotaProbes               map[string]*quotaProbeSchedule
 	pendingCooldownStateStore CooldownStateStore
 	// sessionRouter chooses logins for Claude Code sessions from the shared routing table; nil routes nothing.
 	sessionRouter     atomic.Pointer[SessionRouter]
