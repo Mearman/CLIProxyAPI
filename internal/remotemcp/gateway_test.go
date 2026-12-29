@@ -37,6 +37,8 @@ type fakeGoogle struct {
 	onRefresh atomic.Pointer[func()]
 	// reads counts attachment downloads.
 	reads int
+	// workSearchMayWrite leaves the work account's search tool unannotated.
+	workSearchMayWrite atomic.Bool
 }
 
 func newFakeGoogle(t *testing.T) *fakeGoogle {
@@ -98,8 +100,12 @@ func newFakeGoogle(t *testing.T) *fakeGoogle {
 				<-f.stall
 			}
 			mcpgateway.Serve(w, r, "fake", func(context.Context) []mcpgateway.Tool {
+				search := mcpgateway.Tool{Name: "search_threads", InputSchema: json.RawMessage(`{"type":"object"}`)}
+				if !f.workSearchMayWrite.Load() || r.Header.Get("Authorization") != "Bearer access-work" {
+					search.Annotations = json.RawMessage(`{"readOnlyHint":true}`)
+				}
 				return []mcpgateway.Tool{
-					{Name: "search_threads", InputSchema: json.RawMessage(`{"type":"object"}`), Annotations: json.RawMessage(`{"readOnlyHint":true}`)},
+					search,
 					{Name: "send_message", InputSchema: json.RawMessage(`{"type":"object","required":["to"]}`)},
 				}
 			}, func(_ context.Context, name string, _ map[string]json.RawMessage) (json.RawMessage, error) {

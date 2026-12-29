@@ -13,6 +13,7 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 	"gopkg.in/yaml.v3"
 )
 
@@ -52,7 +53,7 @@ func TestAccountGrantsScopeClaudeMessagesAndMCP(t *testing.T) {
 		case "notifications/initialized":
 			status = http.StatusAccepted
 		case "tools/list":
-			body = `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"list_artifacts","inputSchema":{"type":"object"}},{"name":"edit_version","inputSchema":{"type":"object"}}]}}`
+			body = `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"list_artifacts","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}},{"name":"edit_version","inputSchema":{"type":"object"}}]}}`
 		case "tools/call":
 			calls.Add(1)
 			body = fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":%q}]}}`, account)
@@ -80,16 +81,17 @@ func TestAccountGrantsScopeClaudeMessagesAndMCP(t *testing.T) {
 			t.Fatalf("unexpected native tool %s for %s", entry.upstreamName, entry.alias)
 		}
 	}
-	mcp := func(client, method string, params any) (int, []byte) {
+	mcp := func(ctx context.Context, client, method string, params any) (int, []byte) {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, ClientPath, strings.NewReader(string(marshal(map[string]any{
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, ClientPath, strings.NewReader(string(marshal(map[string]any{
 			"jsonrpc": "2.0", "id": 1, "method": method, "params": params,
 		}))))
+		req.Header.Set("X-Claude-Code-Session-Id", "spoofed-session")
 		w := httptest.NewRecorder()
 		gateway.ServeClient(w, req, client)
 		return w.Code, w.Body.Bytes()
 	}
-	code, result := mcp("second", "tools/list", nil)
+	code, result := mcp(ctx, "second", "tools/list", nil)
 	tools := ojson.GetBytes(result, "result.tools").Array()
 	if code != http.StatusOK || len(tools) != 1 || !strings.Contains(tools[0].Get("description").String(), "Account b.") ||
 		!strings.HasSuffix(tools[0].Get("name").String(), "list_artifacts") {
@@ -97,14 +99,31 @@ func TestAccountGrantsScopeClaudeMessagesAndMCP(t *testing.T) {
 	}
 	args := map[string]any{"slug": "same-slug", "base_version": "v1", "edits": []any{map[string]string{"old_text": "old", "new_text": "new"}}}
 	params := map[string]any{"name": edit.Name, "arguments": args}
-	if _, response := mcp("second", "tools/call", params); !ojson.GetBytes(response, "error").Exists() || calls.Load() != 0 {
+	if _, response := mcp(ctx, "second", "tools/call", params); !ojson.GetBytes(response, "error").Exists() || calls.Load() != 0 {
 		t.Fatal("guessed tool name bypassed a grant")
 	}
-	if _, response := mcp("first", "tools/call", params); ojson.GetBytes(response, "result.content.0.text").String() != "b" || calls.Load() != 1 {
+	if _, response := mcp(ctx, "first", "tools/call", params); ojson.GetBytes(response, "result.content.0.text").String() != "b" || calls.Load() != 1 {
 		t.Fatal("edit was not routed to its granted account")
 	}
-	if code, _ := mcp("legacy", "tools/list", nil); code != http.StatusForbidden {
+	if code, _ := mcp(ctx, "legacy", "tools/list", nil); code != http.StatusForbidden {
 		t.Fatal("legacy key bypassed the configured grants")
+	}
+
+	cfg.ConnectorCallGate = []string{"/bin/sh", "-c", "echo edit-denied >&2; exit 2"}
+	native := coreusage.WithAccessProvider(coreusage.WithAPIKey(ctx, "first"), "config-inline")
+	if _, response := mcp(ctx, "first", "tools/call", params); !strings.Contains(ojson.GetBytes(response, "error.message").String(), "trusted caller") || calls.Load() != 1 {
+		t.Fatalf("write without trusted caller reached dispatch: %s", response)
+	}
+	if _, response := mcp(native, "first", "tools/call", params); !strings.Contains(ojson.GetBytes(response, "error.message").String(), "edit-denied") || calls.Load() != 1 {
+		t.Fatalf("gate denial reached dispatch: %s", response)
+	}
+	read := map[string]any{"name": tools[0].Get("name").String(), "arguments": map[string]any{}}
+	if _, response := mcp(ctx, "second", "tools/call", read); ojson.GetBytes(response, "result.content.0.text").String() != "b" || calls.Load() != 2 {
+		t.Fatalf("read was refused by the write gate: %s", response)
+	}
+	cfg.ConnectorCallGate = []string{"/bin/sh", "-c", "exit 0"}
+	if _, response := mcp(native, "first", "tools/call", params); ojson.GetBytes(response, "result.content.0.text").String() != "b" || calls.Load() != 3 {
+		t.Fatalf("gate approval did not reach the granted account: %s", response)
 	}
 
 	delete(grants[0].Accounts, "b")
