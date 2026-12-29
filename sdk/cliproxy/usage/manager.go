@@ -43,11 +43,12 @@ type Record struct {
 	// IsNativeKey reports whether the client API key was authenticated by CPA's native config provider.
 	IsNativeKey bool
 	// AccessProvider identifies the client request authentication provider (e.g. "config-inline" or plugin ID).
-	AccessProvider  string
-	SessionID       string
-	ParentSessionID string
-	AuthID          string
-	AuthIndex       string
+	AccessProvider                   string
+	SessionID                        string
+	ParentSessionID                  string
+	Repo, Project, AttributionSource string
+	AuthID                           string
+	AuthIndex                        string
 	// AccessTokenSHA256 identifies the OAuth token version without exposing the token.
 	AccessTokenSHA256 string
 	AuthType          string
@@ -742,6 +743,9 @@ func (m *Manager) RegisterNamed(name string, plugin Plugin) {
 func (m *Manager) Publish(ctx context.Context, record Record) {
 	if m == nil {
 		return
+	}
+	if w := WorkloadFromContext(ctx); w.Source != "" {
+		record.Repo, record.Project, record.AttributionSource = w.Repo, w.Project, w.Source
 	}
 	if strings.TrimSpace(record.RequestID) == "" {
 		if reqID := ExecutionRequestIDFromContext(ctx); reqID != "" {

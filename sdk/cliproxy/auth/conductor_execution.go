@@ -475,6 +475,7 @@ func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxye
 	scope := m.beginInFlight("")
 	defer func() { scope.end() }()
 	ctx = cliproxyexecutor.WithRequestProxyURL(ctx, opts.ProxyURL)
+	ctx = captureWorkload(ctx, req, &opts)
 	req, opts = cliproxysession.Enrich(req, opts)
 	ctx = m.withCodexClientRequest(ctx, isOpenAIImageExecutionOptions(opts), true, opts.Headers)
 	ctx = coreusage.CaptureIdentity(ctx)
@@ -678,6 +679,7 @@ func (m *Manager) ExecuteCount(ctx context.Context, providers []string, req clip
 	defer func() { scope.end() }()
 	ctx = cliproxyexecutor.WithRequestProxyURL(ctx, opts.ProxyURL)
 	ctx = context.WithValue(ctx, countRequestContextKey{}, true)
+	ctx = captureWorkload(ctx, req, &opts)
 	req, opts = cliproxysession.Enrich(req, opts)
 	ctx = m.withCodexClientRequest(ctx, false, true, opts.Headers)
 	ctx = coreusage.CaptureIdentity(ctx)
@@ -775,6 +777,7 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 		}
 	}()
 	ctx = cliproxyexecutor.WithRequestProxyURL(ctx, opts.ProxyURL)
+	ctx = captureWorkload(ctx, req, &opts)
 	req, opts = cliproxysession.Enrich(req, opts)
 	ctx = m.withCodexClientRequest(ctx, isOpenAIImageExecutionOptions(opts), true, opts.Headers)
 	ctx = coreusage.CaptureIdentity(ctx)

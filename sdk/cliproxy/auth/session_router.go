@@ -281,10 +281,14 @@ var absoluteCdPattern = regexp.MustCompile(`(?:^|[;&|(\n]|\s)cd\s+(?:"(/[^"]*)"|
 
 // inferSessionRule applies the dwell rule to the touches in payload and returns the index of the rule the session is bound to, or noSessionRule.
 func inferSessionRule(rules []SessionRoutingRule, payload []byte) int {
-	bound, haveBound := noSessionRule, false
-	streakRule, streak := noSessionRule, 0
+	return inferSessionTarget(payload, func(p string) int { return matchSessionRule(rules, p) }, noSessionRule)
+}
+
+func inferSessionTarget[T comparable](payload []byte, match func(string) T, empty T) T {
+	bound, haveBound := empty, false
+	streakRule, streak := empty, 0
 	touch := func(p string) {
-		rule := matchSessionRule(rules, p)
+		rule := match(p)
 		switch {
 		case !haveBound:
 			bound, haveBound = rule, true

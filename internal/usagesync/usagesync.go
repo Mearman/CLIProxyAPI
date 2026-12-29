@@ -57,6 +57,10 @@ type Config struct {
 
 // Record is one request's usage as stored in a batch, one JSON object per line.
 type Record struct {
+	SessionID           string    `json:"session_id,omitempty"`
+	Repo                string    `json:"repo,omitempty"`
+	Project             string    `json:"project,omitempty"`
+	AttributionSource   string    `json:"attribution_source,omitempty"`
 	RequestedAt         time.Time `json:"requested_at"`
 	Provider            string    `json:"provider"`
 	Model               string    `json:"model"`
@@ -75,6 +79,7 @@ type Record struct {
 // FromUsage converts a usage record to the stored form.
 func FromUsage(record coreusage.Record) Record {
 	return Record{
+		SessionID: record.SessionID, Repo: record.Repo, Project: record.Project, AttributionSource: record.AttributionSource,
 		RequestedAt:         record.RequestedAt.UTC(),
 		Provider:            record.Provider,
 		Model:               record.Model,

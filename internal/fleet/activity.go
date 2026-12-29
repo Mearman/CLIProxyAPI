@@ -53,9 +53,12 @@ type ModelUsage struct {
 
 // Usage is usage added up: in total, over time and by model. Buckets with no request are left out.
 type Usage struct {
-	Totals  Counters     `json:"totals"`
-	Buckets []Bucket     `json:"buckets"`
-	Models  []ModelUsage `json:"models"`
+	ByAuthID  map[string]*Counters `json:"by_auth_id"`
+	ByRepo    map[string]*Counters `json:"by_repo"`
+	ByProject map[string]*Counters `json:"by_project"`
+	Totals    Counters             `json:"totals"`
+	Buckets   []Bucket             `json:"buckets"`
+	Models    []ModelUsage         `json:"models"`
 }
 
 // InstanceActivity is one instance's usage. Source is SourceLive when it includes records read from the instance itself.
@@ -79,17 +82,27 @@ type Activity struct {
 type modelKey struct{ provider, model string }
 
 type tally struct {
-	totals  Counters
-	buckets map[time.Time]*Counters
-	models  map[modelKey]*Counters
+	authIDs, repos, projects map[string]*Counters
+	totals                   Counters
+	buckets                  map[time.Time]*Counters
+	models                   map[modelKey]*Counters
 }
 
 func newTally() *tally {
-	return &tally{buckets: map[time.Time]*Counters{}, models: map[modelKey]*Counters{}}
+	return &tally{authIDs: map[string]*Counters{}, repos: map[string]*Counters{}, projects: map[string]*Counters{}, buckets: map[time.Time]*Counters{}, models: map[modelKey]*Counters{}}
 }
 
 func (t *tally) add(r usagesync.Record, width time.Duration) {
 	t.totals.add(r)
+	addGroup := func(groups map[string]*Counters, label string) {
+		if groups[label] == nil {
+			groups[label] = &Counters{}
+		}
+		groups[label].add(r)
+	}
+	addGroup(t.authIDs, r.AuthID)
+	addGroup(t.repos, r.Repo)
+	addGroup(t.projects, r.Project)
 	start := r.RequestedAt.UTC().Truncate(width)
 	if t.buckets[start] == nil {
 		t.buckets[start] = &Counters{}
@@ -103,7 +116,7 @@ func (t *tally) add(r usagesync.Record, width time.Duration) {
 }
 
 func (t *tally) usage() Usage {
-	out := Usage{Totals: t.totals, Buckets: []Bucket{}, Models: []ModelUsage{}}
+	out := Usage{ByAuthID: t.authIDs, ByRepo: t.repos, ByProject: t.projects, Totals: t.totals, Buckets: []Bucket{}, Models: []ModelUsage{}}
 	for start, counters := range t.buckets {
 		out.Buckets = append(out.Buckets, Bucket{Start: start, Counters: *counters})
 	}

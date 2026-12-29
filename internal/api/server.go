@@ -209,6 +209,9 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 	}
 
 	// Add middleware
+	engine.Use(func(c *gin.Context) {
+		c.Request = c.Request.WithContext(coreusage.TakeWorkload(c.Request.Context(), c.Request.Header))
+	})
 	engine.Use(logging.GinLogrusLogger())
 	engine.Use(logging.CPATraceIDMiddleware())
 	engine.Use(s.maxRequestBodyBytesMiddleware())
