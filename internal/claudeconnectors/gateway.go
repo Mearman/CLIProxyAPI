@@ -3,6 +3,7 @@ package claudeconnectors
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -21,12 +22,18 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
-	"golang.org/x/sync/errgroup"
 )
 
 const (
 	serverName = "cliproxy-oauth-connectors"
 	ClientPath = "/claude/connectors/mcp"
+
+	catalogTTL           = 5 * time.Minute
+	transientRetryTTL    = 30 * time.Second
+	transientRetryMaxTTL = 5 * time.Minute
+	authFailureMaxTTL    = time.Hour
+	defaultFirstListWait = 5 * time.Second
+	maxConcurrentLists   = 12
 )
 
 type target struct {
@@ -41,13 +48,22 @@ type target struct {
 	upstreamName string
 }
 
-type accountCatalog struct {
-	tools      []target
+type connectorListEntry struct {
+	connectors []connector
 	tokenHash  [32]byte
 	epoch      uint64
 	expires    time.Time
-	artifacts  bool
-	connectors bool
+	failures   int
+	lastErr    string
+}
+
+type toolListEntry struct {
+	tools     []tool
+	tokenHash [32]byte
+	epoch     uint64
+	expires   time.Time
+	failures  int
+	lastErr   string
 }
 
 type Gateway struct {
@@ -62,9 +78,18 @@ type Gateway struct {
 	mu            sync.Mutex
 	mixed         map[[32]byte]mixedTurn
 	// keptDir holds the kept turns on disk; empty keeps them in memory only.
-	keptDir     string
-	undelivered map[[32]byte]undelivered
-	catalogs    map[string]accountCatalog
+	keptDir        string
+	undelivered    map[[32]byte]undelivered
+	connectorLists map[string]connectorListEntry
+	connectorTools map[string]toolListEntry
+	artifactTools  map[string]toolListEntry
+	// inflight records when each active background listing started, and listed closes when it finishes.
+	inflight      map[string]time.Time
+	listed        map[string]chan struct{}
+	listing       sync.WaitGroup
+	listSem       chan struct{}
+	firstListWait time.Duration
+	now           func() time.Time
 }
 
 func New(manager *coreauth.Manager, currentConfig func() *config.SDKConfig) *Gateway {
@@ -75,10 +100,85 @@ func New(manager *coreauth.Manager, currentConfig func() *config.SDKConfig) *Gat
 		client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}},
-		mixed:    make(map[[32]byte]mixedTurn),
-		catalogs: make(map[string]accountCatalog),
+		mixed:          make(map[[32]byte]mixedTurn),
+		connectorLists: make(map[string]connectorListEntry),
+		connectorTools: make(map[string]toolListEntry),
+		artifactTools:  make(map[string]toolListEntry),
+		inflight:       make(map[string]time.Time),
+		listed:         make(map[string]chan struct{}),
+		listSem:        make(chan struct{}, maxConcurrentLists),
+		firstListWait:  defaultFirstListWait,
+		now:            time.Now,
 	}
 }
+
+func (g *Gateway) ensureListingMapsLocked() {
+	if g.connectorLists == nil {
+		g.connectorLists = make(map[string]connectorListEntry)
+	}
+	if g.connectorTools == nil {
+		g.connectorTools = make(map[string]toolListEntry)
+	}
+	if g.artifactTools == nil {
+		g.artifactTools = make(map[string]toolListEntry)
+	}
+	if g.inflight == nil {
+		g.inflight = make(map[string]time.Time)
+	}
+	if g.listed == nil {
+		g.listed = make(map[string]chan struct{})
+	}
+	if g.listSem == nil {
+		g.listSem = make(chan struct{}, maxConcurrentLists)
+	}
+}
+
+func (g *Gateway) nowTime() time.Time {
+	if g.now != nil {
+		return g.now()
+	}
+	return time.Now()
+}
+
+func (g *Gateway) firstWait() time.Duration {
+	if g.firstListWait > 0 {
+		return g.firstListWait
+	}
+	return defaultFirstListWait
+}
+
+func isAuthFailure(err error) bool {
+	var se *statusError
+	return errors.As(err, &se) && (se.status == http.StatusUnauthorized || se.status == http.StatusForbidden)
+}
+
+func failureBackoff(err error, failures int) time.Duration {
+	if failures < 1 {
+		failures = 1
+	}
+	if isAuthFailure(err) {
+		switch failures {
+		case 1:
+			return 5 * time.Minute
+		case 2:
+			return 15 * time.Minute
+		case 3:
+			return 30 * time.Minute
+		default:
+			return authFailureMaxTTL
+		}
+	}
+	shift := min(failures-1, 4)
+	delay := transientRetryTTL << shift
+	if delay > transientRetryMaxTTL {
+		return transientRetryMaxTTL
+	}
+	return delay
+}
+
+func connectorListKey(authID string) string          { return "list:" + authID }
+func artifactToolsKey(authID string) string          { return "artifacts:" + authID }
+func connectorToolsKey(authID, connID string) string { return "tools:" + authID + "\x00" + connID }
 
 func (g *Gateway) clientFor(ctx context.Context, auth *coreauth.Auth) *http.Client {
 	cfg := g.config()
@@ -105,6 +205,19 @@ func tokenOf(auth *coreauth.Auth) string {
 	return token
 }
 
+type accountWork struct {
+	auth        *coreauth.Auth
+	token       string
+	hash        [32]byte
+	accounts    []accountGrant
+	artifacts   bool
+	connectors  bool
+	listKey     string
+	artifactKey string
+	connList    []connector
+	baseResults []target
+}
+
 func (g *Gateway) tools(ctx context.Context, principal string) []target {
 	cfg := g.config()
 	policy := capabilityPolicy(cfg, principal)
@@ -112,10 +225,8 @@ func (g *Gateway) tools(ctx context.Context, principal string) []target {
 		return nil
 	}
 	auths := g.manager.List()
-	group, ctx := errgroup.WithContext(ctx)
-	group.SetLimit(6)
-	results := make([][]target, len(auths))
-	for i, auth := range auths {
+	var work []accountWork
+	for _, auth := range auths {
 		token := tokenOf(auth)
 		if token == "" {
 			continue
@@ -124,11 +235,12 @@ func (g *Gateway) tools(ctx context.Context, principal string) []target {
 		if len(accounts) == 0 {
 			continue
 		}
+		var baseResults []target
 		artifacts, connectors := false, false
 		for _, account := range accounts {
 			for _, read := range accountToolsCatalog {
 				if account.allows(read.grant) {
-					results[i] = append(results[i], accountToolTarget(auth, read).forAlias(account.alias))
+					baseResults = append(baseResults, accountToolTarget(auth, read).forAlias(account.alias))
 				}
 			}
 			artifacts = artifacts || account.discoversArtifacts() ||
@@ -136,126 +248,439 @@ func (g *Gateway) tools(ctx context.Context, principal string) []target {
 				(account.allows(artifactAssetImportCapability) && policy.hasArtifactImportSource(account.alias, artifactAssetReadGrant))
 			connectors = connectors || account.discoversConnectors()
 		}
-		if !artifacts && !connectors {
-			continue
-		}
-		group.Go(func() error {
-			for _, entry := range g.accountTools(ctx, auth, token, artifacts, connectors) {
-				for _, account := range accounts {
-					sourceCapability := artifactImportSourceCapability(entry.upstreamName)
-					if account.allows(entry.capability()) &&
-						(sourceCapability == "" || policy.hasArtifactImportSource(account.alias, sourceCapability)) {
-						results[i] = append(results[i], entry.forAlias(account.alias))
-					}
-				}
-			}
-			return nil
+		work = append(work, accountWork{
+			auth:        auth,
+			token:       token,
+			hash:        sha256.Sum256([]byte(token)),
+			accounts:    accounts,
+			artifacts:   artifacts,
+			connectors:  connectors,
+			listKey:     connectorListKey(auth.ID),
+			artifactKey: artifactToolsKey(auth.ID),
+			baseResults: baseResults,
 		})
 	}
-	_ = group.Wait()
-	var catalog []target
-	for _, tools := range results {
-		catalog = append(catalog, tools...)
+
+	// Phase 1: start background discovery for every expired or cold connector list and Artifacts source without waiting.
+	for i := range work {
+		item := &work[i]
+		if item.connectors {
+			g.startConnectorListListing(ctx, item.auth, item.token, item.hash)
+		}
+		if item.artifacts {
+			g.startArtifactListing(ctx, item.auth, item.token, item.hash)
+		}
 	}
+
+	// Phase 2: wait only on cold connector lists (never warm/stale ones), then start all per-connector listings concurrently.
+	for i := range work {
+		item := &work[i]
+		if !item.connectors {
+			continue
+		}
+		g.waitIfCold(ctx, item.listKey, func() bool {
+			return g.isColdConnectorList(item.auth.ID, item.auth.RegistrationEpoch)
+		})
+		g.mu.Lock()
+		entry, known := g.connectorLists[item.auth.ID]
+		g.mu.Unlock()
+		if !known || entry.epoch != item.auth.RegistrationEpoch {
+			continue
+		}
+		item.connList = entry.connectors
+		for _, c := range item.connList {
+			if !c.Eligible || c.ID == "" {
+				continue
+			}
+			g.startConnectorToolsListing(ctx, item.auth, item.token, item.hash, c)
+		}
+	}
+
+	// Phase 3: wait only on cold per-connector and cold Artifacts listings, then assemble targets from cache.
+	var catalog []target
+	for i := range work {
+		item := &work[i]
+		catalog = append(catalog, item.baseResults...)
+		if !item.artifacts && !item.connectors {
+			continue
+		}
+		var assembled []target
+		if item.connectors {
+			for _, c := range item.connList {
+				if !c.Eligible || c.ID == "" {
+					continue
+				}
+				rawKey := item.auth.ID + "\x00" + c.ID
+				g.waitIfCold(ctx, connectorToolsKey(item.auth.ID, c.ID), func() bool {
+					return g.isColdConnectorTools(rawKey, item.auth.RegistrationEpoch)
+				})
+				g.mu.Lock()
+				entry, known := g.connectorTools[rawKey]
+				g.mu.Unlock()
+				if !known || entry.epoch != item.auth.RegistrationEpoch {
+					continue
+				}
+				for _, t := range entry.tools {
+					if t.Name == "" || len(t.InputSchema) == 0 || !c.allows(t.Name) {
+						continue
+					}
+					assembled = append(assembled, namedTarget(item.auth, c.ID, c.Name, t, false))
+				}
+			}
+		}
+		if item.artifacts {
+			g.waitIfCold(ctx, item.artifactKey, func() bool {
+				return g.isColdArtifactTools(item.auth.ID, item.auth.RegistrationEpoch)
+			})
+			g.mu.Lock()
+			entry, known := g.artifactTools[item.auth.ID]
+			g.mu.Unlock()
+			if known && entry.epoch == item.auth.RegistrationEpoch {
+				assembled = append(assembled, buildArtifactTargets(item.auth, entry.tools)...)
+			}
+		}
+
+		// Phase 4: apply per-account alias grants.
+		for _, entry := range assembled {
+			for _, account := range item.accounts {
+				sourceCapability := artifactImportSourceCapability(entry.upstreamName)
+				if account.allows(entry.capability()) &&
+					(sourceCapability == "" || policy.hasArtifactImportSource(account.alias, sourceCapability)) {
+					catalog = append(catalog, entry.forAlias(account.alias))
+				}
+			}
+		}
+	}
+
 	sort.Slice(catalog, func(i, j int) bool { return catalog[i].Name < catalog[j].Name })
 	return catalog
 }
 
-func (g *Gateway) accountTools(ctx context.Context, auth *coreauth.Auth, token string, artifacts, discoverConnectors bool) []target {
-	hash := sha256.Sum256([]byte(token))
+func (g *Gateway) isColdConnectorList(authID string, epoch uint64) bool {
 	g.mu.Lock()
-	cached := g.catalogs[auth.ID]
+	defer g.mu.Unlock()
+	entry, known := g.connectorLists[authID]
+	return !known || entry.epoch != epoch
+}
+
+func (g *Gateway) isColdConnectorTools(rawKey string, epoch uint64) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	entry, known := g.connectorTools[rawKey]
+	return !known || entry.epoch != epoch
+}
+
+func (g *Gateway) isColdArtifactTools(authID string, epoch uint64) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	entry, known := g.artifactTools[authID]
+	return !known || entry.epoch != epoch
+}
+
+func (g *Gateway) waitIfCold(ctx context.Context, key string, isCold func() bool) {
+	if !isCold() {
+		return
+	}
+	g.mu.Lock()
+	started, running := g.inflight[key]
+	done := g.listed[key]
 	g.mu.Unlock()
-	if cached.epoch == auth.RegistrationEpoch && cached.tokenHash == hash && cached.artifacts == artifacts && cached.connectors == discoverConnectors && time.Now().Before(cached.expires) {
-		return cached.tools
+	if !running || done == nil {
+		return
 	}
+	remaining := started.Add(g.firstWait()).Sub(g.nowTime())
+	if remaining <= 0 {
+		return
+	}
+	timer := time.NewTimer(remaining)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+}
+
+func (g *Gateway) startConnectorListListing(ctx context.Context, auth *coreauth.Auth, token string, hash [32]byte) {
+	key := connectorListKey(auth.ID)
+	now := g.nowTime()
+	g.mu.Lock()
+	g.ensureListingMapsLocked()
+	entry, known := g.connectorLists[auth.ID]
+	needsRefresh := !known || entry.epoch != auth.RegistrationEpoch || entry.tokenHash != hash || !now.Before(entry.expires)
+	if _, running := g.inflight[key]; !running && needsRefresh {
+		g.inflight[key] = now
+		g.listed[key] = make(chan struct{})
+		g.listing.Add(1)
+		sem := g.listSem
+		go g.fetchConnectorList(context.WithoutCancel(ctx), sem, key, auth, token, hash)
+	}
+	g.mu.Unlock()
+}
+
+func (g *Gateway) fetchConnectorList(ctx context.Context, sem chan struct{}, key string, auth *coreauth.Auth, token string, hash [32]byte) {
+	defer g.listing.Done()
+	sem <- struct{}{}
 	client := g.clientFor(ctx, auth)
-	var connectors []connector
-	var err error
-	if discoverConnectors {
-		connectors, err = listConnectors(ctx, client, token)
-	}
+	connectors, err := listConnectors(ctx, client, token)
+	<-sem
+
+	g.mu.Lock()
+	prev, existed := g.connectorLists[auth.ID]
+	now := g.nowTime()
+	errText := ""
+	failures := 0
+	var logWarn bool
 	if err != nil {
-		// The error carries the upstream status only, never the token or a response body.
-		log.Warnf("claude connectors: listing the connectors of %s failed: %v", auth.ID, err)
-	}
-	if err != nil && !artifacts {
-		return nil
-	}
-	catalog := make([]target, 0)
-	ttl := 5 * time.Minute
-	if err != nil {
-		ttl = 30 * time.Second
-	}
-	for _, connector := range connectors {
-		if !connector.Eligible || connector.ID == "" {
-			continue
+		errText = err.Error()
+		if existed && prev.epoch == auth.RegistrationEpoch && prev.tokenHash == hash {
+			failures = prev.failures + 1
+		} else {
+			failures = 1
 		}
-		s := connectorSession(connector.ID)
-		tools, errList := s.tools(ctx, client, token)
-		if errList != nil {
-			log.Warnf("claude connectors: listing the tools of connector %s on %s failed: %v", connector.ID, auth.ID, errList)
-			ttl = 30 * time.Second
-			continue
+		logWarn = failures == 1 || errText != prev.lastErr
+		preserved := prev.connectors
+		if !existed || prev.epoch != auth.RegistrationEpoch {
+			preserved = nil
 		}
-		for _, entry := range tools {
-			if entry.Name == "" || len(entry.InputSchema) == 0 || !connector.allows(entry.Name) {
+		g.connectorLists[auth.ID] = connectorListEntry{
+			connectors: preserved,
+			tokenHash:  hash,
+			epoch:      auth.RegistrationEpoch,
+			expires:    now.Add(failureBackoff(err, failures)),
+			failures:   failures,
+			lastErr:    errText,
+		}
+	} else {
+		g.connectorLists[auth.ID] = connectorListEntry{
+			connectors: connectors,
+			tokenHash:  hash,
+			epoch:      auth.RegistrationEpoch,
+			expires:    now.Add(catalogTTL),
+		}
+		valid := make(map[string]bool, len(connectors))
+		for _, c := range connectors {
+			if c.Eligible && c.ID != "" {
+				valid[auth.ID+"\x00"+c.ID] = true
+			}
+		}
+		prefix := auth.ID + "\x00"
+		for rawKey := range g.connectorTools {
+			if !strings.HasPrefix(rawKey, prefix) || valid[rawKey] {
 				continue
 			}
-			catalog = append(catalog, namedTarget(auth, connector.ID, connector.Name, entry, false))
-		}
-	}
-	if artifacts {
-		s := session{endpoint: artifactsURL}
-		entries, errArtifacts := s.tools(ctx, client, token)
-		if errArtifacts != nil {
-			log.Warnf("claude connectors: listing the artifact tools of %s failed: %v", auth.ID, errArtifacts)
-			ttl = 30 * time.Second
-		} else {
-			canUpload := slices.ContainsFunc(entries, func(entry tool) bool {
-				return entry.Name == "authorize_upload" && len(entry.InputSchema) != 0
-			})
-			for _, entry := range entries {
-				if entry.Name == artifactCreateFilesTool {
-					continue
-				}
-				if entry.Name == artifactPublishFilesTool || entry.Name == artifactUploadAssetsTool {
-					if !canUpload || len(entry.InputSchema) == 0 {
-						continue
-					}
-					if entry.Name == artifactPublishFilesTool {
-						copyTool := tool{
-							Name:        artifactImportTool,
-							Description: "Copy files from a version on another granted Claude account into a private Artifact patch.",
-							InputSchema: json.RawMessage(artifactImportSchema),
-							Annotations: entry.Annotations,
-						}
-						catalog = append(catalog, namedTarget(auth, "", "Claude Artifacts", copyTool, true))
-						create := entry
-						create.Name = artifactCreateFilesTool
-						catalog = append(catalog, namedTarget(auth, "", "Claude Artifacts", artifactFileTool(create), true))
-					}
-					if entry.Name == artifactUploadAssetsTool {
-						copyTool := tool{
-							Name:        artifactAssetImportTool,
-							Description: "Copy assets from another granted Claude account into a private Artifact.",
-							InputSchema: json.RawMessage(artifactAssetImportSchema),
-							Annotations: entry.Annotations,
-						}
-						catalog = append(catalog, namedTarget(auth, "", "Claude Artifacts", copyTool, true))
-					}
-					entry = artifactFileTool(entry)
-				}
-				if len(entry.InputSchema) != 0 && (artifactBuiltinCapability(entry.Name) != "" || artifactInspectTool(entry)) {
-					catalog = append(catalog, namedTarget(auth, "", "Claude Artifacts", entry, true))
-				}
+			connID := strings.TrimPrefix(rawKey, prefix)
+			if _, running := g.inflight[connectorToolsKey(auth.ID, connID)]; !running {
+				delete(g.connectorTools, rawKey)
 			}
 		}
 	}
-	if ctx.Err() == nil {
-		g.mu.Lock()
-		g.catalogs[auth.ID] = accountCatalog{tools: catalog, tokenHash: hash, epoch: auth.RegistrationEpoch, expires: time.Now().Add(ttl), artifacts: artifacts, connectors: discoverConnectors}
-		g.mu.Unlock()
+	g.mu.Unlock()
+
+	if err != nil {
+		// Emit before closing listed so cold waiters observe the warning immediately.
+		// The error carries the upstream status only, never the token or a response body.
+		if logWarn {
+			log.Warnf("claude connectors: listing the connectors of %s failed: %v", auth.ID, err)
+		} else {
+			log.Debugf("claude connectors: listing the connectors of %s failed: %v", auth.ID, err)
+		}
+	}
+	g.finishListing(key)
+}
+
+func (g *Gateway) startConnectorToolsListing(ctx context.Context, auth *coreauth.Auth, token string, hash [32]byte, c connector) {
+	rawKey := auth.ID + "\x00" + c.ID
+	key := connectorToolsKey(auth.ID, c.ID)
+	now := g.nowTime()
+	g.mu.Lock()
+	g.ensureListingMapsLocked()
+	entry, known := g.connectorTools[rawKey]
+	needsRefresh := !known || entry.epoch != auth.RegistrationEpoch || entry.tokenHash != hash || !now.Before(entry.expires)
+	if _, running := g.inflight[key]; !running && needsRefresh {
+		g.inflight[key] = now
+		g.listed[key] = make(chan struct{})
+		g.listing.Add(1)
+		sem := g.listSem
+		go g.fetchConnectorTools(context.WithoutCancel(ctx), sem, key, rawKey, auth, token, hash, c.ID)
+	}
+	g.mu.Unlock()
+}
+
+func (g *Gateway) fetchConnectorTools(ctx context.Context, sem chan struct{}, key, rawKey string, auth *coreauth.Auth, token string, hash [32]byte, connectorID string) {
+	defer g.listing.Done()
+	sem <- struct{}{}
+	client := g.clientFor(ctx, auth)
+	s := connectorSession(connectorID)
+	tools, err := s.tools(ctx, client, token)
+	<-sem
+
+	g.mu.Lock()
+	prev, existed := g.connectorTools[rawKey]
+	now := g.nowTime()
+	errText := ""
+	failures := 0
+	var logWarn bool
+	if err != nil {
+		errText = err.Error()
+		if existed && prev.epoch == auth.RegistrationEpoch && prev.tokenHash == hash {
+			failures = prev.failures + 1
+		} else {
+			failures = 1
+		}
+		logWarn = failures == 1 || errText != prev.lastErr
+		preserved := prev.tools
+		if !existed || prev.epoch != auth.RegistrationEpoch {
+			preserved = nil
+		}
+		g.connectorTools[rawKey] = toolListEntry{
+			tools:     preserved,
+			tokenHash: hash,
+			epoch:     auth.RegistrationEpoch,
+			expires:   now.Add(failureBackoff(err, failures)),
+			failures:  failures,
+			lastErr:   errText,
+		}
+	} else {
+		g.connectorTools[rawKey] = toolListEntry{
+			tools:     tools,
+			tokenHash: hash,
+			epoch:     auth.RegistrationEpoch,
+			expires:   now.Add(catalogTTL),
+		}
+	}
+	g.mu.Unlock()
+
+	if err != nil {
+		if logWarn {
+			log.Warnf("claude connectors: listing the tools of connector %s on %s failed: %v", connectorID, auth.ID, err)
+		} else {
+			log.Debugf("claude connectors: listing the tools of connector %s on %s failed: %v", connectorID, auth.ID, err)
+		}
+	}
+	g.finishListing(key)
+}
+
+func (g *Gateway) startArtifactListing(ctx context.Context, auth *coreauth.Auth, token string, hash [32]byte) {
+	key := artifactToolsKey(auth.ID)
+	now := g.nowTime()
+	g.mu.Lock()
+	g.ensureListingMapsLocked()
+	entry, known := g.artifactTools[auth.ID]
+	needsRefresh := !known || entry.epoch != auth.RegistrationEpoch || entry.tokenHash != hash || !now.Before(entry.expires)
+	if _, running := g.inflight[key]; !running && needsRefresh {
+		g.inflight[key] = now
+		g.listed[key] = make(chan struct{})
+		g.listing.Add(1)
+		sem := g.listSem
+		go g.fetchArtifactTools(context.WithoutCancel(ctx), sem, key, auth, token, hash)
+	}
+	g.mu.Unlock()
+}
+
+func (g *Gateway) fetchArtifactTools(ctx context.Context, sem chan struct{}, key string, auth *coreauth.Auth, token string, hash [32]byte) {
+	defer g.listing.Done()
+	sem <- struct{}{}
+	client := g.clientFor(ctx, auth)
+	s := session{endpoint: artifactsURL}
+	entries, err := s.tools(ctx, client, token)
+	<-sem
+
+	g.mu.Lock()
+	prev, existed := g.artifactTools[auth.ID]
+	now := g.nowTime()
+	errText := ""
+	failures := 0
+	var logWarn bool
+	if err != nil {
+		errText = err.Error()
+		if existed && prev.epoch == auth.RegistrationEpoch && prev.tokenHash == hash {
+			failures = prev.failures + 1
+		} else {
+			failures = 1
+		}
+		logWarn = failures == 1 || errText != prev.lastErr
+		preserved := prev.tools
+		if !existed || prev.epoch != auth.RegistrationEpoch {
+			preserved = nil
+		}
+		g.artifactTools[auth.ID] = toolListEntry{
+			tools:     preserved,
+			tokenHash: hash,
+			epoch:     auth.RegistrationEpoch,
+			expires:   now.Add(failureBackoff(err, failures)),
+			failures:  failures,
+			lastErr:   errText,
+		}
+	} else {
+		g.artifactTools[auth.ID] = toolListEntry{
+			tools:     entries,
+			tokenHash: hash,
+			epoch:     auth.RegistrationEpoch,
+			expires:   now.Add(catalogTTL),
+		}
+	}
+	g.mu.Unlock()
+
+	if err != nil {
+		if logWarn {
+			log.Warnf("claude connectors: listing the artifact tools of %s failed: %v", auth.ID, err)
+		} else {
+			log.Debugf("claude connectors: listing the artifact tools of %s failed: %v", auth.ID, err)
+		}
+	}
+	g.finishListing(key)
+}
+
+func (g *Gateway) finishListing(key string) {
+	g.mu.Lock()
+	if ch, ok := g.listed[key]; ok {
+		close(ch)
+		delete(g.listed, key)
+	}
+	delete(g.inflight, key)
+	g.mu.Unlock()
+}
+
+func buildArtifactTargets(auth *coreauth.Auth, entries []tool) []target {
+	var catalog []target
+	canUpload := slices.ContainsFunc(entries, func(entry tool) bool {
+		return entry.Name == "authorize_upload" && len(entry.InputSchema) != 0
+	})
+	for _, entry := range entries {
+		if entry.Name == artifactCreateFilesTool {
+			continue
+		}
+		if entry.Name == artifactPublishFilesTool || entry.Name == artifactUploadAssetsTool {
+			if !canUpload || len(entry.InputSchema) == 0 {
+				continue
+			}
+			if entry.Name == artifactPublishFilesTool {
+				copyTool := tool{
+					Name:        artifactImportTool,
+					Description: "Copy files from a version on another granted Claude account into a private Artifact patch.",
+					InputSchema: json.RawMessage(artifactImportSchema),
+					Annotations: entry.Annotations,
+				}
+				catalog = append(catalog, namedTarget(auth, "", "Claude Artifacts", copyTool, true))
+				create := entry
+				create.Name = artifactCreateFilesTool
+				catalog = append(catalog, namedTarget(auth, "", "Claude Artifacts", artifactFileTool(create), true))
+			}
+			if entry.Name == artifactUploadAssetsTool {
+				copyTool := tool{
+					Name:        artifactAssetImportTool,
+					Description: "Copy assets from another granted Claude account into a private Artifact.",
+					InputSchema: json.RawMessage(artifactAssetImportSchema),
+					Annotations: entry.Annotations,
+				}
+				catalog = append(catalog, namedTarget(auth, "", "Claude Artifacts", copyTool, true))
+			}
+			entry = artifactFileTool(entry)
+		}
+		if len(entry.InputSchema) != 0 && (artifactBuiltinCapability(entry.Name) != "" || artifactInspectTool(entry)) {
+			catalog = append(catalog, namedTarget(auth, "", "Claude Artifacts", entry, true))
+		}
 	}
 	return catalog
 }

@@ -131,6 +131,15 @@ func artifactsParams(params any) (map[string]any, error) {
 	return fields, nil
 }
 
+type statusError struct {
+	prefix string
+	status int
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("%s HTTP %d", e.prefix, e.status)
+}
+
 func (s *session) request(ctx context.Context, client *http.Client, token, method string, params any) (json.RawMessage, string, error) {
 	if s.endpoint == artifactsURL {
 		var err error
@@ -181,7 +190,7 @@ func (s *session) request(ctx context.Context, client *http.Client, token, metho
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, "", fmt.Errorf("Claude connector HTTP %d", resp.StatusCode)
+		return nil, "", &statusError{prefix: "Claude connector", status: resp.StatusCode}
 	}
 	if len(msg.ID) == 0 {
 		return nil, "", nil
@@ -235,7 +244,7 @@ func listConnectors(ctx context.Context, client *http.Client, token string) ([]c
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Claude connector discovery HTTP %d", resp.StatusCode)
+		return nil, &statusError{prefix: "Claude connector discovery", status: resp.StatusCode}
 	}
 	var catalog struct {
 		Data []connector `json:"data"`
