@@ -80,6 +80,9 @@ func (m *Manager) ReconcileQuota(ctx context.Context, authID string) (bool, erro
 	if cleared {
 		m.releaseAccountGroupSiblingQuota(ctx, updated, 0, startedAt)
 	}
+	if cleared {
+		m.releaseAccountGroupSiblingQuota(ctx, updated, 0, startedAt)
+	}
 	m.persistCooldownStates(context.Background())
 	return cleared, errPersist
 }

@@ -12,6 +12,8 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
+var _ cliproxyauth.QuotaProber = (*ClaudeExecutor)(nil)
+
 // ProbeQuotaHeadroom reads the subscription usage of a Claude OAuth login. Other credentials have no usage endpoint and report no headroom.
 func (e *ClaudeExecutor) ProbeQuotaHeadroom(ctx context.Context, auth *cliproxyauth.Auth) (bool, error) {
 	token, baseURL := claudeCreds(auth)

@@ -257,6 +257,7 @@ type Manager struct {
 	cooldownStore          CooldownStateStore
 	// quotaClears and quotaProbes are guarded by mu.
 	quotaClears               map[quotaClearKey]quotaClear
+	quotaProven               map[quotaClearKey]time.Time
 	quotaProbes               map[string]*quotaProbeSchedule
 	pendingCooldownStateStore CooldownStateStore
 	// sessionRouter chooses logins for Claude Code sessions from the shared routing table; nil routes nothing.
