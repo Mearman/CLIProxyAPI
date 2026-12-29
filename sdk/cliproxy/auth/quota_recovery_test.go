@@ -10,13 +10,13 @@ import (
 	"time"
 )
 
-type quotaProbeExecutor struct {
+type recoveryUsageExecutor struct {
 	stub429CooldownExecutor
 	headroom bool
 	during   func()
 }
 
-func (e *quotaProbeExecutor) HttpRequest(_ context.Context, _ *Auth, req *http.Request) (*http.Response, error) {
+func (e *recoveryUsageExecutor) HttpRequest(_ context.Context, _ *Auth, req *http.Request) (*http.Response, error) {
 	if req.URL.String() != claudeUsageURL {
 		return nil, fmt.Errorf("unexpected usage URL %s", req.URL)
 	}
@@ -31,10 +31,10 @@ func (e *quotaProbeExecutor) HttpRequest(_ context.Context, _ *Auth, req *http.R
 	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 }
 
-func exhaustedProbeManager(t *testing.T) (*Manager, *quotaProbeExecutor, func()) {
+func exhaustedProbeManager(t *testing.T) (*Manager, *recoveryUsageExecutor, func()) {
 	t.Helper()
 	m := NewManager(nil, nil, nil)
-	executor := &quotaProbeExecutor{stub429CooldownExecutor: stub429CooldownExecutor{id: "claude"}}
+	executor := &recoveryUsageExecutor{stub429CooldownExecutor: stub429CooldownExecutor{id: "claude"}}
 	m.RegisterExecutor(executor)
 	if _, err := m.Register(context.Background(), &Auth{ID: "login.json", Provider: "claude", Attributes: map[string]string{"auth_kind": "oauth"}}); err != nil {
 		t.Fatalf("Register() error = %v", err)
