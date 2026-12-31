@@ -71,9 +71,14 @@ func survivingDeadline(clearedAt, now time.Time, quota QuotaState, force time.Ti
 	return next
 }
 
+// clearModelPayment strips the payment layer from state, whether it is the latest error or one a later 429 has overwritten and only NonQuota still names.
 func clearModelPayment(state *ModelState, clearedAt, now time.Time) bool {
-	if state == nil || state.Status == StatusDisabled || state.forceCooldownUntil.After(now) ||
-		!isPaymentFailure(state.LastError, state.StatusMessage) || !observedBy(state.NextRetryAfter, state.UpdatedAt, clearedAt) {
+	if state == nil || state.Status == StatusDisabled || state.forceCooldownUntil.After(now) {
+		return false
+	}
+	latest := isPaymentFailure(state.LastError, state.StatusMessage) && observedBy(state.NextRetryAfter, state.UpdatedAt, clearedAt)
+	beneath := state.NonQuota != nil && state.NonQuota.Error != nil && isPaymentFailure(state.NonQuota.Error, "") && !state.NonQuota.At.After(clearedAt)
+	if !latest && !beneath {
 		return false
 	}
 	next := survivingDeadline(clearedAt, now, state.Quota, time.Time{}, state.nonQuotaCooldownUntil, state.nonCapacityCooldownUntil, state.nonAuthNonQuotaCooldownUntil, state.nonAuthNonCapacityCooldownUntil)
@@ -82,12 +87,18 @@ func clearModelPayment(state *ModelState, clearedAt, now time.Time) bool {
 			*until = time.Time{}
 		}
 	}
-	state.LastError, state.NonQuota, state.StatusMessage = nil, nil, ""
+	state.NonQuota = nil
+	if latest {
+		state.LastError, state.StatusMessage = nil, ""
+	}
 	state.NextRetryAfter = next
 	state.Unavailable = !next.IsZero()
 	state.Status = StatusActive
 	if state.Unavailable {
-		state.Status, state.StatusMessage = StatusError, state.Quota.Reason
+		state.Status = StatusError
+		if latest {
+			state.StatusMessage = state.Quota.Reason
+		}
 	}
 	return true
 }
@@ -129,15 +140,24 @@ func applyPaymentClear(auth *Auth, clearedAt, now time.Time) bool {
 	return changed
 }
 
-// voidPayment removes from record the payment_required cooldown that clearedAt voids. A record with nothing left comes back with no retry deadline.
+// voidPayment removes from record the payment_required cooldown that clearedAt voids, in both its layers. A record with nothing left comes back with no retry deadline.
 func voidPayment(record CooldownStateRecord, clearedAt, now time.Time) CooldownStateRecord {
 	if clearedAt.IsZero() {
 		return record
 	}
-	if layer := record.IndependentState; layer != nil && isPaymentFailure(layer.LastError, layer.StatusMessage) && observedBy(layer.NextRetryAfter, layer.UpdatedAt, clearedAt) {
-		record.IndependentState = nil
-		record.IndependentNonQuotaCooldownUntil, record.IndependentNonCapacityCooldownUntil = time.Time{}, time.Time{}
-		record.IndependentNonAuthNonQuotaCooldownUntil, record.IndependentNonAuthNonCapacityCooldownUntil = time.Time{}, time.Time{}
+	if record.IndependentState != nil {
+		layer := record.IndependentState.cloneShallow()
+		layer.forceCooldownUntil = record.IndependentForceCooldownUntil
+		layer.nonQuotaCooldownUntil, layer.nonCapacityCooldownUntil = record.IndependentNonQuotaCooldownUntil, record.IndependentNonCapacityCooldownUntil
+		layer.nonAuthNonQuotaCooldownUntil, layer.nonAuthNonCapacityCooldownUntil = record.IndependentNonAuthNonQuotaCooldownUntil, record.IndependentNonAuthNonCapacityCooldownUntil
+		if clearModelPayment(layer, clearedAt, now) {
+			record.IndependentNonQuotaCooldownUntil, record.IndependentNonCapacityCooldownUntil = layer.nonQuotaCooldownUntil, layer.nonCapacityCooldownUntil
+			record.IndependentNonAuthNonQuotaCooldownUntil, record.IndependentNonAuthNonCapacityCooldownUntil = layer.nonAuthNonQuotaCooldownUntil, layer.nonAuthNonCapacityCooldownUntil
+			record.IndependentState = layer
+			if layer.NextRetryAfter.IsZero() {
+				record.IndependentState = nil
+			}
+		}
 	}
 	observedAt := record.ModelExecutedAt
 	if observedAt.IsZero() {
@@ -147,18 +167,23 @@ func voidPayment(record CooldownStateRecord, clearedAt, now time.Time) CooldownS
 		record.NonAuthCredentialLastError = nil
 		record.CredentialRetryAfter, record.NonAuthCredentialRetryAfter, record.NonAuthCredentialRebindUntil = time.Time{}, time.Time{}, time.Time{}
 	}
-	if !record.ForceCooldownUntil.IsZero() || !isPaymentFailure(record.LastError, record.Reason) || !observedBy(record.NextRetryAfter, observedAt, clearedAt) {
+	own := &ModelState{
+		StatusMessage: record.Reason, LastError: record.LastError, UpdatedAt: observedAt, NextRetryAfter: record.NextRetryAfter, Quota: record.Quota, NonQuota: record.NonQuota,
+		forceCooldownUntil:    record.ForceCooldownUntil,
+		nonQuotaCooldownUntil: record.NonQuotaCooldownUntil, nonCapacityCooldownUntil: record.NonCapacityCooldownUntil,
+		nonAuthNonQuotaCooldownUntil: record.NonAuthNonQuotaCooldownUntil, nonAuthNonCapacityCooldownUntil: record.NonAuthNonCapacityCooldownUntil,
+	}
+	if !clearModelPayment(own, clearedAt, now) {
 		return record
 	}
-	record.NextRetryAfter = survivingDeadline(clearedAt, now, record.Quota, record.ForceCooldownUntil, record.NonQuotaCooldownUntil, record.NonCapacityCooldownUntil, record.NonAuthNonQuotaCooldownUntil, record.NonAuthNonCapacityCooldownUntil, record.CredentialRetryAfter)
-	for _, until := range []*time.Time{&record.NonQuotaCooldownUntil, &record.NonCapacityCooldownUntil, &record.NonAuthNonQuotaCooldownUntil, &record.NonAuthNonCapacityCooldownUntil} {
-		if !until.After(clearedAt.Add(paymentCooldown)) {
-			*until = time.Time{}
+	record.NextRetryAfter, record.LastError, record.NonQuota = own.NextRetryAfter, own.LastError, own.NonQuota
+	record.NonQuotaCooldownUntil, record.NonCapacityCooldownUntil = own.nonQuotaCooldownUntil, own.nonCapacityCooldownUntil
+	record.NonAuthNonQuotaCooldownUntil, record.NonAuthNonCapacityCooldownUntil = own.nonAuthNonQuotaCooldownUntil, own.nonAuthNonCapacityCooldownUntil
+	if record.LastError == nil {
+		record.Reason = ""
+		if record.Quota.Exceeded {
+			record.Reason = record.Quota.Reason
 		}
-	}
-	record.LastError, record.NonQuota, record.Reason = nil, nil, ""
-	if record.Quota.Exceeded {
-		record.Reason = record.Quota.Reason
 	}
 	return record
 }

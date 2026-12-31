@@ -135,3 +135,55 @@ func TestReauthKeepsTheQuotaDeadlineUnderAPaymentFailure(t *testing.T) {
 		t.Fatalf("state after re-auth = %+v, want the quota cooldown kept", state)
 	}
 }
+
+func reauthQuota(m *Manager, id, model string, retryAfter time.Duration, credentialScope bool) {
+	m.MarkResult(context.Background(), Result{AuthID: id, Provider: "claude", Model: model, RetryAfter: &retryAfter, CredentialScope: credentialScope, Error: &Error{HTTPStatus: http.StatusTooManyRequests, Message: "usage limit reached"}})
+}
+
+// wantOnlyQuota checks that the model keeps its quota deadline of about want and nothing of the payment failure.
+func wantOnlyQuota(t *testing.T, state *ModelState, want time.Duration) {
+	t.Helper()
+	if state == nil || !state.Quota.Exceeded {
+		t.Fatalf("state = %+v, want the quota cooldown kept", state)
+	}
+	if left := time.Until(state.NextRetryAfter); left > want || left < want-time.Minute {
+		t.Errorf("retry in %v, want about %v", left, want)
+	}
+}
+
+func TestReauthStripsAPaymentFailureAShortQuotaOverwrote(t *testing.T) {
+	const id = "reauth-overwritten"
+	m := reauthManager(t, id)
+	reauthFailure(m, id, reauthModel, http.StatusForbidden)
+	reauthQuota(m, id, reauthModel, 2*time.Minute, false)
+
+	before, _ := m.GetByID(id)
+	record, ok := modelCooldownStateRecord(before, reauthModel, before.ModelStates[reauthModel], time.Now())
+	if !ok {
+		t.Fatal("no record for the cooled model")
+	}
+	voided := voidPayment(record, time.Now(), time.Now())
+	if left := time.Until(voided.NextRetryAfter); left > 2*time.Minute || left <= 0 {
+		t.Errorf("stored record retries in %v, want the 429's 2m", left)
+	}
+
+	reauthUpdate(t, m, id, "new", "second")
+	auth, _ := m.GetByID(id)
+	wantOnlyQuota(t, auth.ModelStates[reauthModel], 2*time.Minute)
+}
+
+func TestVoidingAPaymentFailureKeepsTheModelsOwnQuotaLayer(t *testing.T) {
+	const id = "reauth-independent"
+	m := reauthManager(t, id)
+	reauthQuota(m, id, reauthModel, 2*time.Hour, false)
+	reauthFailure(m, id, reauthModel, http.StatusForbidden)
+	reauthQuota(m, id, otherModel, time.Hour, true)
+
+	auth, _ := m.GetByID(id)
+	record, ok := modelCooldownStateRecord(auth, reauthModel, auth.ModelStates[reauthModel], time.Now())
+	if !ok || record.IndependentState == nil {
+		t.Fatalf("record = %+v, want an independent layer", record)
+	}
+	voided := voidPayment(record, time.Now(), time.Now())
+	wantOnlyQuota(t, voided.IndependentState, 2*time.Hour)
+}
