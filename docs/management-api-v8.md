@@ -331,6 +331,7 @@ For Codex entries, `GET /credentials` includes these non-secret summary fields:
 | `access_token_expires_at` | optional RFC3339 string | Active access token expiration deadline, when available. |
 | `next_refresh_after` | optional RFC3339 string | Next scheduled automatic refresh check, when in the future. |
 | `requires_sign_in` | boolean | Automatic renewal failed with a terminal grant rejection and independent sign-in is required. |
+| `sign_in_expires_at` | optional timestamp | When the sign-in itself ends. Refreshing does not extend it. Absent until the provider reports it. |
 | `renewal_state` | string | Renewal lifecycle state: `sign_in_required`, `expired_sign_in_required`, `retry_scheduled`, `awaiting_first_renewal`, or `renewal_verified`. |
 | `recovery_stage` | string | Post-login runtime adoption and verification stage: `sign_in_required`, `quota_blocked`, `loaded`, `inference_verified`, or `renewal_verified`. |
 | `adopted` | boolean | Whether the current credential version is loaded in the running auth manager. |

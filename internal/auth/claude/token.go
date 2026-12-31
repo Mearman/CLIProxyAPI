@@ -56,6 +56,9 @@ type ClaudeTokenStorage struct {
 	// Expire is the timestamp when the current access token expires.
 	Expire string `json:"expired"`
 
+	// SignInExpire is when the sign-in itself ends and refreshing stops working, empty when the token endpoint did not say.
+	SignInExpire string `json:"sign_in_expires_at,omitempty"`
+
 	// Metadata holds arbitrary key-value pairs injected via hooks.
 	// It is not exported to JSON directly to allow flattening during serialization.
 	Metadata map[string]any `json:"-"`

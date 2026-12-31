@@ -201,5 +201,6 @@ func (o *ClaudeAuth) exchangeRefreshToken(ctx context.Context, refreshToken stri
 		OrganizationType: strings.TrimSpace(tokenResp.Organization.OrganizationType),
 		RateLimitTier:    strings.TrimSpace(tokenResp.Organization.RateLimitTier),
 		Expire:           time.Now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second).Format(time.RFC3339),
+		SignInExpire:     tokenResp.signInExpire(time.Now()),
 	}, nil
 }

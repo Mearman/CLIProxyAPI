@@ -797,12 +797,13 @@ func TestListAuthFiles_V8CodexTerminalRenewalRecoveryWorkflow_Issue5783(t *testi
 		Provider: "codex",
 		Status:   coreauth.StatusActive,
 		Metadata: map[string]any{
-			"type":          "codex",
-			"email":         "a@example.com",
-			"account_id":    "acc-a",
-			"access_token":  "valid-access-token-secret",
-			"refresh_token": "rt-secret-123",
-			"expired":       futureExpiry.Format(time.RFC3339),
+			"type":               "codex",
+			"email":              "a@example.com",
+			"account_id":         "acc-a",
+			"access_token":       "valid-access-token-secret",
+			"sign_in_expires_at": "2030-01-02T03:04:05Z",
+			"refresh_token":      "rt-secret-123",
+			"expired":            futureExpiry.Format(time.RFC3339),
 		},
 		Attributes: map[string]string{"path": credPath, "source": credPath},
 	})
@@ -839,6 +840,9 @@ func TestListAuthFiles_V8CodexTerminalRenewalRecoveryWorkflow_Issue5783(t *testi
 		t.Fatalf("len(files) = %d, want 1", len(resp.Files))
 	}
 	entry := resp.Files[0]
+	if entry["sign_in_expires_at"] != "2030-01-02T03:04:05Z" {
+		t.Fatalf("sign_in_expires_at = %v, want the stored end of the sign-in", entry["sign_in_expires_at"])
+	}
 	if entry["requires_sign_in"] != true {
 		t.Fatalf("requires_sign_in = %v, want true (entry=%#v)", entry["requires_sign_in"], entry)
 	}

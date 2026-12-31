@@ -829,6 +829,9 @@ func (h *Handler) buildAuthFileEntryLocked(auth *coreauth.Auth, quota authFileQu
 			entry["next_refresh_after"] = auth.NextRefreshAfter.UTC().Format(time.RFC3339)
 		}
 		entry["requires_sign_in"] = auth.RequiresSignIn
+		if signInExpires := authSignInExpiry(auth); signInExpires != "" {
+			entry["sign_in_expires_at"] = signInExpires
+		}
 		claudeAccountOnHoldDisabled := coreauth.HasClaudeAccountOnHoldDisabled(auth)
 		if statusMessage == "" && claudeAccountOnHoldDisabled {
 			statusMessage = coreauth.ClaudeAccountOnHoldErrorCode
@@ -995,6 +998,16 @@ func authClaudePlanMetadata(auth *coreauth.Auth) (string, string) {
 		}
 	}
 	return orgType, rateLimitTier
+}
+
+// authSignInExpiry returns when the credential's sign-in ends, or "" when its provider never said.
+func authSignInExpiry(auth *coreauth.Auth) string {
+	if auth.Metadata == nil {
+		if storage, ok := auth.Storage.(*claude.ClaudeTokenStorage); ok && storage != nil {
+			return storage.SignInExpire
+		}
+	}
+	return claude.ReadMetadataString(&auth.Metadata, "sign_in_expires_at")
 }
 
 func authOAuthProvider(auth *coreauth.Auth) string {

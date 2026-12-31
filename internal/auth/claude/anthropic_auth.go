@@ -147,7 +147,9 @@ type tokenResponse struct {
 	RefreshToken string `json:"refresh_token"`
 	TokenType    string `json:"token_type"`
 	ExpiresIn    int    `json:"expires_in"`
-	Organization struct {
+	// RefreshTokenExpiresIn is the time left until the whole sign-in ends. A refresh does not extend it.
+	RefreshTokenExpiresIn int64 `json:"refresh_token_expires_in"`
+	Organization          struct {
 		UUID             string `json:"uuid"`
 		Name             string `json:"name"`
 		OrganizationType string `json:"organization_type"`
@@ -157,6 +159,14 @@ type tokenResponse struct {
 		UUID         string `json:"uuid"`
 		EmailAddress string `json:"email_address"`
 	} `json:"account"`
+}
+
+// signInExpire returns when the sign-in ends, or "" when the response does not say.
+func (r *tokenResponse) signInExpire(now time.Time) string {
+	if r.RefreshTokenExpiresIn <= 0 {
+		return ""
+	}
+	return now.Add(time.Duration(r.RefreshTokenExpiresIn) * time.Second).UTC().Format(time.RFC3339)
 }
 
 // authorizationCodeExchangeRequest is the authorization-code exchange body.
@@ -488,6 +498,7 @@ func (o *ClaudeAuth) ExchangeCodeForTokens(ctx context.Context, code, state stri
 		OrganizationType: strings.TrimSpace(tokenResp.Organization.OrganizationType),
 		RateLimitTier:    strings.TrimSpace(tokenResp.Organization.RateLimitTier),
 		Expire:           time.Now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second).Format(time.RFC3339),
+		SignInExpire:     tokenResp.signInExpire(time.Now()),
 	}
 
 	// Replay the native login companion lookups and let the profile response win
@@ -632,6 +643,7 @@ func (o *ClaudeAuth) CreateTokenStorage(bundle *ClaudeAuthBundle) *ClaudeTokenSt
 		RateLimitTier:    strings.TrimSpace(bundle.TokenData.RateLimitTier),
 		DeviceIDs:        append([]string(nil), bundle.DeviceIDs...),
 		Expire:           bundle.TokenData.Expire,
+		SignInExpire:     bundle.TokenData.SignInExpire,
 	}
 
 	return storage
@@ -731,6 +743,9 @@ func (o *ClaudeAuth) UpdateTokenStorage(storage *ClaudeTokenStorage, tokenData *
 		}
 	}
 	storage.Expire = tokenData.Expire
+	if tokenData.SignInExpire != "" {
+		storage.SignInExpire = tokenData.SignInExpire
+	}
 }
 
 // SetHTTPClient supplies a host-owned credential acquisition client.

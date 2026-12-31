@@ -33,6 +33,8 @@ type ClaudeTokenData struct {
 	ProfileResolved bool `json:"-"`
 	// Expire is the timestamp of the token expiry.
 	Expire string `json:"expired"`
+	// SignInExpire is when the sign-in itself ends and refreshing stops working, empty when the token endpoint did not say.
+	SignInExpire string `json:"sign_in_expires_at,omitempty"`
 }
 
 // ClaudeAuthBundle aggregates authentication data after OAuth flow completion
