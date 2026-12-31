@@ -230,3 +230,36 @@ func TestAShorterQuotaReplacesAVoidedWrapOverAModelsOwnCooldown(t *testing.T) {
 		}
 	}
 }
+
+func (i instance) forbid(token string) {
+	i.manager.MarkResult(context.Background(), cliproxyauth.Result{
+		AuthID: clearTestAuth, Provider: "claude", Model: clearTestModel,
+		Error: &cliproxyauth.Error{HTTPStatus: http.StatusForbidden, Message: "payment required"},
+	})
+}
+
+func (i instance) reauth(t *testing.T, token string) {
+	t.Helper()
+	auth := &cliproxyauth.Auth{ID: clearTestAuth, Provider: "claude", Status: cliproxyauth.StatusActive, Metadata: map[string]any{"access_token": token, cliproxyauth.MetadataSignedInAt: token}}
+	auth.BindFileSnapshot(clearTestAuth, []byte(token))
+	if _, err := i.manager.Update(context.Background(), auth); err != nil {
+		t.Fatalf("Update() error = %v", err)
+	}
+}
+
+func TestAReauthOnOneInstanceStopsPeersHandingBackPaymentRequired(t *testing.T) {
+	hosts := fleet(t, newFakeRemote())
+	hosts[0].forbid("old")
+	settle(t, hosts...)
+	wantCooled(t, true, hosts...)
+
+	// Only the first host has the new credential file so far.
+	hosts[0].reauth(t, "new")
+	settle(t, hosts...)
+	wantCooled(t, false, hosts...)
+
+	// A failure observed with the new credential still spreads.
+	hosts[1].forbid("new")
+	settle(t, hosts...)
+	wantCooled(t, true, hosts...)
+}

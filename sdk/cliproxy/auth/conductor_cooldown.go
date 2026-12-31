@@ -2056,6 +2056,7 @@ func cooldownStateRecordEqual(a, b CooldownStateRecord) bool {
 		!a.QuotaClearedAt.Equal(b.QuotaClearedAt) ||
 		!a.CredentialQuotaClearedAt.Equal(b.CredentialQuotaClearedAt) ||
 		!a.QuotaResetByOperatorAt.Equal(b.QuotaResetByOperatorAt) ||
+		!a.PaymentClearedAt.Equal(b.PaymentClearedAt) ||
 		!cooldownQuotaEqual(a.Quota, b.Quota) {
 		return false
 	}

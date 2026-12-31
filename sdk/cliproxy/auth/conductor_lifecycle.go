@@ -866,6 +866,12 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
 			}
 		}
 	}
+	if mode != updateModeRefresh && signedInAgain(existing, auth, credChanged) {
+		cooldownStateChanged = applyPaymentClear(auth, now, now) || cooldownStateChanged
+		// Noted even with nothing held here: a peer may hold the failure.
+		m.noteQuotaClearLocked(auth.ID, "", quotaClear{payment: now})
+		cooldownStateChanged = true
+	}
 	auth.UpdatedAt = now
 	cooldownStateChanged = m.migrateAuthAliasModelStatesLocked(auth, nil, now, false) || cooldownStateChanged
 	seedInitialForceCooldownDeadlines(auth)

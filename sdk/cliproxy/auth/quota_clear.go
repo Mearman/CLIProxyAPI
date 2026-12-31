@@ -12,7 +12,7 @@ import (
 const quotaClearTTL = 8 * 24 * time.Hour
 
 func (c quotaClear) expired(now time.Time) bool {
-	return now.Sub(laterTime(c.all, c.credential)) > quotaClearTTL
+	return now.Sub(laterTime(c.payment, laterTime(c.all, c.credential))) > quotaClearTTL
 }
 
 type quotaClearKey struct{ authID, model string }
@@ -24,13 +24,15 @@ type quotaClear struct {
 	credential time.Time
 	// operator is an explicit reset, the only clear that also lifts force cooldowns.
 	operator time.Time
+	// payment voids payment_required cooldowns, set when the credential is signed in again.
+	payment time.Time
 	// recorded is when this instance first held the times above; it dates the stored record.
 	recorded time.Time
 }
 
 func (c quotaClear) merge(other quotaClear) quotaClear {
-	merged := quotaClear{all: laterTime(c.all, other.all), credential: laterTime(c.credential, other.credential), operator: laterTime(c.operator, other.operator), recorded: c.recorded}
-	if !merged.all.Equal(c.all) || !merged.credential.Equal(c.credential) || !merged.operator.Equal(c.operator) {
+	merged := quotaClear{all: laterTime(c.all, other.all), credential: laterTime(c.credential, other.credential), operator: laterTime(c.operator, other.operator), payment: laterTime(c.payment, other.payment), recorded: c.recorded}
+	if !merged.all.Equal(c.all) || !merged.credential.Equal(c.credential) || !merged.operator.Equal(c.operator) || !merged.payment.Equal(c.payment) {
 		merged.recorded = laterTime(c.recorded, other.recorded)
 	}
 	return merged
@@ -39,11 +41,11 @@ func (c quotaClear) merge(other quotaClear) quotaClear {
 func collectQuotaClears(records []CooldownStateRecord) map[quotaClearKey]quotaClear {
 	clears := map[quotaClearKey]quotaClear{}
 	for _, record := range records {
-		if record.QuotaClearedAt.IsZero() && record.CredentialQuotaClearedAt.IsZero() && record.QuotaResetByOperatorAt.IsZero() {
+		if record.QuotaClearedAt.IsZero() && record.CredentialQuotaClearedAt.IsZero() && record.QuotaResetByOperatorAt.IsZero() && record.PaymentClearedAt.IsZero() {
 			continue
 		}
 		key := quotaClearKey{strings.TrimSpace(record.AuthID), strings.TrimSpace(record.Model)}
-		clears[key] = clears[key].merge(quotaClear{all: record.QuotaClearedAt, credential: record.CredentialQuotaClearedAt, operator: record.QuotaResetByOperatorAt, recorded: record.UpdatedAt})
+		clears[key] = clears[key].merge(quotaClear{all: record.QuotaClearedAt, credential: record.CredentialQuotaClearedAt, operator: record.QuotaResetByOperatorAt, payment: record.PaymentClearedAt, recorded: record.UpdatedAt})
 	}
 	return clears
 }
@@ -128,15 +130,15 @@ func attachQuotaClears(records []CooldownStateRecord, clears map[quotaClearKey]q
 	for i := range records {
 		key := quotaClearKey{strings.TrimSpace(records[i].AuthID), strings.TrimSpace(records[i].Model)}
 		if clear, ok := pending[key]; ok {
-			records[i].QuotaClearedAt, records[i].CredentialQuotaClearedAt, records[i].QuotaResetByOperatorAt = clear.all, clear.credential, clear.operator
+			records[i].QuotaClearedAt, records[i].CredentialQuotaClearedAt, records[i].QuotaResetByOperatorAt, records[i].PaymentClearedAt = clear.all, clear.credential, clear.operator, clear.payment
 			delete(pending, key)
 		}
 	}
 	for key, clear := range pending {
 		records = append(records, CooldownStateRecord{
 			AuthID: key.authID, Model: key.model, Status: "cleared",
-			UpdatedAt:      laterTime(clear.recorded, laterTime(clear.all, clear.credential)),
-			QuotaClearedAt: clear.all, CredentialQuotaClearedAt: clear.credential, QuotaResetByOperatorAt: clear.operator,
+			UpdatedAt:      laterTime(clear.recorded, laterTime(clear.payment, laterTime(clear.all, clear.credential))),
+			QuotaClearedAt: clear.all, CredentialQuotaClearedAt: clear.credential, QuotaResetByOperatorAt: clear.operator, PaymentClearedAt: clear.payment,
 		})
 	}
 	return records
@@ -152,10 +154,11 @@ func MergeCooldownStateRecords(records []CooldownStateRecord, now time.Time) []C
 		if key.authID == "" || summaries[i] {
 			continue
 		}
-		if record = voidQuota(record, clears); !record.NextRetryAfter.After(now) {
+		record = voidPayment(voidQuota(record, clears), clears[quotaClearKey{authID: key.authID}].payment, now)
+		if !record.NextRetryAfter.After(now) {
 			continue
 		}
-		record.QuotaClearedAt, record.CredentialQuotaClearedAt, record.QuotaResetByOperatorAt = time.Time{}, time.Time{}, time.Time{}
+		record.QuotaClearedAt, record.CredentialQuotaClearedAt, record.QuotaResetByOperatorAt, record.PaymentClearedAt = time.Time{}, time.Time{}, time.Time{}, time.Time{}
 		current, seen := merged[key]
 		if !seen || record.NextRetryAfter.After(current.NextRetryAfter) ||
 			(record.NextRetryAfter.Equal(current.NextRetryAfter) && record.UpdatedAt.After(current.UpdatedAt)) {
@@ -181,10 +184,10 @@ func applyQuotaClear(auth *Auth, model string, clear quotaClear, now time.Time) 
 	if auth == nil {
 		return false
 	}
-	changed := false
+	changed := model == "" && applyPaymentClear(auth, clear.payment, now)
 	// Only an operator reset lifts a force cooldown.
 	if (effectiveCredQuotaForceUntil(auth).After(now) || auth.quotaForceCooldownUntil.After(now)) && !quotaSuperseded(auth.Quota, clear.operator) {
-		return false
+		return changed
 	}
 	if model == "" && auth.Quota.Reason == "credential_quota" && quotaSuperseded(auth.Quota, laterTime(clear.all, clear.credential)) {
 		changed = ReleaseCredentialQuota(auth, now)
