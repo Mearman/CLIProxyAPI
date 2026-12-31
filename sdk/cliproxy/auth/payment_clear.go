@@ -13,6 +13,13 @@ const MetadataSignedInAt = "signed_in_at"
 // paymentCooldown is how long a payment_required failure blocks, so a deadline minus this is when it was observed.
 const paymentCooldown = 30 * time.Minute
 
+// StampSignIn marks record as a new sign-in. A record with no metadata writes no auth file field to mark.
+func StampSignIn(record *Auth) {
+	if record != nil && record.Metadata != nil {
+		record.Metadata[MetadataSignedInAt] = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+}
+
 // signedInAgain reports whether incoming carries a different sign-in from existing. A credential with no refresh token cannot rotate, so any change to it is a replacement.
 func signedInAgain(existing, incoming *Auth, credChanged bool) bool {
 	if at := authMetadataString(incoming, MetadataSignedInAt); at != "" && at != authMetadataString(existing, MetadataSignedInAt) {
@@ -102,7 +109,7 @@ func applyPaymentClear(auth *Auth, clearedAt, now time.Time) bool {
 			changed = true
 		}
 	}
-	if isPaymentFailure(auth.nonAuthCredentialLastError, "") {
+	if isPaymentFailure(auth.nonAuthCredentialLastError, "") && observedBy(auth.nonAuthCredentialRetryAfter, auth.UpdatedAt, clearedAt) {
 		auth.nonAuthCredentialLastError = nil
 		auth.credentialRetryAfter, auth.nonAuthCredentialRetryAfter, auth.nonAuthCredentialRebindUntil = time.Time{}, time.Time{}, time.Time{}
 		changed = true
@@ -132,13 +139,13 @@ func voidPayment(record CooldownStateRecord, clearedAt, now time.Time) CooldownS
 		record.IndependentNonQuotaCooldownUntil, record.IndependentNonCapacityCooldownUntil = time.Time{}, time.Time{}
 		record.IndependentNonAuthNonQuotaCooldownUntil, record.IndependentNonAuthNonCapacityCooldownUntil = time.Time{}, time.Time{}
 	}
-	if isPaymentFailure(record.NonAuthCredentialLastError, "") {
-		record.NonAuthCredentialLastError = nil
-		record.CredentialRetryAfter, record.NonAuthCredentialRetryAfter, record.NonAuthCredentialRebindUntil = time.Time{}, time.Time{}, time.Time{}
-	}
 	observedAt := record.ModelExecutedAt
 	if observedAt.IsZero() {
 		observedAt = record.UpdatedAt
+	}
+	if isPaymentFailure(record.NonAuthCredentialLastError, "") && observedBy(record.NonAuthCredentialRetryAfter, observedAt, clearedAt) {
+		record.NonAuthCredentialLastError = nil
+		record.CredentialRetryAfter, record.NonAuthCredentialRetryAfter, record.NonAuthCredentialRebindUntil = time.Time{}, time.Time{}, time.Time{}
 	}
 	if !record.ForceCooldownUntil.IsZero() || !isPaymentFailure(record.LastError, record.Reason) || !observedBy(record.NextRetryAfter, observedAt, clearedAt) {
 		return record

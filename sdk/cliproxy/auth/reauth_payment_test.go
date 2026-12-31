@@ -3,6 +3,8 @@ package auth
 import (
 	"context"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -12,9 +14,15 @@ const (
 	otherModel  = "claude-reauth-other"
 )
 
-func reauthSnapshot(id, token, signedInAt string) *Auth {
+func reauthSnapshot(t *testing.T, id, token, signedInAt string) *Auth {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "auth.json")
+	data := []byte(token + signedInAt)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
 	auth := &Auth{ID: id, Provider: "claude", Status: StatusActive, Metadata: map[string]any{"access_token": token, "refresh_token": "refresh-" + token, MetadataSignedInAt: signedInAt}}
-	auth.BindFileSnapshot(id, []byte(token))
+	auth.BindFileSnapshot(path, data)
 	return auth
 }
 
@@ -43,7 +51,7 @@ func reauthManager(t *testing.T, id string) *Manager {
 
 func reauthUpdate(t *testing.T, m *Manager, id, token, signedInAt string) {
 	t.Helper()
-	if _, err := m.Update(context.Background(), reauthSnapshot(id, token, signedInAt)); err != nil {
+	if _, err := m.Update(context.Background(), reauthSnapshot(t, id, token, signedInAt)); err != nil {
 		t.Fatalf("Update() error = %v", err)
 	}
 }

@@ -3,6 +3,8 @@ package sharedstate
 import (
 	"context"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -241,7 +243,11 @@ func (i instance) forbid(token string) {
 func (i instance) reauth(t *testing.T, token string) {
 	t.Helper()
 	auth := &cliproxyauth.Auth{ID: clearTestAuth, Provider: "claude", Status: cliproxyauth.StatusActive, Metadata: map[string]any{"access_token": token, cliproxyauth.MetadataSignedInAt: token}}
-	auth.BindFileSnapshot(clearTestAuth, []byte(token))
+	path := filepath.Join(t.TempDir(), "auth.json")
+	if err := os.WriteFile(path, []byte(token), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	auth.BindFileSnapshot(path, []byte(token))
 	if _, err := i.manager.Update(context.Background(), auth); err != nil {
 		t.Fatalf("Update() error = %v", err)
 	}
@@ -260,6 +266,19 @@ func TestAReauthOnOneInstanceStopsPeersHandingBackPaymentRequired(t *testing.T) 
 
 	// A failure observed with the new credential still spreads.
 	hosts[1].forbid("new")
+	settle(t, hosts...)
+	wantCooled(t, true, hosts...)
+}
+
+func TestACredentialWideFailureAfterAReauthSurvivesTheReplayedClear(t *testing.T) {
+	hosts := fleet(t, newFakeRemote())
+	hosts[0].reauth(t, "new")
+	settle(t, hosts...)
+
+	hosts[1].manager.MarkResult(context.Background(), cliproxyauth.Result{
+		AuthID: clearTestAuth, Provider: "claude", CredentialScope: true,
+		Error: &cliproxyauth.Error{HTTPStatus: http.StatusForbidden, Message: "payment required"},
+	})
 	settle(t, hosts...)
 	wantCooled(t, true, hosts...)
 }

@@ -546,10 +546,7 @@ func (h *Handler) saveTokenRecord(ctx context.Context, record *coreauth.Auth) (s
 		return "", fmt.Errorf("token record is nil")
 	}
 	// Every caller is a new sign-in or credential import, never a token refresh.
-	if record.Metadata == nil {
-		record.Metadata = map[string]any{}
-	}
-	record.Metadata[coreauth.MetadataSignedInAt] = time.Now().UTC().Format(time.RFC3339Nano)
+	coreauth.StampSignIn(record)
 	binding, _ := record.Metadata[antigravity.LoginAccountBindingKey].(string)
 	isTargeted := isTargetedOAuthSave(ctx)
 

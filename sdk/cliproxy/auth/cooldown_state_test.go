@@ -338,8 +338,10 @@ func TestManager_Update_ClearsPersistedCooldownWhenCredentialsChange(t *testing.
 	if _, errUpdate := manager.Update(WithSkipPersist(context.Background()), newCredAuth); errUpdate != nil {
 		t.Fatalf("Update() returned error: %v", errUpdate)
 	}
-	if len(store.savedRecords()) != 0 {
-		t.Fatalf("expected cooldown records to be cleared after credential change, got %d records", len(store.savedRecords()))
+	for _, record := range store.savedRecords() {
+		if !record.NextRetryAfter.IsZero() {
+			t.Fatalf("expected cooldown records to be cleared after credential change, got %+v", record)
+		}
 	}
 }
 
