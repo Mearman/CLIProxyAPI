@@ -159,7 +159,7 @@ func (m *Manager) PollQuota(ctx context.Context, now time.Time) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if a.Disabled || a.AuthKind() != AuthKindOAuth || completeWindows(m.History.Windows(a.ID, "", now)) {
+		if a.Disabled || a.AuthKind() != AuthKindOAuth || signInEnded(a, now) || completeWindows(m.History.Windows(a.ID, "", now)) {
 			continue
 		}
 		var url string
@@ -175,10 +175,15 @@ func (m *Manager) PollQuota(ctx context.Context, now time.Time) error {
 			continue
 		}
 		if err := m.pollAccount(ctx, a, url, now); err != nil {
-			failures = append(failures, fmt.Errorf("%s quota: %w", a.Provider, err))
+			failures = append(failures, fmt.Errorf("%s quota of %s: %w", a.Provider, a.ID, err))
 		}
 	}
 	return errors.Join(failures...)
+}
+
+// signInEnded reports whether neither token of the credential works, so an upstream read can only be refused until someone signs in again.
+func signInEnded(a *Auth, now time.Time) bool {
+	return a.RequiresSignIn && !a.HasValidAccessToken(now)
 }
 
 // Even a failed probe or a plan offering only one window gets at most one attempt per freshness interval.
