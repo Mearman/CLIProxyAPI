@@ -1,0 +1,42 @@
+name: scratch-tests
+on:
+  push:
+    branches: ['scratch/**']
+permissions:
+  contents: read
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: head, ref: '756c6228eb94bc86f15be1647fb9c24ec9e9ce11', args: './sdk/cliproxy/auth/'}
+    steps:
+      - uses: actions/checkout@v7
+        with: {fetch-depth: 0}
+      - run: git checkout -q ${{ matrix.ref }}
+      - if: matrix.name == 'head-nofix'
+        run: git checkout 8946d5b1a -- sdk/cliproxy/auth/account_group.go
+      - if: matrix.name == 'core-merged'
+        run: |
+          git config user.name ci && git config user.email ci@example.com
+          git fetch -q https://github.com/router-for-me/CLIProxyAPI main && git merge -q --no-edit FETCH_HEAD
+      - uses: actions/setup-go@v7
+        with: {go-version-file: go.mod, cache: true}
+      - if: matrix.name == 'postgres'
+        run: |
+          find /usr/lib/postgresql -mindepth 2 -maxdepth 2 -name bin -type d | sort | tail -1 >> "$GITHUB_PATH"
+          echo CLIPROXY_TEST_POSTGRES=1 >> "$GITHUB_ENV"
+      - name: Test
+        shell: bash
+        run: |
+          set +e
+          go test -timeout 45m ${{ matrix.args }} > out.txt 2>&1
+          rc=$?
+          cat out.txt
+          echo '=== summary'
+          grep -E '^ *--- FAIL|^panic|^FAIL|^ok|_test.go:[0-9]+:' out.txt
+          exit $rc
