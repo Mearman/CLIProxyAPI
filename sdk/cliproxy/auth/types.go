@@ -1833,7 +1833,27 @@ func parseRelativeExpiryTimestamp(meta map[string]any) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// RefreshStandbyEnv marks an instance that leaves token refreshes to the other instances sharing its store, for a machine that sleeps or goes offline.
+const RefreshStandbyEnv = "OAUTH_REFRESH_STANDBY"
+
+// refreshStandby is read once: the role belongs to the machine, so it does not change while the process runs.
+var refreshStandby = sync.OnceValue(func() bool { return os.Getenv(RefreshStandbyEnv) == "true" })
+
+// ProviderRefreshLead returns how long before expiry this instance refreshes a credential of the provider, or nil when it never does so proactively.
+// A standby instance waits for half the lead, so an instance that is always on has already refreshed the shared credential by then, and a standby still does it in time when none has.
 func ProviderRefreshLead(provider string, runtime any) *time.Duration {
+	return refreshLeadForRole(registeredRefreshLead(provider, runtime), refreshStandby())
+}
+
+func refreshLeadForRole(lead *time.Duration, standby bool) *time.Duration {
+	if lead == nil || !standby {
+		return lead
+	}
+	half := *lead / 2
+	return &half
+}
+
+func registeredRefreshLead(provider string, runtime any) *time.Duration {
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	if runtime != nil {
 		if eval, ok := runtime.(interface{ RefreshLead() *time.Duration }); ok {
