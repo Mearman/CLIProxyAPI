@@ -55,11 +55,11 @@ func (twiceAuthenticator) Login(context.Context, *config.Config, *LoginOptions) 
 // The second sign-in meets a file that already carries a stamp, which must not win.
 func TestEveryLoginWritesANewSignInStamp(t *testing.T) {
 	store := NewFileTokenStore()
-	store.SetBaseDir(t.TempDir())
 	manager := NewManager(store, twiceAuthenticator{})
+	cfg := &config.Config{AuthDir: t.TempDir()}
 	var stamps []any
 	for range 2 {
-		_, path, err := manager.Login(context.Background(), "claude", &config.Config{}, nil)
+		_, path, err := manager.Login(context.Background(), "claude", cfg, nil)
 		if err != nil {
 			t.Fatalf("Login() error = %v", err)
 		}
