@@ -21,6 +21,7 @@ const (
 
 func credentialQuotaRecoverable(auth *Auth, now time.Time) bool {
 	return auth != nil && !auth.Disabled && auth.Status != StatusDisabled &&
+		oauthUsageURL(auth) != "" && !signInEnded(auth, now) &&
 		auth.Quota.Exceeded && auth.Quota.Reason == "credential_quota" && auth.Quota.NextRecoverAt.After(now) &&
 		!effectiveCredQuotaForceUntil(auth).After(now) && !auth.quotaForceCooldownUntil.After(now)
 }
@@ -40,17 +41,13 @@ func (m *Manager) ReconcileQuota(ctx context.Context, authID string) (bool, erro
 	if snapshot == nil {
 		return false, nil
 	}
-	// Only Claude OAuth logins have a usage response that says whether the account has room.
-	if snapshot.Provider != "claude" || snapshot.AuthKind() != AuthKindOAuth {
-		return false, nil
-	}
 	// The clear is dated before the read so that a 429 arriving during it wins.
 	startedAt := time.Now()
-	usage, errProbe := m.readUsage(ctx, snapshot, claudeUsageURL)
+	usage, errProbe := m.readUsage(ctx, snapshot, oauthUsageURL(snapshot))
 	if errProbe != nil {
-		return false, fmt.Errorf("claude usage: %w", errProbe)
+		return false, fmt.Errorf("%s usage: %w", snapshot.Provider, errProbe)
 	}
-	if !quota.ClaudeHasHeadroom(usage) {
+	if !quota.HasHeadroom(snapshot.Provider, usage) {
 		return false, nil
 	}
 

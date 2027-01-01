@@ -152,6 +152,22 @@ func completeWindows(windows []quota.Window) bool {
 	return session && weekly
 }
 
+const codexUsageURL = "https://chatgpt.com/backend-api/wham/usage"
+
+func oauthUsageURL(a *Auth) string {
+	if a.AuthKind() != AuthKindOAuth {
+		return ""
+	}
+	switch a.Provider {
+	case "claude":
+		return claudeUsageURL
+	case "codex":
+		return codexUsageURL
+	default:
+		return ""
+	}
+}
+
 // PollQuota refreshes stale OAuth accounts using the credential's existing transport.
 func (m *Manager) PollQuota(ctx context.Context, now time.Time) error {
 	var failures []error
@@ -159,19 +175,11 @@ func (m *Manager) PollQuota(ctx context.Context, now time.Time) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if a.Disabled || a.AuthKind() != AuthKindOAuth || signInEnded(a, now) || completeWindows(m.History.Windows(a.ID, "", now)) {
+		if a.Disabled || signInEnded(a, now) || completeWindows(m.History.Windows(a.ID, "", now)) {
 			continue
 		}
-		var url string
-		switch a.Provider {
-		case "claude":
-			url = claudeUsageURL
-		case "codex":
-			url = "https://chatgpt.com/backend-api/wham/usage"
-		default:
-			continue
-		}
-		if !m.beginQuotaProbe(a.ID, now) {
+		url := oauthUsageURL(a)
+		if url == "" || !m.beginQuotaProbe(a.ID, now) {
 			continue
 		}
 		if err := m.pollAccount(ctx, a, url, now); err != nil {
