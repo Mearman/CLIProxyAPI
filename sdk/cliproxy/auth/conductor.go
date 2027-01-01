@@ -118,6 +118,8 @@ type Result struct {
 	// success reconciliation) without counting a second upstream execution or
 	// emitting a duplicate OnResult hook.
 	stateOnly bool
+	// claudeOrganisationOAuthProbe can clear only the refusal the token count disproved.
+	claudeOrganisationOAuthProbe bool
 	// startedAt records when the upstream attempt started so Windows Modern
 	// Standby readiness only counts remote requests initiated after standby entry.
 	startedAt time.Time
