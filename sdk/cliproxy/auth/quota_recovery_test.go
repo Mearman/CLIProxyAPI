@@ -39,7 +39,7 @@ func (e *recoveryUsageExecutor) HttpRequest(_ context.Context, _ *Auth, req *htt
 func exhaustedProbeManager(t *testing.T) (*Manager, *recoveryUsageExecutor, func()) {
 	t.Helper()
 	m := NewManager(nil, nil, nil)
-	executor := &recoveryUsageExecutor{stub429CooldownExecutor: stub429CooldownExecutor{id: "claude"}, usageURL: claudeUsageURL}
+	executor := &recoveryUsageExecutor{stub429CooldownExecutor: stub429CooldownExecutor{id: "claude"}, usageURL: ClaudeUsageURL}
 	m.RegisterExecutor(executor)
 	if _, err := m.Register(context.Background(), &Auth{ID: "login.json", Provider: "claude", Attributes: map[string]string{"auth_kind": "oauth"}}); err != nil {
 		t.Fatalf("Register() error = %v", err)

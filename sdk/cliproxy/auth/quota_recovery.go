@@ -45,9 +45,22 @@ func (m *Manager) ReconcileQuota(ctx context.Context, authID string) (bool, erro
 	}
 	// The clear is dated before the read so that a 429 arriving during it wins.
 	startedAt := time.Now()
-	usage, errProbe := m.readUsage(ctx, snapshot, oauthUsageURL(snapshot))
-	if errProbe != nil {
-		return false, fmt.Errorf("%s usage: %w", snapshot.Provider, errProbe)
+	var usage []byte
+	if snapshot.Provider == "claude" {
+		result, err := m.ReadClaudeUsage(ctx, snapshot, startedAt)
+		if err != nil {
+			return false, fmt.Errorf("claude usage: %w", err)
+		}
+		if result.Status != http.StatusOK {
+			return false, fmt.Errorf("claude usage: HTTP %d", result.Status)
+		}
+		usage, startedAt = result.Body, result.Observed
+	} else {
+		var err error
+		usage, err = m.readUsage(ctx, snapshot, oauthUsageURL(snapshot))
+		if err != nil {
+			return false, fmt.Errorf("%s usage: %w", snapshot.Provider, err)
+		}
 	}
 	if !quota.HasHeadroom(snapshot.Provider, usage) {
 		return false, nil

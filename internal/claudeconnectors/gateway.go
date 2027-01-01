@@ -809,7 +809,7 @@ func (g *Gateway) invoke(ctx context.Context, principal string, entry target, ar
 		if !stillAuthorized() {
 			return nil, fmt.Errorf("Claude account changed or access was revoked")
 		}
-		result, err := invokeAccountTool(ctx, client, auth, token, entry.accountTool, arguments, stillAuthorized)
+		result, err := invokeAccountTool(ctx, g.manager, client, auth, token, entry.accountTool, arguments, stillAuthorized)
 		if err != nil {
 			return nil, err
 		}
