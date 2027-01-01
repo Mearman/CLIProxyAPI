@@ -4408,3 +4408,15 @@ func TestHomePiModelsOpenAIGrammarToolsDistinctFromBridgedApplyPatch(t *testing.
 		}
 	}
 }
+
+func TestManagementPanelRefreshRequiresAuthentication(t *testing.T) {
+	t.Setenv("MANAGEMENT_PASSWORD", "test-management-key")
+	server := newTestServer(t)
+
+	request := httptest.NewRequest(http.MethodPost, "/v8/management/server/panel/refresh", nil)
+	response := httptest.NewRecorder()
+	server.engine.ServeHTTP(response, request)
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusUnauthorized)
+	}
+}

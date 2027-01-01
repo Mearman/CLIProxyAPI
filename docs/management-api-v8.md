@@ -172,6 +172,7 @@ retain the corresponding business operation's fields.
 | `/config/upstream/<provider>` | GET, PUT, PATCH, DELETE | Manage shared provider settings. |
 | `/server/server-id` | GET | Get the active deployment UUID. |
 | `/server/latest-version` | GET | Get latest release information. |
+| `/server/panel/refresh` | POST | Check the configured panel release and atomically replace the current HTML if it changed. Returns 204 on success, 429 within the shared 30-second check interval, or 502 on refresh failure. This works with periodic panel updates disabled. |
 | `/requests/api-call` | POST | Make an authenticated upstream call. |
 | `/routing/cooldown/reset` | POST | Clear credential cooldown. |
 | `/routing/session-affinity` | DELETE | Release session-affinity bindings for one `session_id` or one credential (`auth_index` / `name`). |

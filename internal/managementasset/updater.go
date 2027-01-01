@@ -33,11 +33,14 @@ const (
 	httpUserAgent                = "CLIProxyAPI-management-updater"
 	managementSyncMinInterval    = 30 * time.Second
 	updateCheckInterval          = 3 * time.Hour
-	maxAssetDownloadSize         = 50 << 20 // 10 MB safety limit for management asset downloads
+	maxAssetDownloadSize         = 50 << 20 // 50 MiB safety limit for management asset downloads
 )
 
 // ManagementFileName exposes the control panel asset filename.
 const ManagementFileName = managementAssetName
+
+// ErrManagementSyncThrottled means a sync was attempted within the shared minimum interval.
+var ErrManagementSyncThrottled = errors.New("management panel was checked recently")
 
 var (
 	lastUpdateCheckMu   sync.Mutex
@@ -187,108 +190,87 @@ func FilePath(configFilePath string) string {
 	return filepath.Join(dir, ManagementFileName)
 }
 
-// EnsureLatestManagementHTML checks the latest management.html asset and updates the local copy when needed.
-// It coalesces concurrent sync attempts and returns whether the asset exists after the sync attempt.
+// EnsureLatestManagementHTML checks for an update and reports whether the panel is available afterwards.
 func EnsureLatestManagementHTML(ctx context.Context, staticDir string, proxyURL string, panelRepository string) bool {
-	if ctx == nil {
-		ctx = context.Background()
+	if err := RefreshManagementHTML(ctx, staticDir, proxyURL, panelRepository); err != nil && !errors.Is(err, ErrManagementSyncThrottled) {
+		log.WithError(err).Warn("failed to sync management panel")
 	}
 
 	staticDir = strings.TrimSpace(staticDir)
 	if staticDir == "" {
-		log.Debug("management asset sync skipped: empty static directory")
 		return false
 	}
-	localPath := filepath.Join(staticDir, managementAssetName)
+	_, err := os.Stat(filepath.Join(staticDir, managementAssetName))
+	return err == nil
+}
 
-	_, _, _ = sfGroup.Do(localPath, func() (interface{}, error) {
+// RefreshManagementHTML checks the configured release and installs it atomically if it changed.
+// All callers share one in-flight sync per file and the updater's minimum interval.
+func RefreshManagementHTML(ctx context.Context, staticDir string, proxyURL string, panelRepository string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	staticDir = strings.TrimSpace(staticDir)
+	if staticDir == "" {
+		return errors.New("empty management panel directory")
+	}
+
+	return syncManagementHTML(ctx, newHTTPClient(proxyURL), resolveReleaseURL(panelRepository), filepath.Join(staticDir, managementAssetName))
+}
+
+func syncManagementHTML(ctx context.Context, client *http.Client, releaseURL string, localPath string) error {
+	_, err, _ := sfGroup.Do(localPath, func() (interface{}, error) {
 		lastUpdateCheckMu.Lock()
 		now := time.Now()
-		timeSinceLastAttempt := now.Sub(lastUpdateCheckTime)
-		if !lastUpdateCheckTime.IsZero() && timeSinceLastAttempt < managementSyncMinInterval {
+		if now.Sub(lastUpdateCheckTime) < managementSyncMinInterval {
 			lastUpdateCheckMu.Unlock()
-			log.Debugf(
-				"management asset sync skipped by throttle: last attempt %v ago (interval %v)",
-				timeSinceLastAttempt.Round(time.Second),
-				managementSyncMinInterval,
-			)
-			return nil, nil
+			return nil, ErrManagementSyncThrottled
 		}
 		lastUpdateCheckTime = now
 		lastUpdateCheckMu.Unlock()
 
-		localFileMissing := false
-		if _, errStat := os.Stat(localPath); errStat != nil {
-			if errors.Is(errStat, os.ErrNotExist) {
-				localFileMissing = true
-			} else {
-				log.WithError(errStat).Debug("failed to stat local management asset")
-			}
+		if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
+			return nil, fmt.Errorf("prepare management panel directory: %w", err)
 		}
-
-		if errMkdirAll := os.MkdirAll(staticDir, 0o755); errMkdirAll != nil {
-			log.WithError(errMkdirAll).Warn("failed to prepare static directory for management asset")
-			return nil, nil
-		}
-
-		releaseURL := resolveReleaseURL(panelRepository)
-		client := newHTTPClient(proxyURL)
 
 		localHash, err := fileSHA256(localPath)
-		if err != nil {
-			if !errors.Is(err, os.ErrNotExist) {
-				log.WithError(err).Debug("failed to read local management asset hash")
-			}
-			localHash = ""
+		localFileMissing := errors.Is(err, os.ErrNotExist)
+		if err != nil && !localFileMissing {
+			return nil, fmt.Errorf("read management panel hash: %w", err)
 		}
 
 		asset, remoteHash, err := fetchLatestAsset(ctx, client, releaseURL)
 		if err != nil {
 			if localFileMissing {
-				log.WithError(err).Warn("failed to fetch latest management release information, trying fallback page")
-				if ensureFallbackManagementHTML(ctx, client, localPath) {
-					return nil, nil
-				}
-				return nil, nil
+				ensureFallbackManagementHTML(ctx, client, localPath)
 			}
-			log.WithError(err).Warn("failed to fetch latest management release information")
-			return nil, nil
+			return nil, err
 		}
 
-		if remoteHash != "" && localHash != "" && strings.EqualFold(remoteHash, localHash) {
-			log.Debug("management asset is already up to date")
+		if remoteHash != "" && strings.EqualFold(remoteHash, localHash) {
 			return nil, nil
 		}
 
 		data, downloadedHash, err := downloadAsset(ctx, client, asset.BrowserDownloadURL)
 		if err != nil {
 			if localFileMissing {
-				log.WithError(err).Warn("failed to download management asset, trying fallback page")
-				if ensureFallbackManagementHTML(ctx, client, localPath) {
-					return nil, nil
-				}
-				return nil, nil
+				ensureFallbackManagementHTML(ctx, client, localPath)
 			}
-			log.WithError(err).Warn("failed to download management asset")
-			return nil, nil
+			return nil, err
 		}
 
 		if remoteHash != "" && !strings.EqualFold(remoteHash, downloadedHash) {
-			log.Errorf("management asset digest mismatch: expected %s got %s — aborting update for safety", remoteHash, downloadedHash)
-			return nil, nil
+			return nil, fmt.Errorf("management asset digest mismatch: expected %s, got %s", remoteHash, downloadedHash)
 		}
 
-		if err = atomicWriteFile(localPath, data); err != nil {
-			log.WithError(err).Warn("failed to update management asset on disk")
-			return nil, nil
+		if err := atomicWriteFile(localPath, data); err != nil {
+			return nil, fmt.Errorf("install management panel: %w", err)
 		}
 
 		log.Infof("management asset updated successfully (hash=%s)", downloadedHash)
 		return nil, nil
 	})
-
-	_, err := os.Stat(localPath)
-	return err == nil
+	return err
 }
 
 func ensureFallbackManagementHTML(ctx context.Context, client *http.Client, localPath string) bool {

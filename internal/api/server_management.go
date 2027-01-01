@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"strings"
@@ -340,4 +341,24 @@ func (s *Server) serveManagementControlPanel(c *gin.Context) {
 	}
 
 	c.File(filePath)
+}
+
+func (s *Server) refreshManagementControlPanel(c *gin.Context) {
+	cfg := s.getConfig()
+	if cfg == nil || cfg.Home.Enabled || cfg.RemoteManagement.DisableControlPanel {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+
+	// A client disconnect must not cancel a shared sync used by the background updater.
+	err := managementasset.RefreshManagementHTML(context.WithoutCancel(c.Request.Context()), managementasset.StaticDir(s.configFilePath), cfg.ProxyURL, cfg.RemoteManagement.PanelGitHubRepository)
+	switch {
+	case err == nil:
+		c.Status(http.StatusNoContent)
+	case errors.Is(err, managementasset.ErrManagementSyncThrottled):
+		c.JSON(http.StatusTooManyRequests, gin.H{"error": err.Error()})
+	default:
+		log.WithError(err).Warn("failed to refresh management panel on request")
+		c.JSON(http.StatusBadGateway, gin.H{"error": "could not refresh the management panel"})
+	}
 }

@@ -1,11 +1,17 @@
 package managementasset
 
 import (
+	"crypto/sha256"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 )
@@ -130,6 +136,63 @@ func TestAutoUpdateSkipReason(t *testing.T) {
 			gotReason, gotSkip := autoUpdateSkipReason(tt.cfg)
 			if gotReason != tt.wantReason || gotSkip != tt.wantSkip {
 				t.Fatalf("autoUpdateSkipReason() = (%q, %t), want (%q, %t)", gotReason, gotSkip, tt.wantReason, tt.wantSkip)
+			}
+		})
+	}
+}
+
+func TestSyncManagementHTMLKeepsServingExistingPanelUntilVerified(t *testing.T) {
+	const previous = "<html>old panel</html>"
+	const replacement = "<html>new panel</html>"
+	validDigest := fmt.Sprintf("%x", sha256.Sum256([]byte(replacement)))
+	tests := []struct {
+		name   string
+		digest string
+		want   string
+	}{
+		{name: "matching digest", digest: validDigest, want: replacement},
+		{name: "mismatching digest", digest: strings.Repeat("0", 64), want: previous},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			lastUpdateCheckMu.Lock()
+			previousCheck := lastUpdateCheckTime
+			lastUpdateCheckTime = time.Time{}
+			lastUpdateCheckMu.Unlock()
+			t.Cleanup(func() {
+				lastUpdateCheckMu.Lock()
+				lastUpdateCheckTime = previousCheck
+				lastUpdateCheckMu.Unlock()
+			})
+
+			file := filepath.Join(t.TempDir(), managementAssetName)
+			if err := os.WriteFile(file, []byte(previous), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			mux := http.NewServeMux()
+			server := httptest.NewServer(mux)
+			t.Cleanup(server.Close)
+			mux.HandleFunc("/release", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"assets":[{"name":"management.html","browser_download_url":"%s/panel","digest":"sha256:%s"}]}`, server.URL, test.digest)
+			})
+			mux.HandleFunc("/panel", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, replacement)
+			})
+
+			err := syncManagementHTML(t.Context(), server.Client(), server.URL+"/release", file)
+			if (err == nil) != (test.digest == validDigest) {
+				t.Fatalf("refresh error = %v", err)
+			}
+			contents, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(contents) != test.want {
+				t.Fatalf("panel = %q, want %q", contents, test.want)
+			}
+			if err := syncManagementHTML(t.Context(), server.Client(), server.URL+"/release", file); !errors.Is(err, ErrManagementSyncThrottled) {
+				t.Fatalf("second refresh error = %v, want throttle", err)
 			}
 		})
 	}
