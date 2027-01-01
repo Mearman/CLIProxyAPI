@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"strings"
@@ -26,7 +27,7 @@ func credentialQuotaRecoverable(auth *Auth, now time.Time) bool {
 		!effectiveCredQuotaForceUntil(auth).After(now) && !auth.quotaForceCooldownUntil.After(now)
 }
 
-// ReconcileQuota asks upstream whether a credential in a credential_quota cooldown has headroom again and lifts the cooldown if so, reporting whether it did. Force cooldowns, model cooldowns and non-quota failures are kept.
+// ReconcileQuota checks account headroom and rechecks Claude models refused by an organisation's OAuth policy. Neither check clears unrelated failures.
 func (m *Manager) ReconcileQuota(ctx context.Context, authID string) (bool, error) {
 	if m == nil {
 		return false, nil
@@ -34,7 +35,8 @@ func (m *Manager) ReconcileQuota(ctx context.Context, authID string) (bool, erro
 	m.mu.RLock()
 	current := m.auths[strings.TrimSpace(authID)]
 	var snapshot *Auth
-	if credentialQuotaRecoverable(current, time.Now()) {
+	now := time.Now()
+	if credentialQuotaRecoverable(current, now) || len(claudeOrganisationRecoveryModels(current, now)) > 0 {
 		snapshot = current.Clone()
 	}
 	m.mu.RUnlock()
@@ -51,6 +53,12 @@ func (m *Manager) ReconcileQuota(ctx context.Context, authID string) (bool, erro
 		return false, nil
 	}
 
+	quotaCleared, errQuota := m.releaseReconciledCredentialQuota(ctx, snapshot, startedAt)
+	oauthCleared, errOAuth := m.reconcileClaudeOrganisationOAuth(ctx, snapshot)
+	return quotaCleared || oauthCleared, errors.Join(errQuota, errOAuth)
+}
+
+func (m *Manager) releaseReconciledCredentialQuota(ctx context.Context, snapshot *Auth, startedAt time.Time) (bool, error) {
 	releaseMutation := m.lockAuthMutation(snapshot.ID)
 	defer releaseMutation()
 	now := time.Now()
@@ -87,7 +95,7 @@ type quotaProbeSchedule struct {
 	running  bool
 }
 
-// StartQuotaRecovery probes credentials in long credential_quota cooldowns until ctx ends.
+// StartQuotaRecovery probes credentials in long quota or organisation OAuth cooldowns until ctx ends.
 func (m *Manager) StartQuotaRecovery(ctx context.Context) {
 	if m == nil {
 		return
@@ -121,7 +129,8 @@ func (m *Manager) dueQuotaProbes(now time.Time) []string {
 	}
 	var due []string
 	for id, auth := range m.auths {
-		if !credentialQuotaRecoverable(auth, now) || auth.Quota.NextRecoverAt.Sub(now) <= quotaProbeInterval {
+		dueCredential := credentialQuotaRecoverable(auth, now) && auth.Quota.NextRecoverAt.Sub(now) > quotaProbeInterval
+		if !dueCredential && len(claudeOrganisationRecoveryModels(auth, now.Add(quotaProbeInterval))) == 0 {
 			continue
 		}
 		if m.quotaProbes == nil {
@@ -148,7 +157,7 @@ func (m *Manager) runQuotaProbe(ctx context.Context, id string) {
 		logEntryWithRequestID(ctx).Debugf("quota recovery probe failed: %v", errProbe)
 	}
 	if cleared {
-		logEntryWithRequestID(ctx).Info("quota recovery probe lifted a credential_quota cooldown")
+		logEntryWithRequestID(ctx).Info("quota recovery probe lifted an upstream cooldown")
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()

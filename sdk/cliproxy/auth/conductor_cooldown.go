@@ -2599,6 +2599,9 @@ func applyCredentialResult(ctx context.Context, auth *Auth, result Result, model
 	}
 	wasDisabled := auth.Disabled
 	modelState := existingModelState(auth, modelKey)
+	if result.claudeOrganisationOAuthProbe && !claudeOrganisationCooldownRecoverable(modelState, now) {
+		return effect
+	}
 	wasTerminalUnauthorized := hasUnauthorizedAuthFailure(auth)
 	var modelExecution, observed, reset time.Time
 	if modelState != nil {
