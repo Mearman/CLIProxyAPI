@@ -33,7 +33,10 @@ func claudeOrganisationCooldownRecoverable(state *ModelState, now time.Time) boo
 		state.quotaForceCooldownUntil.After(now) || state.Quota.Exceeded && state.Quota.NextRecoverAt.After(now) {
 		return false
 	}
-	err := state.LastError
+	return isClaudeOrganisationOAuthRefusal(state.LastError)
+}
+
+func isClaudeOrganisationOAuthRefusal(err *Error) bool {
 	return err != nil && err.StatusCode() == http.StatusForbidden && strings.Contains(strings.ToLower(err.Message), claudeOrganisationOAuthRefusal)
 }
 

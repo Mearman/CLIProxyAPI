@@ -11,7 +11,13 @@ import (
 
 type seatRecoveryExecutor struct {
 	recoveryUsageExecutor
-	refused bool
+	refused    bool
+	usageReads int
+}
+
+func (e *seatRecoveryExecutor) HttpRequest(context.Context, *Auth, *http.Request) (*http.Response, error) {
+	e.usageReads++
+	return &http.Response{StatusCode: http.StatusTooManyRequests, Body: http.NoBody}, nil
 }
 
 func (e *seatRecoveryExecutor) CountTokens(context.Context, *Auth, cliproxyexecutor.Request, cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
@@ -56,6 +62,9 @@ func TestReconcileClaudeOrganisationOAuthAfterSeatChange(t *testing.T) {
 	e.refused = false
 	if cleared, err := m.ReconcileQuota(ctx, id); err != nil || !cleared {
 		t.Fatalf("ReconcileQuota after the seat change = %v, %v", cleared, err)
+	}
+	if e.usageReads != 0 {
+		t.Fatalf("organisation OAuth recovery made %d usage requests", e.usageReads)
 	}
 	after, _ := m.GetByID(id)
 	if state := after.ModelStates[model]; state != nil && state.NextRetryAfter.After(time.Now()) {

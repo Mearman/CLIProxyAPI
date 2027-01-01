@@ -37,13 +37,24 @@ func (m *Manager) ReconcileQuota(ctx context.Context, authID string) (bool, erro
 	current := m.auths[strings.TrimSpace(authID)]
 	var snapshot *Auth
 	now := time.Now()
-	if credentialQuotaRecoverable(current, now) || len(claudeOrganisationRecoveryModels(current, now)) > 0 {
+	recoverQuota := credentialQuotaRecoverable(current, now)
+	if recoverQuota || len(claudeOrganisationRecoveryModels(current, now)) > 0 {
 		snapshot = current.Clone()
 	}
 	m.mu.RUnlock()
 	if snapshot == nil {
 		return false, nil
 	}
+	// Organisation policy is independent of the usage endpoint and has its own model probe.
+	oauthCleared, errOAuth := m.reconcileClaudeOrganisationOAuth(ctx, snapshot)
+	if !recoverQuota {
+		return oauthCleared, errOAuth
+	}
+	quotaCleared, errQuota := m.reconcileCredentialQuota(ctx, snapshot)
+	return oauthCleared || quotaCleared, errors.Join(errOAuth, errQuota)
+}
+
+func (m *Manager) reconcileCredentialQuota(ctx context.Context, snapshot *Auth) (bool, error) {
 	// The clear is dated before the read so that a 429 arriving during it wins.
 	startedAt := time.Now()
 	var usage []byte
@@ -67,9 +78,7 @@ func (m *Manager) ReconcileQuota(ctx context.Context, authID string) (bool, erro
 		return false, nil
 	}
 
-	quotaCleared, errQuota := m.releaseReconciledCredentialQuota(ctx, snapshot, startedAt)
-	oauthCleared, errOAuth := m.reconcileClaudeOrganisationOAuth(ctx, snapshot)
-	return quotaCleared || oauthCleared, errors.Join(errQuota, errOAuth)
+	return m.releaseReconciledCredentialQuota(ctx, snapshot, startedAt)
 }
 
 func (m *Manager) releaseReconciledCredentialQuota(ctx context.Context, snapshot *Auth, startedAt time.Time) (bool, error) {

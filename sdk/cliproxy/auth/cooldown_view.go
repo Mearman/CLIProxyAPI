@@ -117,6 +117,9 @@ func newCooldownView(scope, model string, next, now time.Time, quota QuotaState,
 		view.BackoffLevel = &level
 	}
 	errorReason := cooldownErrorReason(lastErr)
+	if isClaudeOrganisationOAuthRefusal(lastErr) {
+		errorReason = "claude_organisation_oauth_refused"
+	}
 	if view.Reason == "unknown" {
 		view.Reason = errorReason
 	}
