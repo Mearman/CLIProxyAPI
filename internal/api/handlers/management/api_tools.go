@@ -136,6 +136,12 @@ func (h *Handler) APICall(c *gin.Context) {
 	authIndex := firstNonEmptyString(body.AuthIndexSnake, body.AuthIndexCamel, body.AuthIndexPascal)
 	auth := h.authByIndex(authIndex)
 
+	if method == http.MethodGet && urlStr == coreauth.ClaudeUsageURL && requestProxyURL == "" && body.Data == "" &&
+		auth != nil && auth.Provider == "claude" && auth.AuthKind() == coreauth.AuthKindOAuth && usesManagedBearer(body.Header) {
+		h.serveClaudeUsage(c, auth)
+		return
+	}
+
 	reqHeaders := body.Header
 	if reqHeaders == nil {
 		reqHeaders = map[string]string{}
@@ -238,6 +244,43 @@ func (h *Handler) APICall(c *gin.Context) {
 		Header:     resp.Header,
 		Body:       string(respBody),
 	})
+}
+
+func usesManagedBearer(headers map[string]string) bool {
+	for name, value := range headers {
+		if strings.EqualFold(name, "Authorization") && strings.TrimSpace(value) == "Bearer $TOKEN$" {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Handler) serveClaudeUsage(c *gin.Context, auth *coreauth.Auth) {
+	if h.authManager == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "quota cache unavailable"})
+		return
+	}
+	reading, err := h.authManager.ReadClaudeUsage(c.Request.Context(), auth, time.Now())
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "shared quota read failed"})
+		return
+	}
+	headers := make(http.Header)
+	if !reading.RetryAt.IsZero() {
+		headers.Set("X-CPA-Quota-Retry-At", reading.RetryAt.UTC().Format(time.RFC3339Nano))
+	}
+	status, body := reading.Status, string(reading.Body)
+	if !reading.Observed.IsZero() && len(reading.Body) > 0 {
+		headers.Set("X-CPA-Quota-Observed-At", reading.Observed.UTC().Format(time.RFC3339Nano))
+		if status != http.StatusOK {
+			headers.Set("X-CPA-Quota-Stale", "true")
+		}
+		status = http.StatusOK
+	}
+	if body == "" {
+		body = `{"error":{"message":"Claude quota unavailable; retry at the advertised time"}}`
+	}
+	c.JSON(http.StatusOK, apiCallResponse{StatusCode: status, Header: headers, Body: body})
 }
 
 func firstNonEmptyString(values ...*string) string {

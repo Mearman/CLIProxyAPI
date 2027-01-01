@@ -6,10 +6,12 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
 	claudeauth "github.com/router-for-me/CLIProxyAPI/v8/internal/auth/claude"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/quota"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
@@ -19,7 +21,7 @@ type accountTool struct {
 	cloud                    cloudOperation
 }
 
-const usageURL = "https://api.anthropic.com/api/oauth/usage"
+const usageURL = coreauth.ClaudeUsageURL
 
 var accountToolsCatalog = []accountTool{
 	{grant: claudeSkillsListGrant, name: "claude_account_skills", description: "List skill metadata from the selected Claude account"},
@@ -93,27 +95,39 @@ func accountToolTarget(auth *coreauth.Auth, read accountTool) target {
 	return entry
 }
 
-func fetchSubscriptionJSON(ctx context.Context, client *http.Client, token, endpoint string) ([]byte, error) {
+func fetchSubscription(ctx context.Context, client *http.Client, token, endpoint string) (quota.UsageFetch, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, err
+		return quota.UsageFetch{}, err
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("Anthropic-Beta", "oauth-2025-04-20")
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("Claude subscription request failed")
+		return quota.UsageFetch{}, fmt.Errorf("Claude subscription request failed")
 	}
 	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Claude subscription request failed with HTTP %d", response.StatusCode)
+	result := quota.UsageFetch{Status: response.StatusCode, RetryAfter: response.Header.Get("Retry-After"), Received: time.Now()}
+	if response.StatusCode == http.StatusOK {
+		body, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
+		if err != nil || len(body) > maxResponseBytes || !json.Valid(body) {
+			return quota.UsageFetch{}, fmt.Errorf("invalid Claude subscription response")
+		}
+		result.Body = body
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
-	if err != nil || len(body) > maxResponseBytes || !json.Valid(body) {
-		return nil, fmt.Errorf("invalid Claude subscription response")
+	return result, nil
+}
+
+func fetchSubscriptionJSON(ctx context.Context, client *http.Client, token, endpoint string) ([]byte, error) {
+	result, err := fetchSubscription(ctx, client, token, endpoint)
+	if err != nil {
+		return nil, err
 	}
-	return body, nil
+	if result.Status != http.StatusOK {
+		return nil, fmt.Errorf("Claude subscription request failed with HTTP %d", result.Status)
+	}
+	return result.Body, nil
 }
 
 func verifySubscriptionProfile(ctx context.Context, client *http.Client, auth *coreauth.Auth, token string) (claudeauth.OAuthProfile, error) {
@@ -131,7 +145,7 @@ func verifySubscriptionProfile(ctx context.Context, client *http.Client, auth *c
 	return profile, nil
 }
 
-func invokeAccountTool(ctx context.Context, client *http.Client, auth *coreauth.Auth, token string, read accountTool, args map[string]json.RawMessage, stillAuthorized func() bool) (json.RawMessage, error) {
+func invokeAccountTool(ctx context.Context, manager *coreauth.Manager, client *http.Client, auth *coreauth.Auth, token string, read accountTool, args map[string]json.RawMessage, stillAuthorized func() bool) (json.RawMessage, error) {
 	if isAccountSkillGrant(read.grant) {
 		return invokeAccountSkills(ctx, client, auth, token, read.grant, args, stillAuthorized)
 	}
@@ -147,11 +161,21 @@ func invokeAccountTool(ctx context.Context, client *http.Client, auth *coreauth.
 	}
 	var result any = profile
 	if read.usage {
-		body, err := fetchSubscriptionJSON(ctx, client, token, usageURL)
+		if !stillAuthorized() {
+			return nil, fmt.Errorf("Claude account changed or access was revoked")
+		}
+		reading, err := manager.ReadClaudeUsageWith(ctx, auth, time.Now(), func(ctx context.Context) (quota.UsageFetch, error) {
+			probe, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			return fetchSubscription(probe, client, token, usageURL)
+		})
 		if err != nil {
 			return nil, err
 		}
-		doc := ojson.ParseBytes(body)
+		if len(reading.Body) == 0 {
+			return nil, fmt.Errorf("Claude subscription usage unavailable (HTTP %d); retry at %s", reading.Status, reading.RetryAt.UTC().Format(time.RFC3339))
+		}
+		doc := ojson.ParseBytes(reading.Body)
 		if !doc.IsObject() || doc.Get("error").Exists() {
 			return nil, fmt.Errorf("invalid Claude subscription usage response")
 		}
@@ -166,6 +190,14 @@ func invokeAccountTool(ctx context.Context, client *http.Client, auth *coreauth.
 		})
 		if len(usage) == 0 {
 			return nil, fmt.Errorf("Claude subscription usage response has no supported data")
+		}
+		observed, err := json.Marshal(reading.Observed.UTC())
+		if err != nil {
+			return nil, err
+		}
+		usage["observed_at"] = observed
+		if reading.Status != http.StatusOK {
+			usage["stale"] = json.RawMessage("true")
 		}
 		result = usage
 	}

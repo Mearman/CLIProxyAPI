@@ -27,7 +27,7 @@ func TestReconcileClaudeOrganisationOAuthAfterSeatChange(t *testing.T) {
 	e := &seatRecoveryExecutor{
 		recoveryUsageExecutor: recoveryUsageExecutor{
 			stub429CooldownExecutor: stub429CooldownExecutor{id: "claude"},
-			usageURL:                claudeUsageURL,
+			usageURL:                ClaudeUsageURL,
 			headroom:                true,
 		},
 		refused: true,
