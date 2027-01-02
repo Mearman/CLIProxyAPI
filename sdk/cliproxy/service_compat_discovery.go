@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
 	log "github.com/sirupsen/logrus"
 )
@@ -59,7 +60,8 @@ func (s *Service) openAICompatModels(compat *config.OpenAICompatibility) []*Mode
 	served := *compat
 	served.Models = nil
 	for _, name := range s.compatDiscovered.models(compat.Name) {
-		model := config.OpenAICompatibilityModel{Name: name, Alias: name}
+		// Nothing is declared for a model known only by its listing, so "none" is allowed: otherwise a request to turn reasoning off is sent on as the lowest level.
+		model := config.OpenAICompatibilityModel{Name: name, Alias: name, Thinking: &registry.ThinkingSupport{Levels: []string{"none", "low", "medium", "high"}}}
 		for _, configured := range compat.Models {
 			if configured.Name == name {
 				model = configured
