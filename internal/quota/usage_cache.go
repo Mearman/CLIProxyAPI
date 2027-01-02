@@ -39,7 +39,7 @@ type UsageReading struct {
 // UsageCache shares one refresh lease per account and retains the last successful body on errors.
 type UsageCache struct{ local memoryUsageStore }
 
-func (c *UsageCache) Read(ctx context.Context, store UsageStore, key string, now time.Time, fetch func(context.Context) (UsageFetch, error)) (UsageReading, error) {
+func (c *UsageCache) Read(ctx context.Context, store UsageStore, key string, now time.Time, freshFor time.Duration, fetch func(context.Context) (UsageFetch, error)) (UsageReading, error) {
 	if store == nil {
 		store = &c.local
 	}
@@ -60,7 +60,7 @@ func (c *UsageCache) Read(ctx context.Context, store UsageStore, key string, now
 		// Publish the lease before starting I/O. A dead worker cannot invite immediate duplicate reads.
 		claim := reading
 		claim.Status = http.StatusServiceUnavailable
-		claim.RetryAt = now.Add(FreshFor)
+		claim.RetryAt = now.Add(freshFor)
 		claimedVersion, err := writeReading(ctx, store, key, version, claim)
 		if errors.Is(err, ErrUsageConflict) {
 			continue
@@ -79,9 +79,9 @@ func (c *UsageCache) Read(ctx context.Context, store UsageStore, key string, now
 				next.Status = http.StatusBadGateway
 			}
 			next.Failures = min(reading.Failures+1, 3)
-			next.RetryAt = now.Add(FreshFor)
+			next.RetryAt = now.Add(freshFor)
 			if result.Status == http.StatusTooManyRequests {
-				next.RetryAt = now.Add(FreshFor << (next.Failures - 1))
+				next.RetryAt = now.Add(freshFor << (next.Failures - 1))
 				received := now
 				if result.Received.After(received) {
 					received = result.Received

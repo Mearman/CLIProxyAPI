@@ -242,6 +242,9 @@ func (m *Manager) readUsage(ctx context.Context, a *Auth, url string) ([]byte, e
 }
 
 func (m *Manager) pollAccount(ctx context.Context, a *Auth, url string, now time.Time) error {
+	if a.ClaudeNoSeat() {
+		return nil
+	}
 	var data []byte
 	observed := now
 	if a.Provider == "claude" {

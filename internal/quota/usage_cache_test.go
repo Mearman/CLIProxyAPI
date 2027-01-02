@@ -23,7 +23,7 @@ func TestUsageCacheSharesBackoffAndObservation(t *testing.T) {
 	}
 	read := func(cache *UsageCache, at time.Time, status int, observed time.Time, wantCalls int) UsageReading {
 		t.Helper()
-		got, err := cache.Read(ctx, store, "account", at, fetch)
+		got, err := cache.Read(ctx, store, "account", at, FreshFor, fetch)
 		if err != nil || got.Status != status || !got.Observed.Equal(observed) || calls != wantCalls {
 			t.Fatalf("status=%d observed=%s calls=%d error=%v", got.Status, got.Observed, calls, err)
 		}
@@ -49,7 +49,7 @@ func TestUsageCacheReservesUpstreamReadAcrossInstances(t *testing.T) {
 	started, finish := make(chan struct{}), make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		_, err := first.Read(ctx, store, "account-a", now, func(context.Context) (UsageFetch, error) {
+		_, err := first.Read(ctx, store, "account-a", now, FreshFor, func(context.Context) (UsageFetch, error) {
 			close(started)
 			<-finish
 			return UsageFetch{Status: http.StatusOK, Body: []byte(`{"five_hour":{}}`)}, nil
@@ -63,14 +63,14 @@ func TestUsageCacheReservesUpstreamReadAcrossInstances(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	result, err := second.Read(ctx, store, "account-a", now, func(context.Context) (UsageFetch, error) {
+	result, err := second.Read(ctx, store, "account-a", now, FreshFor, func(context.Context) (UsageFetch, error) {
 		t.Fatal("a second process made a concurrent upstream read")
 		return UsageFetch{}, nil
 	})
 	if err != nil || result.Status != http.StatusServiceUnavailable {
 		t.Fatalf("waiting reader got HTTP %d, error %v", result.Status, err)
 	}
-	other, err := second.Read(ctx, store, "account-b", now, func(context.Context) (UsageFetch, error) {
+	other, err := second.Read(ctx, store, "account-b", now, FreshFor, func(context.Context) (UsageFetch, error) {
 		return UsageFetch{Status: http.StatusOK, Body: []byte(`{"seven_day":{}}`)}, nil
 	})
 	if err != nil || string(other.Body) != `{"seven_day":{}}` {

@@ -78,6 +78,9 @@ type Auth struct {
 	CopilotCatalog *copilot.Catalog `json:"-"`
 	// ClaudeCatalog holds this OAuth credential's discovered /v1/models snapshot in memory only.
 	ClaudeCatalog *claudeauth.Catalog `json:"-"`
+	// The shared OAuth profile cache projects its last confirmed seat into routing snapshots.
+	claudeSeatTier       string
+	claudeSeatObservedAt time.Time
 	// CodexRefreshPatch shares a credential update and its commit status across clones, never configuration.
 	CodexRefreshPatch *codex.CredentialRefreshPatch `json:"-"`
 	// Label is an optional human readable label for logging.

@@ -183,7 +183,7 @@ retain the corresponding business operation's fields.
 | `/observability/logs/requests/<id>` | GET | Get a request log. |
 | `/observability/usage/api-keys` | GET | Get API-key usage. |
 | `/observability/usage/queue` | GET | Get queued usage events. |
-| `/credentials` | GET, POST, DELETE | List, upload, or delete credential files. |
+| `/credentials` | GET, POST, DELETE | List, upload, or delete credential files. A Claude Team login with an unassigned seat includes `claude_no_seat: true` and reports no routing cooldowns for that state. |
 | `/credentials/models` | GET | Get credential models. |
 | `/credentials/download` | GET | Download a credential file. |
 | `/credentials/status` | PATCH | Change credential status. |

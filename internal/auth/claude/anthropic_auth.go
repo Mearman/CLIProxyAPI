@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/MoeForge/moego/json"
+	baseauth "github.com/router-for-me/CLIProxyAPI/v8/internal/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -28,7 +29,7 @@ const (
 	// posts the code exchange to platform.claude.com, not api.anthropic.com.
 	TokenURL        = "https://platform.claude.com/v1/oauth/token"
 	RefreshTokenURL = "https://platform.claude.com/v1/oauth/token"
-	ProfileURL      = "https://api.anthropic.com/api/oauth/profile"
+	ProfileURL      = baseauth.ClaudeOAuthProfileURL
 	// RolesURL is the claude_cli role endpoint the native client queries right
 	// after a successful token exchange, alongside the profile lookup.
 	RolesURL         = "https://api.anthropic.com/api/oauth/claude_cli/roles"

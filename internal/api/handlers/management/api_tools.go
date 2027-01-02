@@ -256,6 +256,10 @@ func usesManagedBearer(headers map[string]string) bool {
 }
 
 func (h *Handler) serveClaudeUsage(c *gin.Context, auth *coreauth.Auth) {
+	if auth.ClaudeNoSeat() {
+		c.JSON(http.StatusOK, apiCallResponse{StatusCode: http.StatusForbidden, Body: `{"error":{"message":"No seat"}}`})
+		return
+	}
 	if h.authManager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "quota cache unavailable"})
 		return

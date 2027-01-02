@@ -22,7 +22,7 @@ const (
 )
 
 func credentialQuotaRecoverable(auth *Auth, now time.Time) bool {
-	return auth != nil && !auth.Disabled && auth.Status != StatusDisabled &&
+	return auth != nil && !auth.Disabled && auth.Status != StatusDisabled && !auth.ClaudeNoSeat() &&
 		oauthUsageURL(auth) != "" && !signInEnded(auth, now) &&
 		auth.Quota.Exceeded && auth.Quota.Reason == "credential_quota" && auth.Quota.NextRecoverAt.After(now) &&
 		!effectiveCredQuotaForceUntil(auth).After(now) && !auth.quotaForceCooldownUntil.After(now)
@@ -123,6 +123,7 @@ func (m *Manager) StartQuotaRecovery(ctx context.Context) {
 	if m == nil {
 		return
 	}
+	go m.watchClaudeTeamSeats(ctx)
 	go func() {
 		ticker := time.NewTicker(quotaProbeTick)
 		defer ticker.Stop()
@@ -146,7 +147,7 @@ func (m *Manager) dueQuotaProbes(now time.Time) []string {
 	m.pruneQuotaClearsLocked(now)
 	// A later cooldown starts with a fresh spread and no old failures.
 	for id, schedule := range m.quotaProbes {
-		if !schedule.running && !credentialQuotaRecoverable(m.auths[id], now) {
+		if !schedule.running && !credentialQuotaRecoverable(m.auths[id], now) && len(claudeOrganisationRecoveryModels(m.auths[id], now)) == 0 {
 			delete(m.quotaProbes, id)
 		}
 	}

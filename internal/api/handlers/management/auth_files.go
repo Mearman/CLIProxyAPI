@@ -572,6 +572,10 @@ func reconcileAuthFileCooldownState(auth *coreauth.Auth, now time.Time) (unavail
 		return unavailable, coreauth.StatusDisabled, statusMessage, nextRetry
 	}
 
+	if auth.ClaudeNoSeat() {
+		return true, coreauth.StatusPending, "No seat", time.Time{}
+	}
+
 	// Never reconcile an active authentication or token failure to active.
 	if isPersistentAuthFailure(auth, now) {
 		if !nextRetry.IsZero() && !nextRetry.After(now) {
@@ -707,6 +711,9 @@ func (h *Handler) buildAuthFileEntryLocked(auth *coreauth.Auth, quota authFileQu
 		"runtime_only":   runtimeOnly,
 		"source":         "memory",
 		"size":           int64(0),
+	}
+	if auth.ClaudeNoSeat() {
+		entry["claude_no_seat"] = true
 	}
 	entry["success"] = auth.Success
 	entry["failed"] = auth.Failed

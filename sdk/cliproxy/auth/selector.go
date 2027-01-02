@@ -1225,7 +1225,7 @@ func isAuthBlockedForModelWithOptions(ctx context.Context, auth *Auth, model str
 	if auth.Disabled || auth.Status == StatusDisabled {
 		return true, blockReasonDisabled, time.Time{}
 	}
-	if codexRefreshMissingAccessForRequest(ctx, auth, clientHeaders...) {
+	if auth.ClaudeNoSeat() || codexRefreshMissingAccessForRequest(ctx, auth, clientHeaders...) {
 		return true, blockReasonOther, time.Time{}
 	}
 	if hasUnauthorizedAuthFailure(auth) {
@@ -1589,7 +1589,7 @@ type SessionCredentialAvailability struct {
 
 // SessionBindingForRequest separates temporary unavailability from a reason to reassign a binding.
 func SessionBindingForRequest(ctx context.Context, auth *Auth, model string, now time.Time, host SessionCredentialAvailability, clientHeaders ...http.Header) SessionBindingDecision {
-	if auth == nil || auth.Disabled || auth.Status == StatusDisabled || (!host.ExpiresAt.IsZero() && !host.ExpiresAt.After(now)) {
+	if auth == nil || auth.Disabled || auth.Status == StatusDisabled || auth.ClaudeNoSeat() || (!host.ExpiresAt.IsZero() && !host.ExpiresAt.After(now)) {
 		return SessionAllowRebind
 	}
 	if host.RefreshBlocked && shouldRebindSessionAffinityOnError(auth.LastError) {

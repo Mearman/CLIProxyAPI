@@ -16,7 +16,7 @@ import (
 const claudeOrganisationOAuthRefusal = "oauth authentication is currently not allowed for this organization"
 
 func claudeOrganisationRecoveryModels(a *Auth, now time.Time) []string {
-	if a == nil || a.Provider != "claude" || a.AuthKind() != AuthKindOAuth || a.Disabled || a.Status == StatusDisabled || signInEnded(a, now) || effectiveAuthForceUntil(a).After(now) || effectiveCredQuotaForceUntil(a).After(now) {
+	if a == nil || a.Provider != "claude" || a.AuthKind() != AuthKindOAuth || a.Disabled || a.Status == StatusDisabled || a.ClaudeNoSeat() || signInEnded(a, now) || effectiveAuthForceUntil(a).After(now) || effectiveCredQuotaForceUntil(a).After(now) {
 		return nil
 	}
 	var models []string

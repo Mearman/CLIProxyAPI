@@ -24,7 +24,7 @@ type CooldownView struct {
 // the credential is usable. Callers must handle unavailable/remote state separately.
 func CooldownSnapshotForAuth(auth *Auth, now time.Time) []CooldownView {
 	views := make([]CooldownView, 0)
-	if auth == nil {
+	if auth == nil || auth.ClaudeNoSeat() {
 		return views
 	}
 	// Match the explicit credential-wide gate in isAuthBlockedForModel. Other

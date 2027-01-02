@@ -30,13 +30,8 @@ func (m *Manager) ReadClaudeUsageWith(ctx context.Context, a *Auth, now time.Tim
 	m.mu.RLock()
 	store, _ := m.store.(quota.UsageStore)
 	m.mu.RUnlock()
-	subject, organisation := authMetadataString(a, "account_uuid"), authMetadataString(a, "organization_uuid")
-	identity := "login\x00" + a.ID
-	if subject != "" && organisation != "" {
-		identity = "account\x00" + organisation + "\x00" + subject
-	}
-	key := fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
-	reading, err := m.claudeUsage.Read(ctx, store, key, now, func(ctx context.Context) (quota.UsageFetch, error) {
+	key := claudeAccountCacheKey(a, "")
+	reading, err := m.claudeUsage.Read(ctx, store, key, now, quota.FreshFor, func(ctx context.Context) (quota.UsageFetch, error) {
 		result, err := fetch(ctx)
 		if err == nil && result.Status == http.StatusOK {
 			doc := ojson.ParseBytes(result.Body)
@@ -51,4 +46,13 @@ func (m *Manager) ReadClaudeUsageWith(ctx context.Context, a *Auth, now time.Tim
 		log.Infof("Claude usage probe for %s: HTTP %d, next check %s", a.ID, reading.Status, reading.RetryAt.UTC().Format(time.RFC3339))
 	}
 	return reading, err
+}
+
+func claudeAccountCacheKey(a *Auth, purpose string) string {
+	subject, organisation := authMetadataString(a, "account_uuid"), authMetadataString(a, "organization_uuid")
+	identity := "login\x00" + a.ID
+	if subject != "" && organisation != "" {
+		identity = "account\x00" + organisation + "\x00" + subject
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(purpose+identity)))
 }
